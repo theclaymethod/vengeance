@@ -33,20 +33,26 @@ priv fn random(mut state: u64) -> f32 {
     (state >> 8).to_f32()/16777216.0
 }
 
-priv fn features(points: [f32], freq: u32) -> Vec<f32> {
-    let xs = Vec.filled(points.len()*4,0.0f32)
-    for i in 0..points.len()/4 {
-        let s = 16*i
-        for j in 0..4 {
-            let x = 2.0*points[4*i+j]-1.0
-            xs[s+j] = x
-            xs[s+4+j] = (freq.to_f32()*x).sin()
-            xs[s+8+j] = (freq.to_f32()*x).cos()
+// Normalize all coordinates, pad only the last SIMD group. The final vector
+// provides a constant feature and low-order interactions, as in the RGB model.
+priv fn features(p:[f32],freq:u32,dim:u64 = 4) -> Vec<f32> {
+    let stride = (dim+3)/4*4
+    let count = p.len()/dim
+    let width = 3*stride+4
+    let xs = Vec.filled(count*width,0.0f32)
+    for i in 0..count {
+        let start = i*width
+        for j in 0..stride {
+            let x = if j < dim { 2.0*p[i*dim+j]-1.0 } else { 0.0 }
+            xs[start+j] = x
+            xs[start+stride+j] = (freq.to_f32()*x).sin()
+            xs[start+2*stride+j] = (freq.to_f32()*x).cos()
         }
-        xs[s+12] = 1.0
-        xs[s+13] = xs[s]*xs[s+1]
-        xs[s+14] = xs[s+2]*xs[s+3]
-        xs[s+15] = xs[s]*xs[s+3]
+        let tail = start+3*stride
+        xs[tail] = 1.0
+        xs[tail+1] = xs[start]*xs[start+1]
+        xs[tail+2] = xs[start+2]*xs[start+3]
+        xs[tail+3] = xs[start]*xs[start+3]
     }
     xs
 }

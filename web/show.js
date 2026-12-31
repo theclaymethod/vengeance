@@ -5,6 +5,7 @@ const select=document.querySelector('select')
 const opt=new URLSearchParams(location.search)
 const names=opt.getAll('name').length?opt.getAll('name'):['light','sim','material']
 const N=1920*1080
+const db=sum=>sum===0?'Infinity':-10*Math.log10(sum/(3*N))
 const titles={light:'Indirect light',sim:'Vortex wake',material:'Travertine'}
 const rows=[]
 const fail=e=>{status.textContent=window.failure=String(e);console.error(e)}
@@ -62,7 +63,7 @@ async function run(){
     const group=d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries})
     return {pipeline,group,groups:entryPoint==='tiled'?groups:N/64,times:[],wall:[]}
   }
-  async function dispatch(job,record,capture){
+  async function dispatch(job,record,capture,count=N){
     const enc=d.createCommandEncoder()
     // An unwritten pixel must not inherit the previous dispatch.
     if(capture)enc.clearBuffer(output)
@@ -73,7 +74,7 @@ async function run(){
     pass.end()
     enc.resolveQuerySet(qs,0,2,timing,0)
     enc.copyBufferToBuffer(timing,0,result,0,16)
-    if(capture)enc.copyBufferToBuffer(output,0,read,0,N*16)
+    if(capture)enc.copyBufferToBuffer(output,0,read,0,count*16)
     const command=enc.finish()
     const start=performance.now()
     d.queue.submit([command])
@@ -90,7 +91,7 @@ async function run(){
     }
     if(!capture)return
     await read.mapAsync(GPUMapMode.READ)
-    job.pixels=new Float32Array(read.getMappedRange().slice(0))
+    job.pixels=new Float32Array(read.getMappedRange(0,count*16).slice(0))
     read.unmap()
     for(let i=3;i<job.pixels.length;i+=4)if(job.pixels[i]!==1)throw Error('Incomplete GPU frame')
   }
@@ -115,29 +116,18 @@ async function run(){
       }`
     const job=await prepare(code,bundle.uniform,'sweep')
     job.groups=150*1920/64
-    const enc=d.createCommandEncoder()
-    enc.clearBuffer(output)
-    const pass=enc.beginComputePass()
-    pass.setPipeline(job.pipeline)
-    pass.setBindGroup(0,job.group)
-    pass.dispatchWorkgroups(job.groups)
-    pass.end()
-    enc.copyBufferToBuffer(output,0,read,0,150*1920*16)
-    d.queue.submit([enc.finish()])
-    await read.mapAsync(GPUMapMode.READ)
-    const pixels=new Float32Array(read.getMappedRange())
+    await dispatch(job,false,true,150*1920)
+    const pixels=job.pixels
     const seen=new Set()
     for(let y=0;y<150;y++){
       const row=pixels.subarray(y*1920*4,(y+1)*1920*4)
       let sum=0
       for(let i=0;i<row.length;i+=4){
-        if(row[i+3]!==1)throw Error('Incomplete sweep')
         sum+=row[i]*0.2126+row[i+1]*0.7152+row[i+2]*0.0722
       }
       if(!Number.isFinite(sum)||sum===0||seen.has(sum))throw Error('Blank or repeated sweep')
       seen.add(sum)
     }
-    read.unmap()
     return seen.size
   }
 
@@ -165,7 +155,6 @@ async function run(){
         native[j]=error
       }
       if(!Number.isFinite(loss+baseline+delta))throw Error('Non-finite motion frame')
-      const db=sum=>sum===0?'Infinity':-10*Math.log10(sum/(3*N))
       if(names.length===1 && (!weakest || matched>weakest.loss)){
         weakest={loss:matched,view,db:db(matched),images:[display(control.pixels),display(model.pixels),display(control.pixels,model.pixels)]}
       }
@@ -269,7 +258,6 @@ async function run(){
       loss+=diff**2
     }
     if(!Number.isFinite(mse+loss+denseMSE+denseLoss+controlLoss))throw Error('Non-finite pixels')
-    const db=sum=>sum===0?"Infinity":-10*Math.log10(sum/(3*N))
     const parity=db(mse)
     const speed=reference.ms/model.ms
     const stats={name,wasm_imports:0,distinct_scanlines:distinct,dpr:devicePixelRatio,

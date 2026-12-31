@@ -43,7 +43,19 @@ let height = p.height;
 let roughness = p.roughness;
 ```
 
-## Pulse and Metal
+## Render a film frame with Metal
+
+After baking with `--emit tally,pulse`, run this on Apple Silicon with Swift and FFmpeg installed.
+
+```sh
+swift examples/relief/frame.swift | ffmpeg -f rawvideo -pixel_format rgba -video_size 1080x1440 -i - -frames:v 1 dist/relief/glaze.png
+```
+
+[The renderer](frame.swift) reads the trusted local Pulse export and weights. It shares the straight-line `normal` and `glaze` function bodies from [glaze.wgsl](glaze.wgsl). Keep those two functions free of nested blocks. The small adapter translates vector constructors and local declarations only. Both renderers write float values directly into a 256² RGBA16F atlas, then sample with bilinear repeat. Explicit half conversion before storage changes the highlights. The output is already display-encoded RGBA8. Avoid applying gamma a second time.
+
+For a matching browser view, use the neural canvas at 1080 × 1440 backing pixels with direction 118°, elevation 14° and five repeats. On an M1 Max with Chrome 159, 81 of 1,555,200 pixels differed by one 8-bit level at most (95.47 dB RGB PSNR). This compares the captured canvas and native frame before film encoding. It covers one light and one view.
+
+## Evaluate individual points with Pulse and Metal
 
 Compile the emitted `pulse.metal` with Metal. This Swift example uses a trusted local bundle. Supply packed float UV pairs in [0,1]. The generated kernel has no bounds guard, so dispatch exactly one thread per pair.
 

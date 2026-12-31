@@ -15,30 +15,6 @@ priv struct FieldCertificate {
     psnr:f64, max_error:f32
 }
 
-// Normalize all coordinates, pad only the last SIMD group. The final vector
-// provides a constant feature and low-order interactions, as in the RGB model.
-priv fn field_features(p:[f32],dim:u64) -> Vec<f32> {
-    let stride = (dim+3)/4*4
-    let count = p.len()/dim
-    let width = 3*stride+4
-    let xs = Vec.filled(count*width,0.0f32)
-    for i in 0..count {
-        let start = i*width
-        for j in 0..stride {
-            let x = if j < dim { 2.0*p[i*dim+j]-1.0 } else { 0.0 }
-            xs[start+j] = x
-            xs[start+stride+j] = (2.0*x).sin()
-            xs[start+2*stride+j] = (2.0*x).cos()
-        }
-        let tail = start+3*stride
-        xs[tail] = 1.0
-        xs[tail+1] = xs[start]*xs[start+1]
-        xs[tail+2] = xs[start+2]*xs[start+3]
-        xs[tail+3] = xs[start]*xs[start+3]
-    }
-    xs
-}
-
 priv fn field_struct(r:Record,native:bool) -> str {
     let src = "struct ${r.name} {\n"
     for f in r.fields {
@@ -134,6 +110,13 @@ priv fn field_layout(s:Schema,budget:u64) -> FieldManifest needs { std.sys.Stdio
         inputs,outputs,budget,count:n*(n+extra),exports:[],crc32:0,wasm_crc32:0,shader_crc32:0,teacher_crc32:0 }
 }
 
+priv fn identify(mut m:FieldManifest, w:[u8], wasm:[u8], wgsl:str, code:str) {
+    m.wasm_crc32 = std.hash.crc32(wasm)
+    m.crc32 = std.hash.crc32(w)
+    m.shader_crc32 = std.hash.crc32(std.bytes.of_str(wgsl))
+    m.teacher_crc32 = std.hash.crc32(std.bytes.of_str(code))
+}
+
 priv fn field_run(m:FieldManifest,w:[u8],metal:str,p:[f32],raw:[u8],wasm:[u8])
     -> FieldCertificate needs { vgpu_metal.Metal,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,GpuError }
 {
@@ -181,14 +164,11 @@ pub fn Vengeance.bakeStruct(b:Vengeance,path:str)
     for i in 0..TRAIN {
         for j in 0..s.output.lanes { ys[i*2*m.outputs+j] = y[i*s.output.lanes+j] }
     }
-    let xs = field_features(fit,s.input.lanes)
+    let xs = features(fit,m.ir.frequency,s.input.lanes)
     let w = pack(fit_net(m.ir,xs,ys,[],[],m.inputs,s.output.lanes))
     let wgsl = field_shader(m,false)
     let metal = field_shader(m,true)
-    m.wasm_crc32 = std.hash.crc32(wasm)
-    m.crc32 = std.hash.crc32(w)
-    m.shader_crc32 = std.hash.crc32(std.bytes.of_str(wgsl))
-    m.teacher_crc32 = std.hash.crc32(std.bytes.of_str(code))
+    identify(mut m,w,wasm,wgsl,code)
     let raw = floats(y[TRAIN*s.output.lanes..y.len()])
     let cert = field_run(m,w,metal,hold,raw,wasm)?
     let dir = b.dir
@@ -224,10 +204,7 @@ pub fn replayStruct(dir:str) needs { std.sys.Fs,std.sys.Stdio,vgpu_metal.Metal }
     let wgsl = field_shader(m,false)
     let metal = field_shader(m,true)
     m.exports = saved.exports.clone()
-    m.crc32 = std.hash.crc32(w)
-    m.wasm_crc32 = std.hash.crc32(wasm)
-    m.teacher_crc32 = std.hash.crc32(std.bytes.of_str(code))
-    m.shader_crc32 = std.hash.crc32(std.bytes.of_str(wgsl))
+    identify(mut m,w,wasm,wgsl,code)
     if std.json.encode(m) != text || std.sys.Fs.read("$dir/runtime.wasm")? != wasm ||
         std.sys.Fs.read_text("$dir/shader.wgsl")? != wgsl || std.sys.Fs.read_text("$dir/shader.metal")? != metal {
         reject("Stale struct bundle. Re-bake with --struct")?

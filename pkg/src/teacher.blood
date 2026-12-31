@@ -31,6 +31,10 @@ priv fn msl(wgsl: str) -> str {
 priv fn samples(code: str, points: [f32]) -> Vec<f32> needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError } {
     let source = "$METAL${code}kernel void evaluate(device const float4 *inputs [[buffer(0)]],device float4 *pixels [[buffer(1)]],uint i [[thread_position_in_grid]]){pixels[2*i]=float4(teacher(inputs[i]),0);pixels[2*i+1]=float4(base(inputs[i]),0);}"
     let bytes = run_gpu(source,"evaluate",floats(points),points.len()/4,points.len()*8)?
+    finite_values(bytes)?
+}
+
+priv fn finite_values(bytes: [u8]) -> Vec<f32> fails { GpuError } {
     let ys: Vec<f32> = []
     for i in 0..bytes.len()/4 {
         let x = std.f32.from_bits(std.bytes.load_u32_le(bytes,4*i))
