@@ -1,4 +1,35 @@
-// Transport and GPU bindings only. Blood owns decoding and the generated kernels.
+// Blood owns decoding and the generated kernels. Schedule adjacent vec4
+// outputs together on WebGPU so both accumulators reuse each input load.
+// Match only the exact non-fused hidden loops from pkg/src/export.blood.
+// Leave other generator versions, odd group counts and output heads alone.
+function pairHiddenOutputs(source, {inputs, ir}) {
+  const groups = ir.width / 4
+  if (groups % 2 || ![48, 80].includes(ir.width)) return source
+  const film = (inputs + ir.width) * groups
+  const lanes = [0, 1, 2, 3]
+  for (const [from, to, sign] of [['x','a',''], ['a','b',''], ['b','c','-']]) {
+    const first = from === 'x'
+    const rows = (first ? inputs : ir.width) / 4
+    const loop = step => `for(var j=0u;j<${groups}u;${step}){\n`
+    const read = `for(var i=0u;i<${rows}u;i++){
+let v=${from}[i];
+let k=${first ? 0 : inputs*groups}u+i*${ir.width}u+j;
+`
+    const sum = (z, offset) => lanes.map(i =>
+      `${z}+=v[${i}]*W[k+${i*groups+offset}u];\n`).join('')
+    const store = (z, j) => (first ? '' :
+      `let t=${sign}r.w;${z}=${z}*(1.0+t*W[${film}u+${j}])+t*W[${film+groups}u+${j}];\n`) +
+      `${to}[${j}]=max(${z},vec4f(0.0));\n`
+    const single = loop('j++') + 'var z=vec4f(0.0);\n' + read +
+      sum('z',0) + '}\n' + store('z','j') + '}\n'
+    const pair = loop('j+=2u') + 'var z=vec4f(0.0);\nvar z1=vec4f(0.0);\n' +
+      read + sum('z',0) + sum('z1',1) + '}\n{' + store('z','j') +
+      '}\n{' + store('z1','j+1u') + '}\n}\n'
+    source = source.replace(single, pair)
+  }
+  return source
+}
+
 export async function loadVengeance(path, device) {
   if (!device) {
     const adapter = await navigator.gpu?.requestAdapter()
@@ -42,7 +73,7 @@ export async function loadVengeance(path, device) {
   ])
   if (wasm.length > 12288 || room.length !== (meta.adapter_bytes ?? 0) ||
       room.length > 3584 || trunk.length + room.length !== count) throw Error('Invalid bundle size')
-  const tally=snippet ? text.decode(snippet) : undefined
+  let tally=snippet ? text.decode(snippet) : undefined
   const module = await WebAssembly.compile(wasm)
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Blood import')
   const {exports:e} = await WebAssembly.instantiate(module)
@@ -67,8 +98,14 @@ export async function loadVengeance(path, device) {
   device.queue.writeBuffer(uniform,0,e.memory.buffer,dst,size)
   e.blood_free(dst,size)
   e.blood_free(src,capacity)
-  const code = text.decode(shader)
+  let code = text.decode(shader)
   if (typed) {
+    // Keep the embeddable shader and evaluator in sync after CRC validation.
+    if (tally && code.startsWith(tally)) {
+      const tail = code.slice(tally.length)
+      tally = pairHiddenOutputs(tally, meta)
+      code = tally + tail
+    }
     const evaluate = createEvaluator(device,code,uniform,meta.schema)
     return {device,uniform,meta,code,tally,evaluate,decodedCRC,bytes:count}
   }
