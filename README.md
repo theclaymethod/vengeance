@@ -25,7 +25,7 @@ vengeance bake --struct teachers/surface.blood --out dist/surface --emit tally,p
 vengeance verify --out dist/surface
 ```
 
-[The example](teachers/surface.blood) maps six values to five. Change the two records and the body of `teacher` together. Blood compiles and runs the function locally. Only bake source you trust. Use a standalone, standard-library Blood file with a namespace and no `main`. The CLI finds the record names from the function signature.
+[The example](teachers/surface.blood) maps six values to five. Change the two records and the body of `teacher` together. Blood compiles and runs the function locally. Only bake source you trust. Outside the checkout the sampler prefers the installed Blood 0.0.28 toolchain. Set `BLOOD` to an executable path to select a compiler explicitly. Use a standalone, standard-library Blood file with a namespace and no `main`. The CLI finds the record names from the function signature.
 
 ```blood
 namespace glaze

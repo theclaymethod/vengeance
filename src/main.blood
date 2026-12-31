@@ -20,6 +20,8 @@ priv const HELP:str = """
     vengeance bake --struct teachers/surface.blood [--budget bytes] [--out dist] [--emit tally,pulse]
     vengeance watch [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     vengeance verify [--out dist | --all]
+    Run vengeance init in an empty directory, then vengeance bake and vengeance verify.
+    Budget is 1024..8192 bytes. Grid spacing is 1..32 pixels.
     Defaults to light. Shared rooms read rooms/NAME.json and write dist/rooms by default.
     """
 
@@ -100,8 +102,12 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
     if a.is_empty() || a.contains("--help") || a.contains("-h") { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
     let cmd = a[0]
     let root = home()?
-    if cmd == "init" && a.len() == 1 { return init(root)? }
-    if cmd == "verify" && a.len() == 2 && a[1] == "--all" {
+    if cmd == "init" {
+        if a.len() != 1 { return usage("init takes no options. Run it in the new project directory") }
+        return init(root)?
+    }
+    if cmd == "verify" && a.contains("--all") {
+        if a.len() != 2 { return usage("Use verify --all on its own or verify --out DIR for one bundle") }
         if std.sys.Fs.exists("dist/surface/vengeance.json")? {
             vengeance.replayStruct("dist/surface")?
             chrome(root,["struct","dist/surface"])?
@@ -125,7 +131,11 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
     while i < a.len() {
         let key = a[i]
         i += 1
-        if key == "--shared-trunk" && !shared && cmd == "bake" { shared = true; continue }
+        if key == "--shared-trunk" && cmd == "bake" {
+            if shared { return usage("Remove duplicate --shared-trunk") }
+            shared = true
+            continue
+        }
         if key != "--out" && (cmd == "verify" || !options.contains(key) || ((key == "--rooms" || key == "--struct") && cmd != "bake")) {
             return usage("Unknown option $key for $cmd")
         }
@@ -146,8 +156,20 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
     if cmd != "verify" {
         if !std.sys.Fs.exists(".vengeance/runtime.wasm")? { return usage("Run vengeance init in a new project or ./build.sh in the checkout") }
         let t = vengeance.target_name(flags.get("--target") ?? "light")?
-        let budget = std.num.parse_u64(flags.get("--budget") ?? "8192") catch { _ => { std.sys.Stdio.eprintln("Use --budget 1024..8192"); return 2 } }
-        let pitch = std.num.parse_u64(flags.get("--coarse-grid") ?? "6") catch { _ => { std.sys.Stdio.eprintln("Use --coarse-grid 1..32"); return 2 } }
+        let budget = std.num.parse_u64(flags.get("--budget") ?? "8192") catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        let pitch = std.num.parse_u64(flags.get("--coarse-grid") ?? "6") catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        // These options cannot change while watch waits for edits.
+        if budget < 1024 || budget > 8192 { return usage("Use --budget 1024..8192") }
+        if pitch < 1 || pitch > 32 { return usage("Use --coarse-grid 1..32") }
+        if flags.lookup("--adapter") is .Some(parent) {
+            if shared { return usage("Choose --adapter DIR or --shared-trunk --rooms dawn,dusk") }
+            if std.path.normalize(parent) == std.path.normalize(dir) {
+                return usage("Keep the parent intact. Choose a separate --out directory for the adapter")
+            }
+            if !std.sys.Fs.exists("$parent/vengeance.json")? {
+                return usage("No manifest at $parent/vengeance.json. Point --adapter at a baked parent bundle")
+            }
+        }
         let b = vengeance.Vengeance.target(t).budget(budget).coarseGrid(pitch).output(dir).adapter(flags.get("--adapter") ?? "")
         for name in exports { b = b.emit(name) }
         let path = flags.get("--struct") ?? ""

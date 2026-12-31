@@ -111,8 +111,11 @@ priv fn labels(code:str,s:Schema,p:[f32]) -> Vec<f32>
     std.sys.Fs.make_dir_all(".scratch")?
     std.sys.Fs.write(".scratch/inputs.bin",floats(p))?
     save(".scratch/teacher.blood","$code\n${sampler(s)}")?
-    let local = "${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"
-    let compiler = std.sys.Env.var("BLOOD") ?? if std.sys.Fs.exists(local)? { local.clone() } else { "blood" }
+    // A project created by init lives outside the checkout's pinned workspace.
+    let home = std.sys.Env.var("HOME") ?? ""
+    let pinned = "$home/.blood/toolchains/v0.0.28/blood"
+    let local = "$home/.blood/bin/blood"
+    let compiler = std.sys.Env.var("BLOOD") ?? if std.sys.Fs.exists(pinned)? { pinned.clone() } else if std.sys.Fs.exists(local)? { local.clone() } else { "blood" }
     let cmd = std.sys.command(compiler)
     cmd.args = ["run",".scratch/teacher.blood"]
     cmd.stderr = .Inherit
