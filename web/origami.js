@@ -1,4 +1,4 @@
-// One diamond-shaped sheet. Subdivide it once by both crease patterns so the
+// One diamond-shaped sheet. Subdivide it once by all crease patterns so the
 // triangles and material coordinates stay identical even through the flat pose.
 const rad = Math.PI / 180
 const spine = Math.tan(9 * rad), wing = Math.tan(28 * rad)
@@ -10,6 +10,13 @@ for (const s of [-1, 1]) {
   creases.push([0, s, -brow])
 }
 
+// Thirty-two radial panels. Each butterfly facet spans two panels.
+const sector = Math.PI/8
+const root = Math.SQRT1_2
+for(let i=0;i<16;i++) {
+  const a=i*sector/2
+  creases.push([Math.cos(a),Math.sin(a),0])
+}
 function triangulate() {
   let faces = [[[0, 1], [-1, 0], [0, -1], [1, 0]]]
   for (const [a, b, c] of creases) {
@@ -107,9 +114,85 @@ function cat(t) {
   }
 }
 
-/** Paper airplane (0), flat square (.5), cat (1). CCW xyzuv triangle list. */
-export function fold(t) {
-  const transform = t < .5 ? airplane(1-2*t) : cat(2*t-1)
+// Resolve each point in the basis of the two creases that bound its
+// panel. Keeping the included angle fixed gives a rigid rotation.
+function radial(rays,x,y) {
+  const count=rays.length, step=2*Math.PI/count
+  const i=(Math.floor(Math.atan2(y,x)/step)+count)%count
+  const a=i*step, b=a+step
+  const u=(x*Math.sin(b)-y*Math.cos(b))/Math.sin(step)
+  const v=(y*Math.cos(a)-x*Math.sin(a))/Math.sin(step)
+  return rays[i].map((d,j)=>u*d+v*rays[(i+1)%count][j])
+}
+
+// Unit direction making the same angle with two adjacent creases.
+// The sign chooses which side of the bisector plane the pleat occupies.
+function between(a,b,angle,sign) {
+  const dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+  const c=Math.cos(angle)
+  const factor=c/(1+dot)
+  const normal=[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+  const height=Math.sqrt(Math.max(0,(1-2*c*factor)/(1-dot*dot)))
+  return a.map((v,i)=>factor*(v+b[i])+sign*height*normal[i])
+}
+
+function lotus(t) {
+  const rise=phase(t,0,.92)
+  const pinch=phase(t,.45,1)
+  const corner=62*rad*rise, side=56*rad*rise
+  const a=[Math.cos(corner),0,Math.sin(corner)]
+  const b=[root*Math.cos(side),root*Math.cos(side),Math.sin(side)]
+  // First lift the bowl, then pinch the two halves of each petal.
+  const tip=between(a,b,sector*(1-.036*pinch*pinch),-1)
+  const octant=[a,between(a,tip,sector/2,-1),tip,between(tip,b,sector/2,-1),b]
+  const rays=[]
+  for(let i=0;i<4;i++){
+    const rotate=hinge(0,0,1,i*Math.PI/2)
+    for(const p of octant)rays.push(rotate(p))
+    for(let j=3;j>0;j--){
+      const [x,y,z]=octant[j]
+      rays.push(rotate([y,x,z]))
+    }
+  }
+  const tilt=hinge(1,0,0,-5*rad*rise)
+  const turn=hinge(0,0,1,22.5*rad*rise)
+  return (x,y)=>tilt(turn(radial(rays,x,y)))
+}
+
+function butterfly(t) {
+  const f=phase(t,0,1)
+  // Solve the spherical linkage from the waist out toward the spine.
+  // Mirrored quadrants close on the same two axes.
+  function wingRays(elevations) {
+    const angles=elevations.map(a=>a*rad*f)
+    const c=Math.cos(sector)
+    let azimuth=0
+    const quadrant=angles.map((a,i)=>{
+      const b=angles[i-1]
+      if(i)azimuth+=Math.acos((c-Math.sin(a)*Math.sin(b))/(Math.cos(a)*Math.cos(b)))
+      return [Math.cos(a)*Math.cos(azimuth),Math.cos(a)*Math.sin(azimuth),-Math.sin(a)]
+    })
+    const [,y,z]=quadrant[3]
+    const end=Math.atan2(-z,y)+Math.acos(Math.min(1,c/Math.hypot(y,z)))
+    quadrant.push([0,Math.cos(end),-Math.sin(end)])
+    return quadrant
+  }
+  const upper=wingRays([70,51,31,44])
+  const lower=wingRays([70,53,38,51])
+  const rays=Array.from({length:16},(_,i)=>{
+    const [u,v,w]=(i<8?upper:lower)[Math.min(i%8,8-i%8)]
+    return [i>4&&i<12?-u:u,i>8?-v:v,w]
+  })
+  const pitch=hinge(1,0,0,4*rad*f)
+  const turn=hinge(0,0,1,45*rad*(1-f))
+  return (x,y)=>turn(pitch(radial(rays,(x+y)*root,(y-x)*root)))
+}
+
+export const shapes = {plane:airplane,cat,butterfly,lotus}
+
+/** Fold from one named model through a flat square into another. */
+export function fold(t, from='plane', to='cat') {
+  const transform = t < .5 ? shapes[from](1-2*t) : shapes[to](2*t-1)
   const vertices = points.map(([x,y]) => {
     const [a,b,c] = transform(x,y)
     return [a,b,c,(1+x-y)/2,(1+x+y)/2]

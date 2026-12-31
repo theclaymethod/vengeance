@@ -1,4 +1,4 @@
-struct View { scale: vec2f, center: vec2f, floorZ: f32, zoom: f32 }
+struct View { scale: vec2f, center: vec2f, floorZ: f32, zoom: f32, classic: f32 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var depths: texture_depth_2d;
 @group(0) @binding(2) var shadowSampler: sampler_comparison;
@@ -54,13 +54,25 @@ fn hash(p:vec2f)->f32 {
  let rim=1.-smoothstep(.0004,.002,min(edge.x,edge.y));
  var base=select(vec3f(1.,.88,.66),vec3f(.99,.425,.18),front);
  // Ink is printed on the front of the sheet. The tip folds up to form the face.
- let xy=vec2f(abs(s.uv.x+s.uv.y-1.),s.uv.y-s.uv.x+.61);
+ let coord=vec2f(s.uv.x+s.uv.y-1.,s.uv.y-s.uv.x);
+ let corners=vec2f(min(abs(coord.x),abs(coord.y)),.61-max(abs(coord.x),abs(coord.y)));
+ let xy=select(corners,vec2f(abs(coord.x),coord.y+.61),view.classic>0.5);
  let eye=xy-vec2f(.174,-.058);
  let line=abs(eye.y-.021+9.*eye.x*eye.x)-.007;
  let smile=max(line,abs(eye.x)-.052);
  let nose=max(abs(xy.y+.174)-.017,xy.x-.019-(xy.y+.174)*.82);
  let ink=1.-smoothstep(-.002,.002,min(nose,smile));
- if(front){base=mix(base,vec3f(.16,.068,.055),ink);}
+ if(front && view.classic>0.5){base=mix(base,vec3f(.16,.068,.055),ink);}
+ if(front && view.classic<0.5){
+   let uv=s.uv-.5;
+   let r=length(uv)*1.4142;
+   let dye=mix(vec3f(.53,.085,.17),vec3f(1.,.35,.16),smoothstep(.08,.76,r));
+   base=mix(dye,vec3f(1.,.76,.34),smoothstep(.65,1.,r));
+   let inset=min(edge.x,edge.y);
+   let foil=1.-smoothstep(.0012,.003,abs(inset-.037));
+   base=mix(base,vec3f(1.,.866,.54),foil*.86);
+   base=mix(base,vec3f(1.,.875,.55),ink*.92);
+ }
  let light=.52+.58*max(0.,sunDot)*(.15+.85*lit)+.10*n.y;
  // A faint compressed ridge remains visible when the plane opens flat.
  let spine=s.uv.x+s.uv.y-1.;

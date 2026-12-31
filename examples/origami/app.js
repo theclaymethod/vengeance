@@ -1,7 +1,7 @@
 import {fold} from '../../web/origami.js'
 
 const $ = selector => document.querySelector(selector)
-const canvas = $('canvas'), range = $('input'), plane = $('#plane'), cat = $('#cat')
+const canvas = $('canvas'), range = $('input'), buttons = [...document.querySelectorAll('nav button')]
 const reduce = matchMedia('(prefers-reduced-motion: reduce)')
 const clamp = n => Math.max(0,Math.min(1,n))
 function ease(a,b,t) {
@@ -53,7 +53,11 @@ async function start() {
   }
   const background=group(table),paper=group(sheet)
   let color,z,w,h,space,offset
-  let t=clamp(Number(new URLSearchParams(location.search).get('fold'))||0)
+  const query=new URLSearchParams(location.search)
+  // Preserve the original plane-to-cat capture URLs.
+  let [left,right]=query.has('fold') ? ['plane','cat'] : ['butterfly','lotus']
+  let t=clamp(Number(query.get('fold'))||0)
+  const label=id=>document.getElementById(id).textContent
   let animation,drag,raf=0
   function resize(){
     w=canvas.clientWidth
@@ -72,7 +76,7 @@ async function start() {
     wake()
   }
   function draw(){
-    const mesh=fold(t)
+    const mesh=fold(t,left,right)
     let x=0,y=0,minZ=0
     for(let i=0;i<mesh.length;i+=5){
       x=Math.max(x,Math.abs(mesh[i]))
@@ -81,11 +85,14 @@ async function start() {
     }
     // Ease the camera over a whole sequence of hinges. Tracking the exact
     // bounding box alone causes a sudden zoom when the corners tuck in.
-    const halfWidth=.625+.375*ease(.20,.43,t)-.36*ease(.68,.91,t)
-    const halfHeight=.59+.41*ease(0,.35,t)-.44*ease(.5,.84,t)
+    const model=t<.5?left:right
+    const progress=Math.abs(2*t-1)
+    const [width,height]={plane:[.625,.59],cat:[.64,.56],butterfly:[.59,.63],lotus:[.46,.48]}[model]
+    const halfWidth=1-(1-width)*ease(.12,.94,progress)
+    const halfHeight=1-(1-height)*ease(.04,.95,progress)
     const scale=Math.min(.42*w/Math.max(x,halfWidth),.423*space/Math.max(y,halfHeight))
     device.queue.writeBuffer(vertices,0,mesh)
-    device.queue.writeBuffer(uniform,0,new Float32Array([2*scale/w,2*scale/h,0,offset/scale,minZ-.085,scale,0,0]))
+    device.queue.writeBuffer(uniform,0,new Float32Array([2*scale/w,2*scale/h,0,offset/scale,minZ-.085,scale,Number(query.has("fold")),0]))
     const encoder=device.createCommandEncoder()
     const attachment=view=>({view,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'})
     const light=encoder.beginRenderPass({colorAttachments:[],depthStencilAttachment:attachment(shadows)})
@@ -105,9 +112,11 @@ async function start() {
     scene.end()
     device.queue.submit([encoder.finish()])
     range.value=Math.round(t*1000)
-    range.setAttribute('aria-valuetext',t===0?'Plane':t===1?'Cat':t===.5?'Flat sheet':Math.round(t*100)+'% toward cat')
-    plane.setAttribute('aria-pressed',t===0)
-    cat.setAttribute('aria-pressed',t===1)
+    range.setAttribute('aria-label',label(left)+' to '+label(right))
+    range.setAttribute('aria-valuetext',t===0?label(left):t===1?label(right):t===.5?'Flat sheet':Math.round(t*100)+'% toward '+label(right))
+    for(const button of buttons)button.setAttribute('aria-pressed',button.id===(t===0?left:t===1?right:''))
+    canvas.dataset.from=left
+    canvas.dataset.to=right
     canvas.dataset.fold=String(t)
   }
   function frame(now){
@@ -130,8 +139,14 @@ async function start() {
     animation={from:t,to,start:performance.now()}
     wake()
   }
-  plane.onclick=()=>go(0)
-  cat.onclick=()=>go(1)
+  for(const button of buttons)button.onclick=()=>{
+    // Only replace the half of the path beyond the flat pose.
+    if(button.id!==left&&button.id!==right){
+      if(t<.5)right=button.id
+      else left=button.id
+    }
+    go(button.id===left?0:1)
+  }
   range.oninput=()=>scrub(range.valueAsNumber/1000)
   range.onpointerdown=()=>{animation=null}
   canvas.onpointerdown=e=>{
