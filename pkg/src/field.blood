@@ -105,10 +105,10 @@ priv fn field_shader(m:FieldManifest,native:bool) -> str {
         body.push("x[${g+j}]=sin(2.0*x[$j]);x[${2*g+j}]=cos(2.0*x[$j]);\n")
     }
     body.push("x[${3*g}]=vec4f(1.0,r.x*r.y,r.z*r.w,r.x*r.w);\n")
-    hidden(mut body,n,m.inputs,native)
+    hidden(mut body,n,m.inputs,native,false)
     body.push(declare("outv",h,native))
     body.push("for(var j=0u;j<${h}u;j++){\n")
-    body.push(reduce4("c",n,h,start))
+    body.push(reduce4("c",n,h,start,false))
     body.push("outv[j]=clamp(z+vec4f(0.5),vec4f(0.0),vec4f(1.0));\n}\n")
     code.push(if native { msl(body) } else { body.clone() })
     code.push("return ${argument(s.output,"outv",native)};\n}\n")

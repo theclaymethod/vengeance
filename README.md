@@ -18,6 +18,29 @@ python3 -m http.server 8080 --bind 127.0.0.1
 
 Open [the starter](http://127.0.0.1:8080/). Run `vengeance watch` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `vengeance verify` to attach fresh Chrome measurements. The CLI bake command already does both.
 
+## Set a quality floor and a GPU time budget
+
+For a standalone screen field, ask Blood for the fastest measured schedule meeting both bounds. This example requests at least 38 dB RGB PSNR and at most 1 ms median Metal GPU time at 1080p.
+
+```sh
+vengeance bake --target light --min-psnr 38 --max-ms 1 --coarse-grid 6 --out dist/light
+vengeance verify --out dist/light
+```
+
+The library uses the same planner. Call it inside the same `provide` block as `.run()`. The CLI also replays in Chrome.
+
+```blood
+vengeance.Vengeance.target(.Light).coarseGrid(6).output("dist/light").plan(38.0,1.0)?
+```
+
+- **Search.** Blood trains up to five widths under the byte cap. It ranks a 4 × 4 grid of cells by squared RGB error, then tries routing the highest-error cells to the original teacher for the smallest and most accurate models. Each quadrant is neural, exact (all teacher samples), or hybrid (both). Neighboring tiles use the same decision at shared endpoints. Exact still interpolates between endpoints at the requested pitch.
+- **Selection.** Up to 16 schedules run on one Metal device in alternating order. Each gets two warm-ups and seven timed command buffers. The planner filters the measured quality/time Pareto frontier and selects the fastest qualifying schedule. The budget covers the tiled GPU pass at z = 0.43 and w = 0.57. It excludes training, upload, readback and presentation. Chrome timestamps are independent.
+- **Error.** Calibration compares bilinearly reconstructed RGB to the dense teacher at 16,384 random pixels with varying z and w. After selection, both 24,576 fresh grid samples and the ordinary 8,192 held-out point predictions must meet the floor. These are empirical, pooled measurements. Individual views and pixels can be worse. A failed search or independent validation exits nonzero before writing the bundle. Only the bounded set of candidates was searched.
+- **Diagnostics.** `plan.json` records the device, limits, per-cell squared error sums, raw times, frontier membership and zero-based selected index. Match its `manifest_crc32` against the bytes of `vengeance.json`. Cells are row-major from the top left, with bit zero of `exact_mask` at the top left. A set bit runs the teacher. A zero mask omits the teacher code. The optional `// --- residual ---` section before the teacher defines `residualBase(p)` for planned bakes. The light example integrates the union of three sphere silhouettes over 16 strips of the sun disk. It weights ambient light by projected solid angle and learns the remaining error against the original 128 paths.
+- **Replay.** `certificate.json` includes five moving 1080p views with paired same-grid timings, dense-reference PSNR, frame-difference RMSE and bitwise Metal/WebGPU checks. Single-target replay writes `.scratch/light-comparison.png` and `.scratch/light-weakest.png`. The latter shows the motion frame with the lowest `matched_psnr` against the equal-grid teacher. `frame_psnr` always uses the dense teacher. The existing point PSNR caps perfect agreement at 200 dB. Use the grid PSNR to see interpolation error.
+
+Use the updated [loader](web/vengeance.js) with planned version 3 bundles. Call `await field.render(canvas, z, w)` with normalized coordinates. For custom tiled dispatches, the uniform ends with one extra float4 containing z, w, 0, 0 after the decoded weights. Legacy screen and typed bundles keep their original layout. Planning supports `--budget` and `--emit` and is separate from watch, adapters, shared rooms and typed fields.
+
 ## Bake a typed Blood function
 
 ```sh
@@ -82,7 +105,7 @@ Both options add files to the standard bundle. Use either one alone or combine t
 | sim | 72 midpoint steps through moving vortices | 60 / 2 | 4,920 B |
 | material | 144 microfacet and scattering samples | 60 / 5 | 4,920 B |
 
-Edit `scene.json` to change gain in (0, 4], or edit the selected file in `teachers/`. Keep the two functions and separator. The prefix defines the cheap analytic base. Only this prefix and the learned residual enter the runtime. Write simple WGSL functions with signatures on their own lines at column zero, inferred locals and shared Metal math operations. The translator handles this subset. Each function takes normalized XYZW and returns RGB. The fourth input is continuous. The velocity example stores signed components with a 0.5 bias.
+Edit `scene.json` to change gain in (0, 4], or edit the selected file in `teachers/`. Keep the base and teacher functions and their separator. Default bakes include only the analytic base and learned residual. Planned bakes can also include the teacher for exact regions. Write simple WGSL functions with signatures on their own lines at column zero, inferred locals and shared Metal math operations. The translator handles this subset. Each function takes normalized XYZW and returns RGB. The fourth input is continuous. The velocity example stores signed components with a 0.5 bias.
 
 `--budget` caps packed weights at 1,024–8,192 bytes. Smaller budgets narrow the hidden layer in multiples of four. Defaults use the winning configurations of the 432-trial compiler study. Each run trains one model. The FiLM layer modulates a shared transform twice with opposite signs. Inputs stay floating point. `--coarse-grid` sets a spacing of 1–32 pixels, default 6. Each group of 64 lanes shares an 8 × 8 lattice and fills 7 × 7 cells bilinearly. These kernels target smooth 1920 × 1080 slices at z = 0.43 and w = 0.57. Keep sharp visibility and silhouettes in the renderer.
 

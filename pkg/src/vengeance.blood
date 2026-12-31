@@ -15,6 +15,8 @@ pub struct Vengeance {
     priv parent: str = ""
     priv shared: bool = false
     priv room: str = ""
+    priv planned: bool = false
+    priv exact_mask: u32 = 0
     priv exports: Vec<str> = []
 }
 
@@ -51,6 +53,12 @@ pub fn source(t: Target) -> str needs { std.sys.Fs, std.sys.Stdio }
 priv fn room_source(t:Target,path:str) -> str needs { std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, GpuError }
 {
+    screen_source(t,path,false)?
+}
+
+priv fn screen_source(t:Target,path:str,planned:bool) -> str needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, GpuError }
+{
     let scene: Scene = std.json.decode(std.sys.Fs.read_text(path)?)?
     let file = path.replace(".json",".wgsl")
     let custom = path.starts_with("rooms/") && std.sys.Fs.exists(file)?
@@ -60,13 +68,21 @@ priv fn room_source(t:Target,path:str) -> str needs { std.sys.Fs, std.sys.Stdio 
     }
     let gain = std.json.encode(scene.gain)
     let parts = code.split(MARK)
-    let base = parts[0].replace("fn base(","fn originalBase(")
+    let prefixes = parts[0].split("// --- residual ---")
+    if prefixes.len() > 2 { reject("Use at most one // --- residual --- section")? }
+    let base = prefixes[0].replace("fn base(","fn originalBase(")
+    let baseline = "originalBase"
+    if planned && prefixes.len() == 2 {
+        base.push(prefixes[1])
+        baseline = "residualBase"
+    }
     let teacher = parts[1].replace("base(","originalBase(").replace("fn teacher(","fn originalTeacher(")
-    "$base\nfn base(p:vec4f)->vec3f {\nreturn originalBase(p)*f32($gain);\n}\n$MARK\n$teacher\nfn teacher(p:vec4f)->vec3f {\nreturn clamp(originalTeacher(p)*f32($gain),vec3f(0.0),vec3f(1.0));\n}\n"
+    "$base\nfn base(p:vec4f)->vec3f {\nreturn ${baseline}(p)*f32($gain);\n}\n$MARK\n$teacher\nfn teacher(p:vec4f)->vec3f {\nreturn clamp(originalTeacher(p)*f32($gain),vec3f(0.0),vec3f(1.0));\n}\n"
 }
 
 @derive(std.Json)
 priv struct Certificate {
+    @std.Json(default: true, omit_empty: true) views:Vec<Vec<f32>>
     target:str, scope:str, packed_bytes:u64, wasm_bytes:u64, adapter_bytes:u64
     samples:u64, sweep_tracks:u64, sweep_steps:u64, held_out:Metrics
     weights_crc32:u32, teacher_crc32:u32, decoded_crc32:u32
@@ -79,7 +95,10 @@ priv fn certify(bundle: Artifact, code: str, wasm: [u8]) -> Certificate
     let hold = dataset(msl(code),10937,8192,true)?
     let predicted = native_predictions(bundle,hold.points)?
     let metrics = measure(hold,predicted)
-    Certificate { target:m.target.clone(),scope:"empirical",packed_bytes:m.count,wasm_bytes:wasm.len(),
+    let views:Vec<Vec<f32>> = if m.exact_mask.is_some() {
+        [[0.08,0.12],[0.29,0.31],[0.50,0.50],[0.71,0.69],[0.92,0.88]]
+    } else { [] }
+    Certificate { views,target:m.target.clone(),scope:"empirical",packed_bytes:m.count,wasm_bytes:wasm.len(),
         adapter_bytes:m.adapter_bytes, samples:hold.count,sweep_tracks:TRACKS,sweep_steps:STEPS_TIME,
         held_out:metrics,weights_crc32:m.crc32,teacher_crc32:m.teacher_crc32,
         decoded_crc32:std.hash.crc32(floats(bundle.decoded)) }
@@ -150,23 +169,31 @@ pub fn Vengeance.compile(b:Vengeance, code:str, mut cache:Cache) needs { vgpu_me
     let trained = evaluate(net,check,features(check.points,ir.frequency))
     let decoded = measure(check,native_predictions(bundle,check.points)?)
     if (trained.psnr-decoded.psnr).abs() > 0.05 { reject("Decoded Metal prediction differs from training")? }
+    persist(b,bundle,cert,wasm)?
+    cache.previous = bundle.decoded.clone()
+    cache.key = move key
+}
+
+priv fn persist(b:Vengeance,bundle:Artifact,cert:Certificate,wasm:[u8])
+    needs { vgpu_metal.Metal,std.sys.Fs,std.sys.Stdio } fails { GpuError,std.sys.IoError,std.Malformed }
+{
+    let dir = b.dir
+    let adapting = !b.parent.is_empty()
     std.sys.Fs.make_dir_all(dir)?
-    let end = size(ir)-cert.adapter_bytes
+    let end = cert.packed_bytes-cert.adapter_bytes
     if b.shared {
         if end > 12288 || cert.adapter_bytes < 312 || cert.adapter_bytes > 3584 {
             reject("Shared adapters require a larger budget. Omit --budget for the target default.")?
         }
         if !adapting { std.sys.Fs.write_atomic("$dir/../weights.int8.bin",bundle.weights[0..end])? }
     } else { std.sys.Fs.write_atomic("$dir/weights.int8.bin",bundle.weights[0..end])? }
-    if adapting || b.shared { std.sys.Fs.write_atomic("$dir/adapter.int8.bin",bundle.weights[end..size(ir)])? }
+    if adapting || b.shared { std.sys.Fs.write_atomic("$dir/adapter.int8.bin",bundle.weights[end..cert.packed_bytes])? }
     std.sys.Fs.write_atomic("$dir/runtime.wasm",wasm)?
     save("$dir/shader.wgsl",bundle.wgsl)?
     save("$dir/shader.metal",bundle.metal)?
     integrations(dir,b.exports,bundle.wgsl,bundle.metal,false,false)?
     save("$dir/certificate.json",std.json.encode(cert))?
     save("$dir/vengeance.json",bundle.manifest)?
-    cache.previous = bundle.decoded.clone()
-    cache.key = move key
     std.sys.Stdio.write_out("${cert.target} · ${cert.packed_bytes} B INT8 · ${cert.held_out.psnr} dB held out · $dir/vengeance.json\n")?
 }
 
@@ -193,9 +220,17 @@ pub fn replay(dir:str) -> str needs { vgpu_metal.Metal, std.sys.Fs, std.sys.Stdi
     b.exports = m.exports.clone()
     if m.adapter { b.parent = "shared" }
     let ir = model_shape(b)?
+    if m.exact_mask is .Some(mask) {
+        if m.adapter || m.ir.width > ir.width || m.ir.width == 0 || m.ir.width%4 != 0 || mask > 65535 {
+            reject("Invalid planned screen layout")?
+        }
+        ir.width = m.ir.width
+        b.planned = true
+        b.exact_mask = mask
+    }
     let w = read_weights(dir,m)?
     if size(ir) != w.len() { reject("Invalid weight layout")? }
-    let code = if !m.room.is_empty() { room_source(kind,scene_path(m.room)?)? } else { source(kind)? }
+    let code = if !m.room.is_empty() { room_source(kind,scene_path(m.room)?)? } else { screen_source(kind,"scene.json",b.planned)? }
     let wasm = runtime()?
     let bundle = emit(ir,w,code,wasm,b)
     if text != bundle.manifest || std.sys.Fs.read("$dir/runtime.wasm")? != wasm ||
@@ -210,10 +245,20 @@ pub fn replay(dir:str) -> str needs { vgpu_metal.Metal, std.sys.Fs, std.sys.Stdi
     std.sys.Fs.make_dir_all(".scratch")?
     save("$path.json",std.json.encode(cert))?
     save("$path.wgsl",code)?
-    let input = floats(bundle.decoded)
+    let input = frame_input(bundle,b.planned,0.43,0.57)
     let pixels:u64 = 1920*1080
     let tiles = groups(1920,b.pitch)*groups(1080,b.pitch)
     std.sys.Fs.write("$path.rgba",run_gpu(bundle.metal,"evaluate",input,pixels,pixels*16)?)?
     std.sys.Fs.write("$path.fast.rgba",run_gpu(bundle.metal,"tiled",input,tiles*64,pixels*16)?)?
+    for i in 0..cert.views.len() {
+        let frame = frame_input(bundle,true,cert.views[i][0],cert.views[i][1])
+        std.sys.Fs.write("$path.view$i.rgba",run_gpu(bundle.metal,"tiled",frame,tiles*64,pixels*16)?)?
+    }
     name
+}
+
+priv fn frame_input(bundle:Artifact,planned:bool,z:f32,w:f32) -> Vec<u8> {
+    let input = bundle.decoded.clone()
+    if planned { input.push(z); input.push(w); input.push(0.0); input.push(0.0) }
+    floats(input)
 }

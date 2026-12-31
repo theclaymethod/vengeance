@@ -17,11 +17,13 @@ priv const HELP:str = """
     vengeance init
     vengeance bake [--target light|sim|material] [--budget 8192] [--coarse-grid 6] [--out dist]
                    [--adapter parent-dir | --shared-trunk --rooms dawn,dusk] [--emit tally,pulse]
+    vengeance bake --min-psnr DB --max-ms MS [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     vengeance bake --struct teachers/surface.blood [--budget bytes] [--out dist] [--emit tally,pulse]
     vengeance watch [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     vengeance verify [--out dist | --all]
     Run vengeance init in an empty directory, then vengeance bake and vengeance verify.
     Budget is 1024..8192 bytes. Grid spacing is 1..32 pixels.
+    Use --min-psnr and --max-ms together to plan for empirical RGB quality and median Metal GPU time.
     Defaults to light. Shared rooms read rooms/NAME.json and write dist/rooms by default.
     """
 
@@ -123,7 +125,7 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
         return 0
     }
     if cmd != "bake" && cmd != "verify" && cmd != "watch" { return usage("Choose init, bake, watch or verify") }
-    let options:Vec<str> = ["--target","--coarse-grid","--budget","--adapter","--rooms","--emit","--struct"]
+    let options:Vec<str> = ["--target","--coarse-grid","--budget","--adapter","--rooms","--emit","--struct","--min-psnr","--max-ms"]
     let flags:Map<str,str> = Map.new()
     let shared = false
     let exports:Vec<str> = []
@@ -173,6 +175,17 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
         let b = vengeance.Vengeance.target(t).budget(budget).coarseGrid(pitch).output(dir).adapter(flags.get("--adapter") ?? "")
         for name in exports { b = b.emit(name) }
         let path = flags.get("--struct") ?? ""
+        if flags.contains("--min-psnr") || flags.contains("--max-ms") {
+            if cmd != "bake" || shared || !path.is_empty() || flags.contains("--adapter") ||
+                !flags.contains("--min-psnr") || !flags.contains("--max-ms") {
+                return usage("Use --min-psnr DB and --max-ms MS together on a standalone screen bake")
+            }
+            let db = std.num.parse_f64(flags.get("--min-psnr") ?? "") catch { std.Malformed { .. } => 0.0 }
+            let ms = std.num.parse_f64(flags.get("--max-ms") ?? "") catch { std.Malformed { .. } => 0.0 }
+            b.plan(db,ms)?
+            chrome(root,[vengeance.replay(dir)?,dir.clone()])?
+            return 0
+        }
         if !path.is_empty() {
             if shared || flags.contains("--adapter") || flags.contains("--target") || flags.contains("--coarse-grid") {
                 return usage("--struct defines its own point field. Use --budget, --out and --emit with it")

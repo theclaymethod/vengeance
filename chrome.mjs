@@ -51,7 +51,7 @@ for(const type of [HTMLCanvasElement,OffscreenCanvas]){
 const server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname
   const artifact=path.match(/^\/dist\/(light|sim|material|struct)\/(vengeance\.json|certificate\.json|runtime\.wasm|shader\.wgsl|tally\.wgsl|(?:weights|adapter)\.int8\.bin)$/)
-  const capture=/^\/\.scratch\/(light|sim|material|struct)(?:\.fast)?\.(rgba|wgsl|points)$/.test(path)
+  const capture=/^\/\.scratch\/(light|sim|material|struct)(?:\.fast|\.view[0-4])?\.(rgba|wgsl|points)$/.test(path)
   const web=/^\/web\/(index\.html|(?:vengeance|show|sheet)\.js)$/.test(path)
   const trunk=name && name!=='--serve' && path==='/dist/weights.int8.bin'
   if(!artifact&&!capture&&!web&&!trunk)return res.writeHead(404).end()
@@ -102,10 +102,15 @@ try{
         console.log('struct · '+m.components+' values identical on Metal and WebGPU')
       }else{
         if(!m.identical||!m.dense_identical)throw Error('Metal and WebGPU differ. Check both dense and tiled readbacks.')
-        console.log(m.name+' · Metal ↔ WebGPU '+m.parity_db+' dB · '+m.teacher_ms.toFixed(3)+' → '+m.shader_ms.toFixed(3)+' ms · '+m.speedup.toFixed(1)+'×')
+        console.log(m.name+' · Metal ↔ WebGPU '+m.parity_db+' dB · '+m.teacher_ms.toFixed(3)+' → '+m.shader_ms.toFixed(3)+' ms · '+m.speedup.toFixed(1)+'× dense · '+m.matched_speedup.toFixed(2)+'× same grid')
       }
       await writeFile(file+'.new',JSON.stringify(cert,null,2)+'\n')
       await rename(file+'.new',file)
+    }
+    if(name && measurements[0].motion){
+      await chrome('screenshot',process.cwd()+'/.scratch/'+name+'-comparison.png')
+      await evaluate('window.showWeakest()')
+      await chrome('screenshot',process.cwd()+'/.scratch/'+name+'-weakest.png')
     }
     if(!name){
       const png=await evaluate('window.proof('+JSON.stringify(cpus()[0].model)+','+JSON.stringify(await proofData())+')')

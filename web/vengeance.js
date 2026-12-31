@@ -14,6 +14,9 @@ export async function loadVengeance(path, device) {
   const text = new TextDecoder('utf-8', {fatal:true})
   const meta = JSON.parse(text.decode(await fetchBytes(url)))
   const {ir, count, coarse_grid:pitch} = meta
+  const planned = meta.exact_mask !== undefined
+  if (planned && (meta.version !== 3 || meta.adapter || !Number.isInteger(meta.exact_mask) ||
+      meta.exact_mask < 0 || meta.exact_mask > 65535)) throw Error('Invalid regional schedule')
   const shared = meta.version === 2 && meta.adapter && /^[a-zA-Z0-9_-]+$/.test(meta.room || '')
   const typed = meta.version === 2 && meta.target === 'struct'
   if (!Number.isInteger(ir.width) || ir.width < 4 || ir.width % 4 || ir.quant !== 0 ||
@@ -26,7 +29,7 @@ export async function loadVengeance(path, device) {
         ir.arch!==1 || ir.frequency!==2 || ir.split!==false || meta.adapter || meta.room ||
         meta.inputs!==12*Math.ceil(input.lanes/4)+4 || meta.outputs!==4*Math.ceil(output.lanes/4) ||
         count!==ir.width*(ir.width+meta.inputs+meta.outputs+2)) throw Error('Invalid field schema')
-  } else if ((!shared && meta.version !== 1) || !['light','sim','material'].includes(meta.target) ||
+  } else if ((!shared && !planned && meta.version !== 1) || !['light','sim','material'].includes(meta.target) ||
       ir.arch !== 0 || ir.split !== true || ir.frequency !== (meta.target === 'material' ? 5 : 2) ||
       count !== ir.width*(ir.width+22) ||
       !Number.isInteger(pitch) || pitch < 1 || pitch > 32 ||
@@ -60,7 +63,7 @@ export async function loadVengeance(path, device) {
   if ((e.checksum(src,count)>>>0) !== meta.crc32 || e.decode(src,count,dst,count) !== 1)
     throw Error('Invalid INT8 weights')
   const decodedCRC = e.checksum(dst,size)>>>0
-  const uniform = device.createBuffer({size,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+  const uniform = device.createBuffer({size:size+(planned?16:0),usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
   device.queue.writeBuffer(uniform,0,e.memory.buffer,dst,size)
   e.blood_free(dst,size)
   e.blood_free(src,capacity)
@@ -70,7 +73,14 @@ export async function loadVengeance(path, device) {
     return {device,uniform,meta,code,tally,evaluate,decodedCRC,bytes:count}
   }
   const groups = Math.ceil(1920/(7*pitch))*Math.ceil(1080/(7*pitch))
-  async function render(canvas) {
+  function setView(z,w) {
+    if (!planned || ![z,w].every(x=>Number.isFinite(x) && x>=0 && x<=1))
+      throw Error('Use a planned field and normalized z,w')
+    device.queue.writeBuffer(uniform,size,new Float32Array([z,w,0,0]))
+  }
+  if (planned) setView(0.43,0.57)
+  async function render(canvas,z=0.43,w=0.57) {
+    if (!planned && (z!==0.43 || w!==0.57)) throw Error('Variable views require a planned field')
     canvas.width = 1920
     canvas.height = 1080
     const ctx = canvas.getContext('webgpu')
@@ -105,11 +115,12 @@ export async function loadVengeance(path, device) {
       draw.setBindGroup(0,bind(display,buffer))
       draw.draw(3)
       draw.end()
+      if (planned) setView(z,w)
       device.queue.submit([enc.finish()])
       await device.queue.onSubmittedWorkDone()
     } finally { buffer.destroy() }
   }
-  return {device,uniform,meta,code,tally,groups,render,decodedCRC,bytes:count}
+  return {device,uniform,meta,code,tally,groups,render,setView,decodedCRC,bytes:count}
 }
 
 // Input and output are tightly packed in manifest order, including boolean

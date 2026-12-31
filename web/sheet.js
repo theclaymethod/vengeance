@@ -73,6 +73,6 @@ export function sheet(rows,host,extras){
     label(532,y,detail,34,paper)
     label(2050,y,result,34,paper,480,'right')
   })
-  label(72,2430,rows[0].cert.wasm_bytes+' B Blood WASM   ·   0 imports   ·   0 WebGL contexts   ·   0 console errors   ·   0 bounce rays in the baked shader',29,muted)
+  label(72,2430,rows[0].cert.wasm_bytes+' B Blood WASM   ·   0 imports   ·   0 WebGL contexts   ·   0 console errors'+(rows.some(r=>r.stats.exact_mask)?'   ·   Regional teacher calls':'   ·   0 bounce rays in the baked shader'),29,muted)
   return c.toDataURL('image/png')
 }
