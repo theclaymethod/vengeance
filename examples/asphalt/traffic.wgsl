@@ -61,7 +61,63 @@ struct Droplet {
     @location(0) uv:vec2f,
     @location(1) color:vec4f
 }
+// Depth-tested streaks, in metres. Wind, terminal speed and exposure
+// define the endpoints. The leading edge stops at the road.
+fn rainfall(vi:u32,id:u32)->Droplet{
+    let rebound=id>=2u*96u*112u;
+    let fine=id>=96u*112u&&!rebound;
+    let rainIndex=id%(96u*112u);
+    let tile=select(vec2f(f32(rainIndex%96u)-48.,f32(rainIndex/96u)),
+        vec2f(f32(rainIndex%48u)-24.,f32(rainIndex/48u)),rebound);
+    let clock=rainClock(tile+select(0.,37.2,fine));
+    let event=rainEvent(tile,floor(clock)+select(1.,0.,rebound)+select(0.,81.,fine));
+    let remaining=(1.-fract(clock))*rainPeriod;
+    let hidden=Droplet(vec4f(0.,0.,-1.,1.),vec2f(0.),vec4f(0.));
+    let z=event.y-f.cameraZ;
+    if(event.z>=f.rain||z<.38){return hidden;}
+    let size=hash(event.xy*11.3);
+    let speed=select(4.2+4.9*size,3.7+2.8*size,fine);
+    let wind=-1.42+.32*sin(.76*f.time+.31*event.y)+.42*(hash(tile+3.2)-.5);
+    var velocity=vec2f(wind,-speed);
+    var head=vec2f(event.x,-eye)-remaining*velocity;
+    if(rebound){
+        let age=fract(clock)*rainPeriod;
+        let duration=.07+.09*size;
+        if(age>=duration||size<.36){return hidden;}
+        let cell=vec2i(event.xy*50.)+vec2i(192,0);
+        if(textureLoad(puddles,cell,0).x<1.2){return hidden;}
+        let drift=.68*(hash(tile+4.)-.5);
+        head=vec2f(event.x+age*drift,4.905*age*(duration-age)-eye);
+        velocity=vec2f(drift,4.905*(duration-2.*age));
+    }
+    if(head.y>z*.56||abs(head.x)>z*.5*f.size.x/(f.size.y*focal())+.05){return hidden;}
+    let uv=vec2f(f32(vi&1u),f32(vi>>1u))*2.-1.;
+    let scale=focal()*f.size.y/z;
+    let radius=select(.00046+.00072*size,.0017,rebound)*select(1.,.66,fine);
+    let width=max(.86/scale,radius+.002*(1.-smoothstep(.5,2.,z)));
+    let trail=min(.011,52./(speed*scale));
+    let across=select(normalize(vec2f(speed,wind)),vec2f(1.,0.),rebound);
+    let xy=head-velocity*(.5+.5*uv.y)*trail+across*width*uv.x;
+    let pos=2.*focal()*xy*vec2f(f.size.y/f.size.x,1.);
+    let clip=vec4f(pos+vec2f(0.,(1.-2.*horizon)*z),z-.08,z);
+    let at=vec3f(head,z);
+    let streetLamp=exp(-.16*sq(head.x+2.7)-.025*sq(event.y-6.));
+    var light=white*.73+amber*streetLamp*1.65;
+    for(var i=0;i<4;i++){
+        let car=vehiclePose(i);
+        let lamp=emitter(i,sign(head.x-car.x));
+        let d=at-lamp;
+        let reach=d.z*car.z;
+        if(reach<0.){continue;}
+        let cone=(d.xy+vec2f(0.,.07*reach))/(vec2f(.27,.16)+reach*vec2f(.41,.17));
+        light+=lightPower(i,lamp.z)*exp(-dot(cone,cone))/(1.+.06*dot(d,d));
+    }
+    let fade=select(smoothstep(0.,.055,fract(clock)),1.,rebound);
+    let opacity=min(.62,radius/width)*exp(-extinction()*z)*smoothstep(.38,1.2,z)*fade;
+    return Droplet(clip,uv,vec4f(light,opacity));
+}
 @vertex fn spray(@builtin(vertex_index) vi:u32,@builtin(instance_index) id:u32)->Droplet{
+    if(id>=5120u){return rainfall(vi,id-5120u);}
     let index=i32(id%4u);
     let v=vehiclePose(index);
     let side=select(-1.,1.,(id&4u)!=0u);
@@ -81,13 +137,12 @@ struct Droplet {
     let h=4.905*age*(duration-age)+.019;
     let xy=vec2f(q.x,eye-h);
     let z=q.y-f.cameraZ;
-    let uv=array<vec2f,6>(vec2f(-1,-1),vec2f(-1,1),vec2f(1,1),
-        vec2f(-1,-1),vec2f(1,1),vec2f(1,-1))[vi];
-    let size=mix(.0035,.024,g*g)*(.38+wet);
+    let uv=vec2f(f32(vi&1u),f32(vi>>1u))*2.-1.;
+    let size=mix(.0018,.014,g*g)*(.38+wet);
     let pos=2.*focal()*(xy+uv*size)*vec2f(f.size.y/f.size.x,-1.);
     let clip=vec4f(pos+vec2f(0.,(1.-2.*horizon)*z),z-.08,z);
     let c=select(vec3f(.58,.84,1.14),vec3f(1.26,.42,.28),v.z>0.);
-    return Droplet(clip,uv,vec4f(c,wet*(.25+.58*a)*(1.-age/duration)));
+    return Droplet(clip,uv,vec4f(c,wet*(.22+.50*a)*(1.-age/duration)));
 }
 @fragment fn mist(d:Droplet)->@location(0) vec4f{
     return vec4f(d.color.rgb,d.color.a*max(0.,1.-dot(d.uv,d.uv)));

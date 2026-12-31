@@ -124,6 +124,26 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
     }
     return c;
 }
+// Short capillary waves below the 2 cm water grid resolution. Perturb
+// the reflection normal without injecting extra volume into the solver.
+fn rainWaves(q:vec2f)->vec2f{
+    let base=floor(q/rainPitch-.5);
+    var slope=vec2f(0.);
+    for(var j=0;j<4;j++){
+        let tile=base+vec2f(f32(j%2),f32(j/2));
+        let clock=rainClock(tile);
+        let age=fract(clock)*rainPeriod;
+        if(age>.24){continue;}
+        let event=rainEvent(tile,floor(clock));
+        if(event.z>=f.rain){continue;}
+        let delta=q-event.xy;
+        let r=length(delta);
+        let x=(r-.29*age)/(.004+.018*age);
+        let wave=x*exp(-x*x)-.38*(x+2.1)*exp(-sq(x+2.1));
+        slope+=delta/max(.001,r)*wave*(1.-smoothstep(.025,.24,age));
+    }
+    return slope;
+}
 @fragment fn street(@builtin(position) pixel:vec4f)->@location(0) vec4f {
     let uv=pixel.xy/f.size;
     let aspect=f.size.x/f.size.y;
@@ -175,7 +195,11 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
         let ripple=clamp(vec2f(a.x+a.y-b.x-b.y,d.x+d.y-e.x-e.y)*near,vec2f(-1.),vec2f(1.));
         let normal=(block.xy-.5)*.098+(vec2f(mid,coarse)-.5)*.084;
         let facets=vec2f(stone+grit-1.,sand+grain-1.);
-        let slope=normal*(1.-puddle*.88)+facets*mix(.121,.009,puddle)+ripple*puddle*.099;
+        var slope=normal*(1.-puddle*.88)+facets*mix(.121,.009,puddle)+ripple*puddle*.099;
+        if(f.rain>0.&&puddle>.01&&q.y-f.cameraZ<5.){
+            let fade=1.-smoothstep(1.6,5.,q.y-f.cameraZ);
+            slope+=rainWaves(q)*.085*puddle*fade;
+        }
         let rough=mix(.041+.036*block.w,.005,puddle)+.085*dry;
         let facing=pow(1.-min(1.,y),3.);
         ground+=water*(.023+.18*facing)*vec3f(.21,.39,.64)*(.34+.74*puddle);
@@ -238,7 +262,6 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
     // Vehicle fragments already carry depth fog. Apply the road/sky path
     // only to uncovered samples, then add in-scattering in front of them.
     c=mix(c,vec3f(.044,.065,.101),(1.-transmission)*(1.-car.a));
-    var rainLight=vec3f(0.);
     for(var i=0;i<20;i++){
         let moving=i<4||i>=16;
         if(!moving&&p.y>=.2){continue;}
@@ -274,24 +297,9 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
                 let scatter=weatherScatter(t,b,min(segment,length(light)),sigma,f.lighting==0.);
                 c+=power*scatter*.62;
             }
-            rainLight+=power*exp(-sigma*length(light))/(1.+b*b*.95);
         }else if(p.y<.2){
             c+=l.c*glow*(lens(d,l.r)+.072*exp(-abs(d.y)*305.-abs(d.x)*13.));
         }
-    }
-    // Short exposure, with brighter rain in the headlight beams.
-    for(var j=0;j<2;j++){
-        let k=f32(j);
-        let t=p+vec2f(.16*p.y,0.);
-        let a=t*vec2f(116.+k*51.,8.+k*6.);
-        let col=floor(a.x);
-        let b=a-vec2f(0.,f.time*(9.+4.*hash(vec2f(col,2.)))+hash(vec2f(col,8.))*28.);
-        let id=floor(b);
-        let diff=fract(b)-.5;
-        let dx=diff.x+.7*(hash(id)-.5);
-        let streak=exp(-sq(dx*18.)-sq(diff.y*5.));
-        let lit=white*.09+min(rainLight*1.5,vec3f(3.));
-        c+=lit*streak*smoothstep(1.-.32*f.rain,1.0001,hash(id+31.))*.58;
     }
     if(f.optics>0.){
         // Use the road surface as the focus plane for reflected highlights.

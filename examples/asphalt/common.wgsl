@@ -44,3 +44,14 @@ fn lightPower(i:i32,z:f32)->vec3f{
     let visible=smoothstep(.2,1.1,z)*(1.-smoothstep(19.,33.,z));
     return select(white*3.4,red*2.34,vehiclePose(i).z>0.)*visible*select(1.,0.,f.lighting==2.);
 }
+
+// A staggered rain clock per 16 cm patch. The falling drop samples the
+// next impact, and the road samples the same event after it lands.
+const rainPitch=.16;
+const rainPeriod=.52;
+fn rainClock(tile:vec2f)->f32{return f.time/rainPeriod+hash(tile+13.7);}
+fn rainEvent(tile:vec2f,cycle:f32)->vec3f{
+    let seed=tile+vec2f(17.23,9.71)*(cycle%251.);
+    let jitter=vec2f(hash(seed+2.87),hash(seed+43.6));
+    return vec3f((tile+.04+.92*jitter)*rainPitch,hash(seed+7.31));
+}

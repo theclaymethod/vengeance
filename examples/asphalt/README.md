@@ -66,6 +66,11 @@ headlights separately so they move with the traffic.
 The pavement uses a separate mirrored render of the moving fleet.
 The road pass perturbs reflections using the simulated surface gradients.
 The spray pass reads local depth near each wheel and draws ballistic drops.
+Two sizes of wind-driven rain fall through the same depth buffer as the cars.
+Larger drops and their expanding rings share a landing time and position.
+Over standing water, some impacts throw a small droplet back into the air.
+The rings perturb reflection normals without adding mass to the water grid.
+The water solver accounts for rainfall separately.
 Glare, far-road water beyond 12.8 metres, airborne spray and falling streaks
 are visual approximations. This is a shallow-water simulation with tuned
 rain and drying rates. It doesn't resolve a 3D liquid volume or exchange

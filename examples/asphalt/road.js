@@ -70,7 +70,7 @@ async function main(){
       multisample:{count:4},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       fragment:{module:car,entryPoint:'metal',targets:[{format:'rgba16float'}]}}),
-    variants({layout:'auto',vertex:{module:car,entryPoint:'spray'},
+    variants({layout:'auto',vertex:{module:car,entryPoint:'spray'},primitive:{topology:'triangle-strip'},
       multisample:{count:4},
       depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'},
       fragment:{module:car,entryPoint:'mist',targets:[{format:'rgba16float',blend:{
@@ -155,7 +155,8 @@ async function main(){
     if(!offset){
       pass.setPipeline(spray)
       pass.setBindGroup(0,droplets[ticks%2])
-      pass.draw(6,16*320)
+      // Tire spray, two rain populations and near-road rebound droplets.
+      pass.draw(4,16*320+(values[3]>0?2*96*112+48*48:0))
     }
     pass.end()
   }
