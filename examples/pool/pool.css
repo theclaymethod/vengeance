@@ -39,7 +39,7 @@ kbd{font:inherit;color:var(--ink)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 header,.dock{transition:opacity .3s,visibility .3s}
 [data-bare] :is(header,.dock),[data-unsupported] :is(header p,.dock){opacity:0;visibility:hidden}
-@media(min-width:900px){.drawer{position:fixed;right:16px;bottom:18px;width:292px;max-height:calc(100svh - 36px);transform-origin:100% 100%}}
+@media(min-width:1300px){.drawer{position:fixed;right:16px;bottom:18px;width:292px;max-height:calc(100svh - 36px);transform-origin:100% 100%}}
 @media(max-width:700px){header{padding-left:20px;padding-right:40px}h1{font-size:26px}.dock{width:calc(100vw - 16px)}.bar{flex-wrap:wrap;width:100%;border-radius:26px}.bar>.rule{display:none}ui-radio-group,.tools{width:100%}nav{flex:3}ui-radio,.bar button{flex:auto;justify-content:center;height:44px;padding:0 8px}.drawer{width:100%;max-height:calc(100svh - 230px)}}
 @media(hover:none) and (pointer:coarse){.drawer p:last-child{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
