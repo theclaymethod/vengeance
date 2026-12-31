@@ -30,6 +30,17 @@ let k=${first ? 0 : inputs*groups}u+i*${ir.width}u+j;
   return source
 }
 
+// Queue completion can resolve even when device loss discarded the draw.
+// Share one observer across fields without retaining their render resources.
+const deviceLost = new WeakMap()
+function checkDevice(device) {
+  if (!deviceLost.has(device)) {
+    deviceLost.set(device,false)
+    device.lost.then(()=>deviceLost.set(device,true))
+  }
+  if (deviceLost.get(device)) throw Error('WebGPU device lost. Reload the field on a new device.')
+}
+
 export async function loadVengeance(path, device) {
   if (!device) {
     const adapter = await navigator.gpu?.requestAdapter()
@@ -109,6 +120,7 @@ export async function loadVengeance(path, device) {
     const evaluate = createEvaluator(device,code,uniform,meta.schema)
     return {device,uniform,meta,code,tally,evaluate,decodedCRC,bytes:count}
   }
+  checkDevice(device)
   const groups = Math.ceil(1920/(7*pitch))*Math.ceil(1080/(7*pitch))
   function setView(z,w) {
     if (!planned || ![z,w].every(x=>Number.isFinite(x) && x>=0 && x<=1))
@@ -150,6 +162,7 @@ export async function loadVengeance(path, device) {
         vertex:{module:screen},fragment:{module:screen,targets:[{format}]}})
     ])
     if (destroyed) throw Error('Vengeance field destroyed')
+    checkDevice(device)
     const buffer = device.createBuffer({size:nodes*16,usage:GPUBufferUsage.STORAGE})
     const bind = (pipeline,...buffers) => device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
       entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))})
@@ -164,11 +177,13 @@ export async function loadVengeance(path, device) {
   }
   async function render(canvas,z=0.43,w=0.57) {
     if (destroyed) throw Error('Vengeance field destroyed')
+    checkDevice(device)
     if (!planned && (z!==0.43 || w!==0.57)) throw Error('Variable views require a planned field')
     if (!renderState) {
       pending ??= prepareScreen().finally(()=>{ pending=undefined })
       await pending
       if (destroyed) throw Error('Vengeance field destroyed')
+      checkDevice(device)
     }
     // Write the view after compilation so overlapping first draws cannot
     // overwrite one another's uniforms before either command is submitted.
@@ -198,6 +213,7 @@ export async function loadVengeance(path, device) {
     renderState.z = z
     renderState.w = w
     await device.queue.onSubmittedWorkDone()
+    checkDevice(device)
   }
   function destroy() {
     destroyed = true
