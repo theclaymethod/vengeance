@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Tidal glaze · Vengeance</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#111415; color:#f5f4ee; font:15px/1.5 system-ui; font-variant-numeric:tabular-nums }
+main { width:min(1220px,92%); margin:clamp(20px,4vh,50px) auto 60px }
+header, figcaption, .control { display:flex; align-items:baseline; justify-content:space-between; gap:6px }
+h1,h2,p,figure { margin:0 }
+h1 { font-size:clamp(30px,3.4vw,48px); line-height:1.1; font-weight:520; letter-spacing:-.05em }
+h2 { font-size:21px; letter-spacing:-.03em; font-weight:530; margin-bottom:10px }
+a { color:#a6e1d7; text-underline-offset:4px }
+p, span, output { color:#bfc9c7 }
+p { margin:8px 0 18px }
+.views,.maps,.controls { display:grid; gap:16px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.maps { grid-template-columns:repeat(4,minmax(0,1fr)) }
+.controls { grid-template-columns:repeat(3,minmax(0,1fr)); gap:4vw; margin:18px 0 24px }
+.control { flex-wrap:wrap; align-items:center; gap:0 }
+input { width:100%; margin:0; height:36px; accent-color:#9be5d1; cursor:pointer }
+canvas { display:block; width:100%; height:auto; aspect-ratio:1.65; border-radius:7px; background:#1d2525 }
+.views canvas { cursor:crosshair; touch-action:none }
+figcaption { margin-bottom:7px; font-weight:550 }
+span { font-size:14px; font-weight:400 }
+#ramp { background:linear-gradient(to right,#112236,#ffb047); display:inline-block; width:46px; height:9px; margin:0 6px }
+#recipe { border-top:1px solid #364041; padding-top:20px; margin-top:28px }
+pre { overflow:auto; padding:16px; background:#1b2122; border-radius:6px; font-size:14px }
+code { font-family:ui-monospace,monospace }
+@media(max-width:850px) {
+  .maps { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .views canvas { aspect-ratio:1.15 }
+}
+@media(max-width:620px) {
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px }
+  main { width:calc(100% - 32px) }
+  body { font-size:14px }
+  .views,.controls { grid-template-columns:1fr }
+  .views canvas { aspect-ratio:2.15 }
+  .maps,.views { gap:12px }
+  .controls { gap:0; margin:10px 0 }
+  .control { display:grid; grid-template-columns:72px 1fr 56px; gap:8px }
+  input { height:44px; grid-area:1/2 }
+  output { text-align:right }
+  .maps figcaption { display:block }
+  .maps span { display:block; font-size:13px }
+}
+</style>
+<main>
+  <header><h1>Tidal glaze</h1><a href="#recipe">Use this shader</a></header>
+  <p id="status">Loading the WebGPU surface…</p>
+  <section id="viewer" hidden>
+    <div class="views">
+      <figure><figcaption>Blood reference</figcaption><canvas aria-label="Exact relief under moving light"></canvas></figure>
+      <figure><figcaption>Neural estimate <span id="size"></span></figcaption><canvas aria-label="Learned relief under the same light"></canvas></figure>
+    </div>
+    <div class="controls">
+      <div class="control"><label for="angle">Direction</label><output for="angle"></output><input id="angle" type="range" min="-180" max="180" value="118" step=".1"></div>
+      <div class="control"><label for="elevation">Elevation</label><output for="elevation"></output><input id="elevation" type="range" min="3" max="88" value="14" step=".1"></div>
+      <div class="control"><label for="repeats">Repeats</label><output for="repeats"></output><input id="repeats" type="range" min="1" max="12" value="5" step=".1"></div>
+    </div>
+    <h2>Predicted maps</h2>
+    <div class="maps">
+      <figure><figcaption>Normal <span id="normal"></span></figcaption><canvas aria-label="Tangent-space normal map"></canvas></figure>
+      <figure><figcaption>Height <span id="height"></span></figcaption><canvas aria-label="Height map"></canvas></figure>
+      <figure><figcaption>Roughness <span id="roughness"></span></figcaption><canvas aria-label="Roughness map"></canvas></figure>
+      <figure><figcaption>Normal error <span>0°<i id="ramp"></i>3°+</span></figcaption><canvas aria-label="Angular difference from the reference"></canvas></figure>
+    </div>
+    <p id="accuracy"></p>
+  </section>
+  <section id="recipe">
+    <h2>Use this shader</h2>
+    <p>Edit the waves in <a href="../../teachers/relief.blood">relief.blood</a>, then run these commands from the Vengeance checkout and reload.
+    This learns a known surface from UV coordinates. It cannot recover material properties from a photograph.</p>
+    <pre><code>./build.sh
+./vengeance bake --struct teachers/relief.blood --out dist/relief --emit tally,pulse
+node examples/relief/prepare.mjs</code></pre>
+    <p id="payload"></p>
+    <p>For WebGPU or Tally, prepend <a href="../../dist/relief/tally.wgsl">tally.wgsl</a> to your shader. Bind the loader’s <code>field.uniform</code> at group 0, binding 0. Use rightward U and upward V. Paths below are relative to this page.</p>
+    <pre><code>import {loadVengeance} from '../../web/vengeance.js'
+const field = await loadVengeance('../../dist/relief/vengeance.json', device)
+const module = device.createShaderModule({code: field.tally + '\n' + yourShader})</code></pre>
+    <pre><code>let p = neural(Patch(fract(uv)));
+let normal = normalize(vec3f(4.0 * p.tilt - 2.0, 1.0));
+let height = p.height;
+let roughness = p.roughness;</code></pre>
+    <p>For Pulse, compile <a href="../../dist/relief/pulse.metal">pulse.metal</a> and run one <code>pulseField</code> thread per UV pair. See the <a href="./README.md">host recipe</a> for buffer layout and decoding.</p>
+  </section>
+</main>
+<script type="module" src="./view.js"></script>
+</html>

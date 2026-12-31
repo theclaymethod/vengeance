@@ -1,0 +1,21 @@
+// One repeating tile. UV axes point right and up. The physical height is
+// height / pi in tile widths. A quarter of each negative slope fits either
+// side of 0.5, so the normal decodes as normalize(vec3((tilt-.5)*4, 1)).
+namespace relief
+
+@derive(Copy)
+pub struct Patch { uv:[f32;2] }
+@derive(Copy)
+pub struct Relief { tilt:[f32;2], height:f32, roughness:f32 }
+
+pub fn teacher(p:Patch) -> Relief {
+    let bend:f32 = 1.35
+    let ridge:f32 = 0.39
+    let swell:f32 = 0.10
+    let x = 6.2831853*p.uv[0]
+    let y = 6.2831853*p.uv[1]+bend*x.cos()
+    let h = 0.5+ridge*y.cos()+swell*x.cos()
+    let u = (swell-ridge*bend*y.sin())*x.sin()
+    let v = ridge*y.sin()
+    Relief { tilt:[0.5+0.5*u,0.5+0.5*v], height:h, roughness:0.67-0.45*h }
+}

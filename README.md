@@ -18,6 +18,10 @@ python3 -m http.server 8080 --bind 127.0.0.1
 
 Open [the starter](http://127.0.0.1:8080/). Run `vengeance watch` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `vengeance verify` to attach fresh Chrome measurements. The CLI bake command already does both.
 
+## Relight a learned surface
+
+[Try Tidal glaze](examples/relief/README.md) from this checkout. Drag the light across a Blood reference and a typed neural shader, inspect the predicted normal, height and roughness maps, then adapt the WGSL or Pulse recipe. The example reports angular error and shows where the repeating tile breaks down.
+
 ## Set a quality floor and a GPU time budget
 
 For a standalone screen field, ask Blood for the fastest measured schedule meeting both bounds. This example requests at least 38 dB RGB PSNR and at most 1 ms median Metal GPU time at 1080p.
