@@ -173,6 +173,7 @@ pub fn Vengeance.bakeStruct(b:Vengeance,path:str)
     let cert = field_run(m,w,metal,hold,raw,wasm)?
     let dir = b.dir
     std.sys.Fs.make_dir_all(dir)?
+    check_bundle(b,dir,false)?
     integrations(dir,b.exports,wgsl,metal,true,false)?
     save(".vengeance/${m.teacher_crc32}.blood",code)?
     std.sys.Fs.write_atomic(".vengeance/${m.teacher_crc32}.holdout",raw)?

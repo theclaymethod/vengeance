@@ -25,6 +25,12 @@ pub fn Vengeance.sharedTrunk(move b:Vengeance,rooms:Vec<str>) -> Rooms
     let ir = model_shape(b)?
     if ir.width < 52 { reject("Shared adapters need width ≥52. Omit --budget or set it to at least 3848")? }
     let root = b.dir.clone()
+    std.sys.Fs.make_dir_all(root)?
+    if std.sys.Fs.exists("$root/vengeance.json")? {
+        reject("Keep the existing bundle intact. Choose a separate directory for the room collection")?
+    }
+    check_file("$root/rooms.json")?
+    check_file("$root/weights.int8.bin")?
     let seen:Vec<str> = []
     let sources:Vec<str> = []
     for room in rooms {
@@ -33,6 +39,9 @@ pub fn Vengeance.sharedTrunk(move b:Vengeance,rooms:Vec<str>) -> Rooms
         if seen.contains(key) { reject("Duplicate room $room. Use each name once")? }
         seen.push(key.clone())
         if !std.sys.Fs.exists(path)? { reject("Missing $path. Copy scene.json there and adjust gain")? }
+        let dir = "$root/$room"
+        check_bundle(b,dir,true)?
+        if std.sys.Fs.exists("$dir/weights.int8.bin")? { reject("Keep the standalone bundle at $dir intact")? }
         sources.push(room_source(b.kind,path)?)
     }
     b.shared = true

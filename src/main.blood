@@ -165,7 +165,7 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
         if pitch < 1 || pitch > 32 { return usage("Use --coarse-grid 1..32") }
         if flags.lookup("--adapter") is .Some(parent) {
             if shared { return usage("Choose --adapter DIR or --shared-trunk --rooms dawn,dusk") }
-            if std.path.normalize(parent) == std.path.normalize(dir) {
+            if vengeance.sameDirectory(parent,dir)? {
                 return usage("Keep the parent intact. Choose a separate --out directory for the adapter")
             }
             if !std.sys.Fs.exists("$parent/vengeance.json")? {
