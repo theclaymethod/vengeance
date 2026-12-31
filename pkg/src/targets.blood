@@ -1,0 +1,76 @@
+namespace vengeance
+
+// The Tally host owns bindings 1 onward, including its volume and particles.
+// Keep the inference function and uniform, strip all preview entry points.
+priv fn tally(wgsl:str,typed:bool) -> str {
+    let src = wgsl.split("@group(0) @binding(1)")[0].clone()
+    if typed { return src }
+    src.push("""
+
+        fn eval_neural_particle_light(pos:vec3f,density:f32,light_dir:vec3f)->f32 {
+            let p=pos*inverseSqrt(max(1.0,dot(pos,pos)));
+            let sun=light_dir*inverseSqrt(max(1e-8,dot(light_dir,light_dir)));
+            let uv=vec4f(p.xy*0.5+0.5,clamp(density/6.0,0.0,1.0),0.5+0.5*dot(p,sun));
+            return dot(neural(uv),vec3f(0.2126,0.7152,0.0722));
+        }
+
+        // Rotate on rings so the velocity stays tangent to the radius.
+        fn neural_curl(p:vec2f,time:f32)->vec2f {
+            let r2=clamp(dot(p,p),0.0,1.0);
+            let angle=time*neural(vec4f(r2,0.5,0.43,0.57)).x;
+            return p*cos(angle)+vec2f(-p.y,p.x)*sin(angle);
+        }
+        """)
+    src
+}
+
+priv fn pulse(metal:str,typed:bool) -> str {
+    if typed { return metal.replace("kernel void evaluate(","kernel void pulseField(") }
+    let src = metal.split("kernel void evaluate")[0].clone()
+    src.push("""
+
+        // One lane per reference pixel. For animated slices call neural(p,weights)
+        // from the host's own kernel with normalized coordinates and time.
+        kernel void pulseField(constant float4 *weights [[buffer(0)]],
+                               texture2d<float, access::write> frame [[texture(0)]],
+                               uint i [[thread_position_in_grid]]) {
+            uint2 xy(i%1920,i/1920);
+            float4 p=float4((float2(xy)+0.5)/float2(1920,1080),0.43,0.57);
+            frame.write(float4(neural(p,weights),1),xy);
+        }
+        """)
+    src
+}
+
+priv fn integrations(dir:str,requested:Vec<str>,wgsl:str,metal:str,typed:bool,verify:bool)
+    needs { std.sys.Fs,std.sys.Stdio,vgpu_metal.Metal } fails { std.sys.IoError,std.Malformed,GpuError }
+{
+    for target in requested {
+        let path = "$dir/tally.wgsl"
+        let code = ""
+        match target {
+            "tally" => { code = tally(wgsl,typed) }
+            "pulse" => {
+                path = "$dir/pulse.metal"
+                code = pulse(metal,typed)
+                validate_pulse(code)?
+            }
+            _ => { reject("Use --emit tally, --emit pulse or --emit tally,pulse")? }
+        }
+        if verify {
+            if std.sys.Fs.read_text(path)? != code { reject("Stale $path. Re-bake with --emit $target")? }
+        } else { save(path,code)? }
+    }
+}
+
+priv fn validate_pulse(code:str) needs { vgpu_metal.Metal,std.sys.Stdio } fails { GpuError } {
+    pulse_pipeline(code) catch {
+        vgpu_metal.Error { code:id, at, message, fix } => { std.sys.Stdio.eprintln("$id $at $message $fix"); fail GpuError {} }
+    }
+}
+
+priv fn pulse_pipeline(code:str) needs { vgpu_metal.Metal } fails { vgpu_metal.Error } {
+    let d = vgpu_metal.Device.open()?
+    defer d.close()
+    let _ = d.compute(d.shader(code)?,"pulseField")?
+}

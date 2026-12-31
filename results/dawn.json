@@ -1,0 +1,120 @@
+{
+  "target": "light",
+  "scope": "empirical",
+  "packed_bytes": 3848,
+  "wasm_bytes": 3196,
+  "adapter_bytes": 312,
+  "samples": 8192,
+  "sweep_tracks": 8,
+  "sweep_steps": 513,
+  "held_out": {
+    "psnr": 39.636550215085066,
+    "p99": 0.04525882,
+    "max_error": 0.11838932,
+    "p99_at": [
+      0.8463137,
+      0.5833483,
+      0.10090536,
+      0.79584426
+    ],
+    "max_at": [
+      0.48337334,
+      0.27155,
+      0.0005043745,
+      0.8319714
+    ],
+    "jitter": 0.00006506325932576617,
+    "delta_rmse": 0.0013277688209066625,
+    "flat_steps": 0,
+    "max_step": 0.004892051,
+    "ssim": 0.9865652091438997,
+    "heat_peak_xy": [
+      29,
+      33
+    ]
+  },
+  "weights_crc32": 2872566083,
+  "teacher_crc32": 3614009150,
+  "decoded_crc32": 2409133638,
+  "browser": {
+    "adapter": "apple metal-3",
+    "chrome": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "dense_identical": true,
+    "dense_ms": 22.383516,
+    "dense_parity_db": "Infinity",
+    "dense_psnr": 40.46622137197033,
+    "dense_times": [
+      24.595164,
+      21.94741,
+      22.383516,
+      24.483171,
+      21.813209
+    ],
+    "distinct_scanlines": 150,
+    "dpr": 1,
+    "frame_max": 0.06762801483273506,
+    "frame_peak": [
+      931,
+      284
+    ],
+    "frame_psnr": 40.48071085088769,
+    "identical": true,
+    "matched_speedup": 0.871077232464886,
+    "name": "light",
+    "parity_db": "Infinity",
+    "resolution": [
+      1920,
+      1080
+    ],
+    "runtime_bounce_rays": 0,
+    "sample_pitch": 6,
+    "shader_fps": 1214.385120381997,
+    "shader_ms": 0.823462,
+    "shader_p95_ms": 0.882625,
+    "shader_times": [
+      0.870032,
+      0.819117,
+      0.812866,
+      0.882625,
+      0.823462
+    ],
+    "shader_wall_ms": [
+      1.5999999642372131,
+      1.7000000476837158,
+      1.5,
+      1.399999976158142,
+      1.4000000357627869
+    ],
+    "speedup": 27.100747818357128,
+    "teacher_fps": 44.81002253227173,
+    "teacher_ms": 22.316436,
+    "teacher_p95_ms": 23.427469,
+    "teacher_tiled_ms": 0.717299,
+    "teacher_tiled_psnr": 56.88335918660754,
+    "teacher_tiled_times": [
+      0.717299,
+      0.762454,
+      0.716999,
+      0.725092,
+      0.707478
+    ],
+    "teacher_times": [
+      22.212085,
+      21.764421,
+      22.764778,
+      22.316436,
+      23.427469
+    ],
+    "teacher_wall_ms": [
+      23,
+      22.80000001192093,
+      24.599999964237213,
+      22.899999976158146,
+      24.69999998807907
+    ],
+    "wasm_imports": 0,
+    "host": "Apple M1 Max",
+    "webgl_contexts": 0,
+    "console_errors": 0
+  }
+}

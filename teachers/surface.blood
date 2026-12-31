@@ -1,0 +1,14 @@
+// A six-input surface study. The shader receives the same named fields.
+namespace surface
+
+@derive(Copy)
+pub struct Surface { uv:[f32;2], normal:[f32;3], wet:bool }
+@derive(Copy)
+pub struct Finish { color:[f32;3], roughness:f32, sheen:f32 }
+
+pub fn teacher(p:Surface) -> Finish {
+    let moisture:f32 = if p.wet { 0.8 } else { 0.2 }
+    let light = 0.2+0.4*p.normal[2]+0.15*p.normal[0]+0.1*p.normal[1]
+    let grain = 0.12*(p.uv[0]*5.0+p.uv[1]*3.0).sin()
+    Finish { color:[light+grain,light*0.7+grain,light*0.4], roughness:1.0-moisture, sheen:moisture*light }
+}

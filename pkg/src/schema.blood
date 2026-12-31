@@ -1,0 +1,131 @@
+namespace vengeance
+
+@derive(std.Json)
+priv struct Field { name:str, type_name:str, lanes:u64 }
+@derive(std.Json)
+priv struct Record { name:str, fields:Vec<Field>, lanes:u64 }
+@derive(std.Json)
+priv struct Schema { input:Record, output:Record }
+
+priv fn identifier(s:str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { return false }
+    }
+    s.byte(0) < 48 || s.byte(0) > 57
+}
+
+priv fn record(src:str,name:str) -> Record needs { std.sys.Stdio } fails { GpuError } {
+    let decl = src.split("struct$name{")
+    if !identifier(name) || decl.len() != 2 { reject("Declare one struct $name in the same Blood file as teacher")? }
+    let fields:Vec<Field> = []
+    let lanes:u64 = 0
+    for item in decl[1].split("}")[0].replace("\n",",").split(",") {
+        if item.is_empty() { continue }
+        let pair = item.split(":")
+        if pair.len() != 2 || !identifier(pair[0]) { reject("Separate $name fields with commas, e.g. uv:[f32;2], time:f32")? }
+        let n:u64 = match pair[1] {
+            "bool" | "f32" => 1
+            "[f32;2]" => 2
+            "[f32;3]" => 3
+            "[f32;4]" => 4
+            _ => { reject("Use f32, bool or [f32;2..4] for $name.${pair[0]}")?; 0 }
+        }
+        fields.push(Field { name:pair[0].clone(),type_name:pair[1].clone(),lanes:n })
+        lanes+=n
+    }
+    if lanes == 0 || lanes > 32 { reject("Use 1..32 scalar lanes in $name")? }
+    Record { name:name.clone(),fields,lanes }
+}
+
+// Reflect just the interface. Blood parses, type checks and executes the body.
+priv fn schema(code:str) -> Schema needs { std.sys.Stdio } fails { GpuError } {
+    let src = ""
+    for line in code.lines() {
+        let part = line.split("//")[0].trim()
+        src.push(part)
+        if part.contains(":") && !part.ends_with(",") && !part.ends_with("{") && !part.ends_with("}") { src.push("\n") }
+    }
+    src = src.replace(" ","").replace("\t","").replace("\r","")
+    let signature = src.split("fnteacher(")
+    if signature.len() != 2 { reject("Define fn teacher(p:Surface) -> Finish in your .blood file")? }
+    let types = signature[1].split("{")[0].replace("\n","").split(")->")
+    let arg = types[0].split(":")
+    if types.len() != 2 || arg.len() != 2 { reject("teacher takes one input struct and returns one output struct")? }
+    Schema { input:record(src,arg[1])?,output:record(src,types[1])? }
+}
+
+priv fn points(input:Record,n:u64,seed:u64) -> Vec<f32> {
+    let state = seed
+    let p:Vec<f32> = []
+    for _ in 0..n {
+        for f in input.fields {
+            for _ in 0..f.lanes {
+                let x = random(mut state)
+                p.push(if f.type_name == "bool" { x.round() } else { x })
+            }
+        }
+    }
+    p
+}
+
+priv fn sampler(s:Schema) -> str {
+    let src = """
+
+        pub fn main() fails { std.sys.IoError } {
+            provide { std.sys.Host } {
+                let data = std.sys.Fs.read(".scratch/inputs.bin")?
+                let out = std.bytes.Bytes.new()
+                for i in 0..data.len()/(4*${s.input.lanes}) {
+                    let y = teacher(${s.input.name} {
+        """
+    let offset:u64 = 0
+    for f in s.input.fields {
+        src.push("${f.name}:")
+        if f.lanes > 1 { src.push("[") }
+        for j in 0..f.lanes {
+            if j > 0 { src.push(",") }
+            src.push("std.f32.from_bits(std.bytes.load_u32_le(data,4*(i*${s.input.lanes}+$offset)))")
+            if f.type_name == "bool" { src.push(">0.5") }
+            offset+=1
+        }
+        if f.lanes > 1 { src.push("]") }
+        src.push(",\n")
+    }
+    src.push("})\n")
+    for f in s.output.fields {
+        for j in 0..f.lanes {
+            let ref = "y.${f.name}"
+            if f.lanes > 1 { ref.push("[$j]") }
+            if f.type_name == "bool" { ref = "(if $ref { 1.0f32 } else { 0.0f32 })" }
+            src.push("out.push_u32_le($ref.to_bits())\n")
+        }
+    }
+    src.push("}\nstd.sys.Fs.write(\".scratch/targets.bin\",std.bytes.Bytes.into_vec(move out))?\n}\n}\n")
+    src
+}
+
+priv fn labels(code:str,s:Schema,p:[f32]) -> Vec<f32>
+    needs { std.sys.Process,std.sys.Fs,std.sys.Stdio,std.sys.Env } fails { std.sys.IoError,GpuError }
+{
+    std.sys.Fs.make_dir_all(".scratch")?
+    std.sys.Fs.write(".scratch/inputs.bin",floats(p))?
+    save(".scratch/teacher.blood","$code\n${sampler(s)}")?
+    let local = "${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"
+    let compiler = std.sys.Env.var("BLOOD") ?? if std.sys.Fs.exists(local)? { local.clone() } else { "blood" }
+    let cmd = std.sys.command(compiler)
+    cmd.args = ["run",".scratch/teacher.blood"]
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 60000000000
+    let result = std.sys.Process.run_status(cmd)?
+    if !(result.status is .Code { code:0 }) { reject("Blood could not run teacher. Check the diagnostics above and the --struct signature")? }
+    let raw = std.sys.Fs.read(".scratch/targets.bin")?
+    if raw.len() != 4*(p.len()/s.input.lanes)*s.output.lanes { reject("Unexpected teacher output length")? }
+    let y:Vec<f32> = []
+    for i in 0..raw.len()/4 {
+        let v = std.f32.from_bits(std.bytes.load_u32_le(raw,i*4))
+        if !v.is_finite() || v < 0.0 || v > 1.0 { reject("Normalize teacher outputs to [0,1] before baking")? }
+        y.push(v)
+    }
+    y
+}

@@ -67,7 +67,7 @@ priv fn local_ssim(a: [f32], b: [f32], start: u64) -> f64 {
 
 priv fn evaluate(net: Net, data: Set, inputs: [f32]) -> Metrics needs { Blas } {
     let n = inputs.len()/16
-    let t = tape(net.ir.width,n)
+    let t = tape(net.ir.width,n,4)
     predict(net,inputs,mut t)
     for i in 0..n {
         for j in 0..3 {

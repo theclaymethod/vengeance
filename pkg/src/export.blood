@@ -21,6 +21,24 @@ priv fn reduce4(src: str, n: u64, groups: u64, start: u64) -> str {
     code
 }
 
+priv fn hidden(mut body:str,n:u64,inputs:u64,native:bool) {
+    let g = n/4
+    let film = (inputs+n)*g
+    let prev = "x"
+    for pass in 0..3 {
+        let dest = if pass == 0 { "a" } else if pass == 1 { "b" } else { "c" }
+        body.push(declare(dest,g,native))
+        body.push("for(var j=0u;j<${g}u;j++){\n")
+        body.push(reduce4(prev,if pass == 0 { inputs } else { n },g,if pass == 0 { 0 } else { inputs*g }))
+        if pass > 0 {
+            let sign = if pass == 1 { "" } else { "-" }
+            body.push("let t=${sign}r.w;z=z*(1.0+t*W[${film}u+j])+t*W[${film+g}u+j];\n")
+        }
+        body.push("$dest[j]=max(z,vec4f(0.0));\n}\n")
+        prev = dest
+    }
+}
+
 priv fn shader(ir: IR,base: str,native: bool,pitch: u64) -> str {
     let n = ir.width
     let g = n/4
@@ -34,21 +52,9 @@ priv fn shader(ir: IR,base: str,native: bool,pitch: u64) -> str {
     }
     let body = declare("x",4,native)
     body.push("let r=p*2.0-1.0;\nx[0]=r;x[1]=sin(r*${ir.frequency}.0);x[2]=cos(r*${ir.frequency}.0);x[3]=vec4f(1.0,r.x*r.y,r.z*r.w,r.x*r.w);\n")
-    let prev = "x"
-    for pass in 0..3 {
-        let dest = if pass == 0 { "a" } else if pass == 1 { "b" } else { "c" }
-        body.push(declare(dest,g,native))
-        body.push("for(var j=0u;j<${g}u;j++){\n")
-        body.push(reduce4(prev,if pass == 0 { 16 } else { n },g,if pass == 0 { 0 } else { 16*g }))
-        if pass > 0 {
-            let sign = if pass == 1 { "" } else { "-" }
-            body.push("let t=${sign}r.w;z=z*(1.0+t*W[${film}u+j])+t*W[${film+g}u+j];\n")
-        }
-        body.push("$dest[j]=max(z,vec4f(0.0));\n}\n")
-        prev = dest
-    }
+    hidden(mut body,n,16,native)
     body.push("let j=0u;\n")
-    body.push(reduce4(prev,n,1,head))
+    body.push(reduce4("c",n,1,head))
     body.push("return clamp(z.xyz+base(p),vec3f(0.0),vec3f(1.0));\n}\n")
     if native {
         code.push(msl(body))
@@ -64,6 +70,8 @@ priv fn shader(ir: IR,base: str,native: bool,pitch: u64) -> str {
 @derive(std.Json)
 priv struct Manifest {
     version:u32, target:str, ir:IR, budget:u64, coarse_grid:u64, count:u64
+    @std.Json(default: true, omit_empty: true) room:str
+    @std.Json(default: true, omit_empty: true) exports:Vec<str>
     adapter:bool, adapter_bytes:u64, crc32:u32, wasm_crc32:u32, shader_crc32:u32, teacher_crc32:u32
 }
 
@@ -76,9 +84,9 @@ priv fn emit(ir: IR, weights: Vec<u8>, code: str, wasm: [u8], config: Vengeance)
     let base = code.split(MARK)[0]
     let wgsl = shader(ir,base,false,config.pitch)
     let metal = shader(ir,base,true,config.pitch)
-    let adapter = !config.parent.is_empty()
+    let adapter = config.shared || !config.parent.is_empty()
     let manifest = std.json.encode(Manifest {
-        version:1, target:config.kind.name(), ir, budget:config.limit, coarse_grid:config.pitch, count,
+        version:if config.shared { 2 } else { 1 },room:config.room.clone(),exports:config.exports.clone(), target:config.kind.name(), ir, budget:config.limit, coarse_grid:config.pitch, count,
         adapter, adapter_bytes:if adapter { 6*ir.width } else { 0 }, crc32:std.hash.crc32(weights),
         wasm_crc32:std.hash.crc32(wasm), shader_crc32:std.hash.crc32(std.bytes.of_str(wgsl)),
         teacher_crc32:std.hash.crc32(std.bytes.of_str(code))

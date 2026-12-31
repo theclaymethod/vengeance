@@ -14,21 +14,32 @@ export async function loadVengeance(path, device) {
   const text = new TextDecoder('utf-8', {fatal:true})
   const meta = JSON.parse(text.decode(await fetchBytes(url)))
   const {ir, count, coarse_grid:pitch} = meta
-  if (meta.version !== 1 || !['light','sim','material'].includes(meta.target) ||
-      ir.arch !== 0 || ir.quant !== 0 || ir.split !== true ||
-      ir.frequency !== (meta.target === 'material' ? 5 : 2) ||
-      !Number.isInteger(ir.width) || ir.width < 4 || ir.width % 4 ||
-      count !== ir.width*(ir.width+22) || count > 8192 ||
-      !Number.isInteger(meta.budget) || count > meta.budget || meta.budget > 8192 ||
+  const shared = meta.version === 2 && meta.adapter && /^[a-zA-Z0-9_-]+$/.test(meta.room || '')
+  const typed = meta.version === 2 && meta.target === 'struct'
+  if (!Number.isInteger(ir.width) || ir.width < 4 || ir.width % 4 || ir.quant !== 0 ||
+      !Number.isInteger(meta.budget) || meta.budget < 1024 || count > meta.budget || meta.budget > 8192)
+    throw Error('Invalid Vengeance model dimensions')
+  if (typed) {
+    const {input,output} = meta.schema
+    if (![input,output].every(r=>Number.isInteger(r.lanes) && r.lanes>=1 && r.lanes<=32 &&
+        r.fields.reduce((n,f)=>n+f.lanes,0)===r.lanes) ||
+        ir.arch!==1 || ir.frequency!==2 || ir.split!==false || meta.adapter || meta.room ||
+        meta.inputs!==12*Math.ceil(input.lanes/4)+4 || meta.outputs!==4*Math.ceil(output.lanes/4) ||
+        count!==ir.width*(ir.width+meta.inputs+meta.outputs+2)) throw Error('Invalid field schema')
+  } else if ((!shared && meta.version !== 1) || !['light','sim','material'].includes(meta.target) ||
+      ir.arch !== 0 || ir.split !== true || ir.frequency !== (meta.target === 'material' ? 5 : 2) ||
+      count !== ir.width*(ir.width+22) ||
       !Number.isInteger(pitch) || pitch < 1 || pitch > 32 ||
       typeof meta.adapter !== 'boolean' || meta.adapter_bytes !== (meta.adapter ? 6*ir.width : 0))
     throw Error('Invalid Vengeance manifest')
-  const [wasm,shader,trunk,room] = await Promise.all([
-    fetchBytes('runtime.wasm'),fetchBytes('shader.wgsl'),fetchBytes('weights.int8.bin'),
-    meta.adapter ? fetchBytes('adapter.int8.bin') : new Uint8Array()
+  const [wasm,shader,trunk,room,snippet] = await Promise.all([
+    fetchBytes('runtime.wasm'),fetchBytes('shader.wgsl'),fetchBytes(shared?'../weights.int8.bin':'weights.int8.bin'),
+    meta.adapter ? fetchBytes('adapter.int8.bin') : new Uint8Array(),
+    meta.exports?.includes('tally') ? fetchBytes('tally.wgsl') : null
   ])
-  if (wasm.length > 12288 || room.length !== meta.adapter_bytes ||
+  if (wasm.length > 12288 || room.length !== (meta.adapter_bytes ?? 0) ||
       room.length > 3584 || trunk.length + room.length !== count) throw Error('Invalid bundle size')
+  const tally=snippet ? text.decode(snippet) : undefined
   const module = await WebAssembly.compile(wasm)
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Blood import')
   const {exports:e} = await WebAssembly.instantiate(module)
@@ -54,6 +65,10 @@ export async function loadVengeance(path, device) {
   e.blood_free(dst,size)
   e.blood_free(src,capacity)
   const code = text.decode(shader)
+  if (typed) {
+    const evaluate = createEvaluator(device,code,uniform,meta.schema)
+    return {device,uniform,meta,code,tally,evaluate,decodedCRC,bytes:count}
+  }
   const groups = Math.ceil(1920/(7*pitch))*Math.ceil(1080/(7*pitch))
   async function render(canvas) {
     canvas.width = 1920
@@ -94,5 +109,45 @@ export async function loadVengeance(path, device) {
       await device.queue.onSubmittedWorkDone()
     } finally { buffer.destroy() }
   }
-  return {device,uniform,meta,code,groups,render,decodedCRC,bytes:count}
+  return {device,uniform,meta,code,tally,groups,render,decodedCRC,bytes:count}
+}
+
+// Input and output are tightly packed in manifest order, including boolean
+// lanes encoded as 0 or 1. The typed shader itself uses native vectors/bools.
+function createEvaluator(device,code,uniform,schema) {
+  let pipeline
+  return async points=>{
+    const n=points.length/schema.input.lanes
+    if(!(points instanceof Float32Array) || !Number.isInteger(n) || !n)
+      throw Error('Pass complete rows of '+schema.input.lanes+' floats')
+    const size=n*schema.output.lanes*4
+    if(Math.ceil(n/64)>device.limits.maxComputeWorkgroupsPerDimension ||
+       Math.max(points.byteLength,size)>device.limits.maxStorageBufferBindingSize)
+      throw Error('Split the field into smaller batches')
+    pipeline ??= await device.createComputePipelineAsync({layout:'auto',
+      compute:{module:device.createShaderModule({code}),entryPoint:'evaluate'}})
+    const U=GPUBufferUsage
+    const input=device.createBuffer({size:points.byteLength,usage:U.STORAGE|U.COPY_DST})
+    const output=device.createBuffer({size,usage:U.STORAGE|U.COPY_SRC})
+    const read=device.createBuffer({size,usage:U.COPY_DST|U.MAP_READ})
+    try {
+      device.queue.writeBuffer(input,0,points)
+      const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
+        entries:[uniform,input,output].map((buffer,binding)=>({binding,resource:{buffer}}))})
+      const enc=device.createCommandEncoder()
+      const pass=enc.beginComputePass()
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0,bind)
+      pass.dispatchWorkgroups(Math.ceil(n/64))
+      pass.end()
+      enc.copyBufferToBuffer(output,0,read,0,size)
+      device.queue.submit([enc.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      return new Float32Array(read.getMappedRange().slice(0))
+    } finally {
+      input.destroy()
+      output.destroy()
+      read.destroy()
+    }
+  }
 }

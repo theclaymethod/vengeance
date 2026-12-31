@@ -13,6 +13,9 @@ pub struct Vengeance {
     priv pitch: u64 = 6
     priv dir: str = "dist"
     priv parent: str = ""
+    priv shared: bool = false
+    priv room: str = ""
+    priv exports: Vec<str> = []
 }
 
 pub fn Vengeance.target(t: Target) -> Vengeance { Vengeance { kind:t } }
@@ -21,12 +24,14 @@ pub fn Vengeance.coarseGrid(move b: Vengeance, pixels: u64) -> Vengeance { b.pit
 pub fn Vengeance.output(move b: Vengeance, path: str) -> Vengeance { b.dir = path.clone(); b }
 pub fn Vengeance.adapter(move b: Vengeance, path: str) -> Vengeance { b.parent = path.clone(); b }
 
+pub fn Vengeance.emit(move b: Vengeance, name:str) -> Vengeance { b.exports.push(name.clone()); b }
+
 priv fn reject(message: str) needs { std.sys.Stdio } fails { GpuError } {
     std.sys.Stdio.eprintln("vengeance: $message")
     fail GpuError {}
 }
 
-priv fn Vengeance.shape(b: Vengeance) -> IR needs { std.sys.Stdio } fails { GpuError } {
+priv fn model_shape(b: Vengeance) -> IR needs { std.sys.Stdio } fails { GpuError } {
     if b.limit < 1024 || b.limit > 8192 || b.pitch < 1 || b.pitch > 32 {
         reject("Expected --budget 1024..8192 and --coarse-grid 1..32")?
     }
@@ -40,8 +45,16 @@ priv struct Scene { gain:f32 }
 pub fn source(t: Target) -> str needs { std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, GpuError }
 {
-    let scene: Scene = std.json.decode(std.sys.Fs.read_text("scene.json")?)?
-    let code = std.sys.Fs.read_text("teachers/${t.name()}.wgsl")?
+    room_source(t,"scene.json")?
+}
+
+priv fn room_source(t:Target,path:str) -> str needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, GpuError }
+{
+    let scene: Scene = std.json.decode(std.sys.Fs.read_text(path)?)?
+    let file = path.replace(".json",".wgsl")
+    let custom = path.starts_with("rooms/") && std.sys.Fs.exists(file)?
+    let code = std.sys.Fs.read_text(if custom { file.clone() } else { "teachers/${t.name()}.wgsl" })?
     if code.split(MARK).len() != 2 || !(scene.gain > 0.0 && scene.gain <= 4.0) {
         reject("Expected gain in (0,4] and one '$MARK' delimiter in the shader")?
     }
@@ -79,14 +92,15 @@ priv fn save(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError 
 priv fn read_weights(dir:str, m:Manifest) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, GpuError }
 {
-    let w = std.sys.Fs.read("$dir/weights.int8.bin")?
+    let root = if !m.room.is_empty() { "$dir/.." } else { dir.clone() }
+    let w = std.sys.Fs.read("$root/weights.int8.bin")?
     if m.adapter {
         let room = std.sys.Fs.read("$dir/adapter.int8.bin")?
         if room.len() != m.adapter_bytes || room.len() > 3584 { reject("Invalid room adapter")? }
         for x in room { w.push(x) }
     }
     if w.len() != m.count || w.len() > 8192 || std.hash.crc32(w) != m.crc32 {
-        reject("Weight size or checksum mismatch")?
+        reject("Weight size or checksum mismatch in $dir. Restore the matching adapter and trunk or re-bake")?
     }
     w
 }
@@ -111,14 +125,14 @@ pub fn Cache.new() -> Cache { Cache { previous:[],key:"" } }
 pub fn Vengeance.compile(b:Vengeance, code:str, mut cache:Cache) needs { vgpu_metal.Metal, Blas, std.sys.Fs, std.sys.Stdio }
     fails { GpuError, std.sys.IoError, std.Malformed, std.json.Bad }
 {
-    let ir = b.shape()?
+    let ir = model_shape(b)?
     let wasm = runtime()?
     let dir = b.dir
     let frozen: Vec<f32> = []
     let adapting = !b.parent.is_empty()
     if adapting {
         let parent:Manifest = std.json.decode(std.sys.Fs.read_text("${b.parent}/vengeance.json")?)?
-        if parent.target != b.kind.name() || parent.version != 1 || parent.count != size(ir) ||
+        if parent.target != b.kind.name() || parent.version != (if !parent.room.is_empty() { 2 } else { 1 }) || parent.count != size(ir) ||
             std.json.encode(parent.ir) != std.json.encode(ir) || std.path.normalize(b.parent) == std.path.normalize(dir) {
             reject("Use a matching parent target and width, with a separate output directory")?
         }
@@ -138,11 +152,17 @@ pub fn Vengeance.compile(b:Vengeance, code:str, mut cache:Cache) needs { vgpu_me
     if (trained.psnr-decoded.psnr).abs() > 0.05 { reject("Decoded Metal prediction differs from training")? }
     std.sys.Fs.make_dir_all(dir)?
     let end = size(ir)-cert.adapter_bytes
-    std.sys.Fs.write_atomic("$dir/weights.int8.bin",bundle.weights[0..end])?
-    if adapting { std.sys.Fs.write_atomic("$dir/adapter.int8.bin",bundle.weights[end..size(ir)])? }
+    if b.shared {
+        if end > 12288 || cert.adapter_bytes < 312 || cert.adapter_bytes > 3584 {
+            reject("Shared adapters require a larger budget. Omit --budget for the target default.")?
+        }
+        if !adapting { std.sys.Fs.write_atomic("$dir/../weights.int8.bin",bundle.weights[0..end])? }
+    } else { std.sys.Fs.write_atomic("$dir/weights.int8.bin",bundle.weights[0..end])? }
+    if adapting || b.shared { std.sys.Fs.write_atomic("$dir/adapter.int8.bin",bundle.weights[end..size(ir)])? }
     std.sys.Fs.write_atomic("$dir/runtime.wasm",wasm)?
     save("$dir/shader.wgsl",bundle.wgsl)?
     save("$dir/shader.metal",bundle.metal)?
+    integrations(dir,b.exports,bundle.wgsl,bundle.metal,false,false)?
     save("$dir/certificate.json",std.json.encode(cert))?
     save("$dir/vengeance.json",bundle.manifest)?
     cache.previous = bundle.decoded.clone()
@@ -168,11 +188,14 @@ pub fn replay(dir:str) -> str needs { vgpu_metal.Metal, std.sys.Fs, std.sys.Stdi
     let m:Manifest = std.json.decode(text)?
     let kind = target_name(m.target)?
     let b = Vengeance.target(kind).budget(m.budget).coarseGrid(m.coarse_grid)
+    b.shared = !m.room.is_empty()
+    b.room = m.room.clone()
+    b.exports = m.exports.clone()
     if m.adapter { b.parent = "shared" }
-    let ir = b.shape()?
+    let ir = model_shape(b)?
     let w = read_weights(dir,m)?
     if size(ir) != w.len() { reject("Invalid weight layout")? }
-    let code = source(kind)?
+    let code = if !m.room.is_empty() { room_source(kind,scene_path(m.room)?)? } else { source(kind)? }
     let wasm = runtime()?
     let bundle = emit(ir,w,code,wasm,b)
     if text != bundle.manifest || std.sys.Fs.read("$dir/runtime.wasm")? != wasm ||
@@ -181,6 +204,7 @@ pub fn replay(dir:str) -> str needs { vgpu_metal.Metal, std.sys.Fs, std.sys.Stdi
         reject("Stale or modified bundle. Re-bake the project.")?
     }
     let cert = certify(bundle,code,wasm)?
+    integrations(dir,b.exports,bundle.wgsl,bundle.metal,false,true)?
     let name = kind.name()
     let path = ".scratch/$name"
     std.sys.Fs.make_dir_all(".scratch")?

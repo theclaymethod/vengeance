@@ -1,6 +1,6 @@
-# Vengeance
+# Vengeance v2
 
-Bake a smooth four-input field into an INT8 neural shader. Blood trains the model, writes matching Metal and WGSL kernels, and builds the zero-import WASM decoder. The browser runs inference on WebGPU. No CDN or WebGL fallback.
+Bake a Blood function or a smooth lighting, simulation or material field into an INT8 neural shader. Blood trains the model, writes matching Metal and WGSL kernels, and builds the zero-import WASM decoder. The browser runs inference on WebGPU. No CDN or WebGL fallback.
 
 ## Quick start
 
@@ -11,14 +11,70 @@ On Apple Silicon, install Blood 0.0.28, Apple command-line tools, wasm-ld (or Ru
 export PATH="$PWD:$PATH"
 mkdir -p .scratch/demo && cd .scratch/demo
 vengeance init
-vengeance bake --target light
+vengeance bake
 vengeance verify
 python3 -m http.server 8080 --bind 127.0.0.1
 ```
 
-Open [the starter](http://127.0.0.1:8080/). Run `vengeance watch --target light` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `vengeance verify` to attach fresh Chrome measurements. The CLI bake command already does both.
+Open [the starter](http://127.0.0.1:8080/). Run `vengeance watch` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `vengeance verify` to attach fresh Chrome measurements. The CLI bake command already does both.
 
-## Pick a field
+## Bake a typed Blood function
+
+```sh
+vengeance bake --struct teachers/surface.blood --out dist/surface --emit tally,pulse
+vengeance verify --out dist/surface
+```
+
+[The example](teachers/surface.blood) maps six values to five. Change the two records and the body of `teacher` together. Blood compiles and runs the function locally. Only bake source you trust. Use a standalone, standard-library Blood file with a namespace and no `main`. The CLI finds the record names from the function signature.
+
+```blood
+namespace glaze
+
+@derive(Copy)
+pub struct Sample { uv:[f32;2], wet:bool }
+@derive(Copy)
+pub struct Glaze { shine:f32, albedo:[f32;2] }
+
+pub fn teacher(p:Sample) -> Glaze {
+    Glaze { shine:if p.wet { 0.8 } else { 0.2 }, albedo:p.uv }
+}
+```
+
+Use flat records with 1–32 lanes each. Supported fields are `f32`, `bool` and arrays of two, three or four `f32` values. Use identifiers valid in Blood, WGSL and Metal. Keep floats in [0,1]. Boolean lanes use 0 or 1 and threshold at 0.5. The generated `neural` function takes and returns named structs. The manifest's `schema.input` and `schema.output` preserve field order and lane counts. The model includes every lane in training and reports error across every output.
+
+```js
+import {loadVengeance} from './web/vengeance.js'
+const field = await loadVengeance('./dist/surface/vengeance.json')
+const [r,g,b,roughness,sheen] = await field.evaluate(
+  new Float32Array([0.2,0.7, 0.3,0.4,0.9, 1]))
+field.uniform.destroy()
+```
+
+Pass one or more rows packed without padding. Point fields expose `evaluate`. The screen targets below expose `render` and support a coarse grid, watch and room adapters. Typed verification regenerates the shaders and replays 8,192 points against the teacher snapshot and labels cached under `.vengeance/`. Re-bake after changing the teacher or moving to a new project.
+
+## Share one trunk across rooms
+
+```sh
+vengeance bake --shared-trunk --rooms dawn,dusk --emit tally,pulse
+vengeance verify --out dist/rooms
+```
+
+Each name selects `rooms/NAME.json` with a gain and, optionally, `rooms/NAME.wgsl` in place of the selected target's teacher. The first room learns the stem and recurrent matrix. Later rooms freeze both and fit the FiLM coefficients and output head. Put a representative room first. The example uses two gains on the same geometry.
+
+The default light collection stores one 3,536-byte trunk in `dist/rooms/weights.int8.bin` and a 312-byte `adapter.int8.bin` in each room directory. The sim and material defaults use 360-byte adapters. Load `dist/rooms/dusk/vengeance.json` as usual and keep the parent directory intact. `rooms.json` lists the rooms and byte counts. These sizes cover packed parameters. Each room also has its own shaders, manifest, decoder and certificate.
+
+## Export to Tally and Pulse
+
+```sh
+vengeance bake --emit tally --emit pulse
+```
+
+Both options add files to the standard bundle. Use either one alone or combine them as `--emit tally,pulse`.
+
+- **Tally** gets `tally.wgsl`. Concatenate `field.tally` with the particle compute shader and bind `field.uniform` at group 0, binding 0. The screen targets expose `eval_neural_particle_light(pos,density,light_dir)` and `neural_curl(p,time)`. The first maps local XY, density and light alignment into the field and returns luminance. The second rotates points by an angle sampled from the red channel. Both functions sample the baked field. Typed fields expose their own `neural(input)` instead.
+- **Pulse** gets `pulse.metal`. Load the source with Metal's `makeLibrary` and select `pulseField`. For a screen target, bind decoded float weights at buffer 0 and a writable 1920 × 1080 RGBA texture at texture 0. Dispatch 1920 × 1080 **one-dimensional** threads in groups of 64. This matches the reference slice. For other frame sizes and animation, call `neural(float4(uv,z,w),weights)` from a custom kernel. For a typed field, buffer 0 holds decoded weights followed by packed input rows, buffer 1 receives the output rows and each thread evaluates one row.
+
+## Pick a screen field
 
 | Target | Teacher | Width / frequency | Packed weights |
 |---|---|---:|---:|
@@ -42,7 +98,7 @@ Serve over HTTPS or localhost. Pass an existing GPUDevice as the second argument
 
 - `vengeance.json` specifies the target, layout, pitch, budget and checksums. Version 1 uses offset INT8, decoded as (byte − 128) / 160 in stem, body, FiLM and head order. This is a new format. Keep older Lightfit and BNC1 files with their original loaders.
 - `weights.int8.bin`, `runtime.wasm`, `shader.wgsl` and `shader.metal` travel with the manifest. The 8 KiB cap applies to packed weights. WASM has a separate 12 KiB cap. Decoded weights use four bytes each.
-- To share a trunk, bake a parent, edit the room, then run `vengeance bake --target light --adapter dist --out dist/room2`. Use the same target and width. The room directory contains a byte-identical copy of the frozen stem and recurrent matrix, plus `adapter.int8.bin` for the two modulation vectors and four-channel head. Deduplicate the trunk when deploying multiple rooms. The local files are self-contained. The adapter adds 312 or 360 bytes at the default widths.
+- For a standalone adapter with a local copy of the trunk, bake a parent, edit the room, then run `vengeance bake --target light --adapter dist --out dist/room2`. Use the same target and width. The room directory contains a byte-identical copy of the frozen stem and recurrent matrix, plus `adapter.int8.bin` for the two modulation vectors and four-channel head. Deduplicate the trunk when deploying multiple rooms. The local files are self-contained. The adapter adds 312 or 360 bytes at the default widths.
 - `certificate.json` records empirical errors and, following Chrome verification, GPU timings and parity. CRCs detect accidental mixing. Only load trusted shaders and WASM.
 
 ## Import from Blood
@@ -55,7 +111,7 @@ provide { std.Unsafe, std.sys.Host, vgpu_metal.Metal, vengeance.Blas } {
 }
 ```
 
-Use `.output(path)` and `.adapter(parent)` before `.run()` to customize the destination and frozen trunk. See [the builder](pkg/src/vengeance.blood) and [CLI](src/main.blood) for effects and errors.
+Chain `.output(path)`, `.adapter(parent)` and `.emit("tally").emit("pulse")` before `.run()`. Use `.sharedTrunk(["dawn","dusk"])` or `.bakeStruct("teachers/surface.blood")` as the final call for those workflows. Set the collection output with `.output("dist/rooms")`. See [the builder](pkg/src/vengeance.blood) and [CLI](src/main.blood) for effects and errors.
 
 ## Measurements
 
@@ -63,9 +119,11 @@ Chrome 159 on an Apple M1 Max, 1080p, six-pixel grid. The links include the raw 
 
 | Target | Held-out PSNR | SSIM | Dense teacher → baked | Speedup | Equal spacing | Metal ↔ Chrome |
 |---|---:|---:|---:|---:|---:|---:|
-| [light](results/light.json) | 38.33 dB | .9848 | 21.754 → 1.178 ms | 18.5× | 0.93× | ∞ dB |
-| [sim](results/sim.json) | 36.68 dB | .9725 | 78.035 → 1.157 ms | 67.5× | 1.60× | ∞ dB |
-| [material](results/material.json) | 35.13 dB | .9867 | 51.591 → 1.139 ms | 45.3× | 1.40× | ∞ dB |
+| [light](results/light.json) | 38.33 dB | 0.9848 | 17.478 → 0.887 ms | 19.7× | 0.81× | ∞ dB |
+| [sim](results/sim.json) | 36.68 dB | 0.9725 | 48.852 → 1.186 ms | 41.2× | 1.55× | ∞ dB |
+| [material](results/material.json) | 35.13 dB | 0.9867 | 36.152 → 1.190 ms | 30.4× | 1.27× | ∞ dB |
+
+The [typed surface](results/surface.json) reached 49.51 dB on the held-out set. All 40,960 output values matched across backends. The [dawn](results/dawn.json) and [dusk](results/dusk.json) adapters reached 39.64 and 37.19 dB on their own held-out points. This run measures two gains on a shared scene. It does not compare generalization against a joint model.
 
 ## Reproduce the proof
 
@@ -73,16 +131,17 @@ From the checkout after building, or from the initialized project with vengeance
 
 ```sh
 for t in light sim material; do
-  vengeance bake --target "$t" --out "dist/$t"
-  vengeance verify --out "dist/$t"
+  vengeance bake --target "$t" --out "dist/$t" --emit tally,pulse
 done
+vengeance bake --struct teachers/surface.blood --out dist/surface --emit tally,pulse
+vengeance bake --shared-trunk --rooms dawn,dusk --emit tally,pulse
 vengeance verify --all
 ```
 
-The final command writes `.scratch/vengeance-proof.png`. Run `node chrome.mjs --serve` from the checkout after replay to inspect the comparison and toggle the analytic base. Each verification creates fresh 1080p float readbacks under `.scratch`. They are disposable.
+The final command checks the three screen targets, plus the surface and room examples when present in those directories. It writes `.scratch/vengeance-v2-proof.png` and the original `.scratch/vengeance-proof.png`. Run `node chrome.mjs --serve` from the checkout after replay to inspect the comparison and toggle the analytic base. Each verification creates fresh 1080p float readbacks under `.scratch`. They are disposable.
 
 - Training uses 16,384 points. Verification rereads the exported bytes, checks generated code against local sources, recomputes native errors, and compares them with the saved certificate. PSNR pools unit-peak RGB errors on 8,192 held-out points. p99 uses each point’s worst channel. SSIM averages 8 × 8 luminance windows on a 96 × 64 slice. Jitter is RMS second difference over eight 513-position sweeps. A flat step changes every channel by less than 10⁻⁷.
-- Chrome compares 6,220,800 RGB floats per kernel before display. Both dense and tiled parity must reach 40 dB. Exact matches use the JSON string `"Infinity"`. A separate sweep checks 150 distinct scanlines. Neither backend agreement nor sampled errors guarantee accuracy between samples.
+- Chrome compares 6,220,800 RGB floats per kernel before display. Both dense and tiled outputs must match exactly on the verifying device. Exact matches use the JSON string `"Infinity"`. A separate sweep checks 150 distinct scanlines. Neither backend agreement nor sampled errors guarantee accuracy between samples.
 - Timings are medians of five alternating, warmed GPU timestamp passes. Readback and presentation are excluded. The certificate also reports submission-to-completion times. Speedup compares dense teacher to tiled model. Check `matched_speedup` for the teacher at equal spacing, which can be faster and more accurate.
 
 MIT. Based on blood-neural-compiler at bb9c5c5a and the workflow in blood-neural-bake at 0fb983c5. The vendored blood-vgpu Metal package comes from ef59c505 with a local queue-drain update for Blood 0.0.28.

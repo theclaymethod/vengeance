@@ -1,0 +1,238 @@
+namespace vengeance
+
+priv const HOLD:u64 = 8192
+
+@derive(std.Json)
+priv struct FieldManifest {
+    version:u32, target:str, schema:Schema, ir:IR, inputs:u64, outputs:u64, budget:u64, count:u64
+    exports:Vec<str>, crc32:u32, wasm_crc32:u32, shader_crc32:u32, teacher_crc32:u32
+}
+
+@derive(std.Json)
+priv struct FieldCertificate {
+    target:str, samples:u64, channels:u64, packed_bytes:u64, wasm_bytes:u64
+    weights_crc32:u32, decoded_crc32:u32, teacher_crc32:u32, native_crc32:u32
+    psnr:f64, max_error:f32
+}
+
+// Normalize all coordinates, pad only the last SIMD group. The final vector
+// provides a constant feature and low-order interactions, as in the RGB model.
+priv fn field_features(p:[f32],dim:u64) -> Vec<f32> {
+    let stride = (dim+3)/4*4
+    let count = p.len()/dim
+    let width = 3*stride+4
+    let xs = Vec.filled(count*width,0.0f32)
+    for i in 0..count {
+        let start = i*width
+        for j in 0..stride {
+            let x = if j < dim { 2.0*p[i*dim+j]-1.0 } else { 0.0 }
+            xs[start+j] = x
+            xs[start+stride+j] = (2.0*x).sin()
+            xs[start+2*stride+j] = (2.0*x).cos()
+        }
+        let tail = start+3*stride
+        xs[tail] = 1.0
+        xs[tail+1] = xs[start]*xs[start+1]
+        xs[tail+2] = xs[start+2]*xs[start+3]
+        xs[tail+3] = xs[start]*xs[start+3]
+    }
+    xs
+}
+
+priv fn field_struct(r:Record,native:bool) -> str {
+    let src = "struct ${r.name} {\n"
+    for f in r.fields {
+        let t = if f.lanes == 1 { f.type_name.clone() } else { "vec${f.lanes}f" }
+        if native { src.push("  ${msl(t).trim()} ${f.name};\n") }
+        else { src.push("  ${f.name}:$t,\n") }
+    }
+    src.push(if native { "};\n" } else { "}\n" })
+    src
+}
+
+priv fn argument(r:Record,buf:str,native:bool) -> str {
+    let src = if native { "${r.name}{" } else { "${r.name}(" }
+    let k:u64 = 0
+    for f in r.fields {
+        if k > 0 { src.push(",") }
+        if f.lanes > 1 { src.push(if native { "float${f.lanes}(" } else { "vec${f.lanes}f(" }) }
+        for j in 0..f.lanes {
+            if j > 0 { src.push(",") }
+            if buf == "outv" { src.push("outv[${k/4}][${k%4}]") }
+            else { src.push("$buf[i*${r.lanes}u+${k}u]") }
+            if f.type_name == "bool" { src.push(">=0.5") }
+            k+=1
+        }
+        if f.lanes > 1 { src.push(")") }
+    }
+    src.push(if native { "}" } else { ")" })
+    src
+}
+
+priv fn components(r:Record,name:str,native:bool) -> Vec<str> {
+    let values:Vec<str> = []
+    for f in r.fields {
+        for j in 0..f.lanes {
+            let v = "$name.${f.name}"
+            if f.lanes > 1 { v.push("[$j]") }
+            if f.type_name == "bool" { v = if native { "($v?1.0f:0.0f)" } else { "select(0.0,1.0,$v)" } }
+            values.push(move v)
+        }
+    }
+    values
+}
+
+priv fn field_shader(m:FieldManifest,native:bool) -> str {
+    let s = m.schema
+    let n = m.ir.width
+    let g = (s.input.lanes+3)/4
+    let h = m.outputs/4
+    let start = (m.inputs+n+2)*n/4
+    let code = if native { METAL.clone() } else { "" }
+    code.push(field_struct(s.input,native)); code.push(field_struct(s.output,native))
+    if native { code.push("${s.output.name} neural(${s.input.name} p,device const float4 *W){\n") }
+    else { code.push("@group(0) @binding(0) var<uniform> W:array<vec4f,${m.count/4}>;\nfn neural(p:${s.input.name})->${s.output.name}{\n") }
+    let values = components(s.input,"p",native)
+    for _ in values.len()..g*4 { values.push("0.5") }
+    code.push(declare("x",m.inputs/4,native))
+    for j in 0..g {
+        let args = std.text.join(values[4*j..4*j+4].to_vec(),",")
+        let ctor = if native { "float4" } else { "vec4f" }
+        code.push("x[$j]=$ctor($args)*2.0-1.0;\n")
+    }
+    let body = "let r=x[0];\n"
+    for j in 0..g {
+        body.push("x[${g+j}]=sin(2.0*x[$j]);x[${2*g+j}]=cos(2.0*x[$j]);\n")
+    }
+    body.push("x[${3*g}]=vec4f(1.0,r.x*r.y,r.z*r.w,r.x*r.w);\n")
+    hidden(mut body,n,m.inputs,native)
+    body.push(declare("outv",h,native))
+    body.push("for(var j=0u;j<${h}u;j++){\n")
+    body.push(reduce4("c",n,h,start))
+    body.push("outv[j]=clamp(z+vec4f(0.5),vec4f(0.0),vec4f(1.0));\n}\n")
+    code.push(if native { msl(body) } else { body.clone() })
+    code.push("return ${argument(s.output,"outv",native)};\n}\n")
+    if native {
+        code.push("kernel void evaluate(device const float *inputs [[buffer(0)]],device float *pixels [[buffer(1)]],uint i [[thread_position_in_grid]]){\ndevice const float *points=inputs+${m.count};\nauto y=neural(${argument(s.input,"points",true)},reinterpret_cast<device const float4*>(inputs));\n")
+    } else {
+        code.push("@group(0) @binding(1) var<storage,read> points:array<f32>;\n@group(0) @binding(2) var<storage,read_write> pixels:array<f32>;\n@compute @workgroup_size(64) fn evaluate(@builtin(global_invocation_id) id:vec3u){\nlet i=id.x;if(i>=arrayLength(&points)/${s.input.lanes}u){return;}\nlet y=neural(${argument(s.input,"points",false)});\n")
+    }
+    let outputs = components(s.output,"y",native)
+    for j in 0..outputs.len() { code.push("pixels[i*${s.output.lanes}u+${j}u]=${outputs[j]};\n") }
+    code.push("}\n")
+    code
+}
+
+priv fn field_layout(s:Schema,budget:u64) -> FieldManifest needs { std.sys.Stdio } fails { GpuError } {
+    let inputs = 12*((s.input.lanes+3)/4)+4
+    let outputs = 4*((s.output.lanes+3)/4)
+    let extra = inputs+outputs+2
+    if budget < 1024 || budget > 8192 { reject("Use --budget 1024..8192")? }
+    let n:u64 = 4
+    while (n+4)*(n+4+extra) <= budget { n+=4 }
+    FieldManifest { version:2,target:"struct",schema:s.clone(),ir:IR { arch:1,quant:0,split:false,frequency:2,width:n },
+        inputs,outputs,budget,count:n*(n+extra),exports:[],crc32:0,wasm_crc32:0,shader_crc32:0,teacher_crc32:0 }
+}
+
+priv fn field_run(m:FieldManifest,w:[u8],metal:str,p:[f32],raw:[u8],wasm:[u8])
+    -> FieldCertificate needs { vgpu_metal.Metal,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,GpuError }
+{
+    let decoded = Vec.filled(m.count,0.0f32)
+    if decoder.unpack(w,mut decoded) != 1 || std.hash.crc32(w) != m.crc32 { reject("Invalid INT8 field. Re-bake with --struct")? }
+    let channels = m.schema.output.lanes
+    if raw.len() != 4*HOLD*channels { reject("Missing reference samples. Re-bake with --struct")? }
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(floats(decoded))
+    input.push_bytes(floats(p))
+    let output = run_gpu(metal,"evaluate",input.view_of(),HOLD,raw.len())?
+    let mse:f64 = 0.0
+    let peak:f32 = 0.0
+    for i in 0..HOLD*channels {
+        let x = std.f32.from_bits(std.bytes.load_u32_le(output,4*i))
+        let y = std.f32.from_bits(std.bytes.load_u32_le(raw,4*i))
+        if !x.is_finite() || !y.is_finite() { reject("Non-finite field output")? }
+        let diff = (x-y).abs()
+        peak = std.num.max(peak,diff)
+        mse+=diff.to_f64()*diff.to_f64()
+    }
+    std.sys.Fs.make_dir_all(".scratch")?
+    std.sys.Fs.write(".scratch/struct.points",floats(p))?
+    std.sys.Fs.write(".scratch/struct.rgba",output)?
+    FieldCertificate { target:"struct",samples:HOLD,channels,packed_bytes:w.len(),wasm_bytes:wasm.len(),
+        weights_crc32:m.crc32,decoded_crc32:std.hash.crc32(floats(decoded)),teacher_crc32:m.teacher_crc32,
+        native_crc32:std.hash.crc32(output),max_error:peak,psnr:-10.0*std.num.max(1e-20,mse/(HOLD*channels).to_f64()).log10() }
+}
+
+pub fn Vengeance.bakeStruct(b:Vengeance,path:str)
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,vgpu_metal.Metal,Blas }
+    fails { std.sys.IoError,std.Malformed,GpuError }
+{
+    let code = std.sys.Fs.read_text(path)?
+    let s = schema(code)?
+    let m = field_layout(s,b.limit)?
+    m.exports = b.exports.clone()
+    let wasm = runtime()?
+    let fit = points(s.input,TRAIN,2817)
+    let hold = points(s.input,HOLD,10937)
+    let p = fit.clone()
+    for x in hold { p.push(x) }
+    let y = labels(code,s,p)?
+    let ys = Vec.filled(TRAIN*2*m.outputs,0.5f32)
+    for i in 0..TRAIN {
+        for j in 0..s.output.lanes { ys[i*2*m.outputs+j] = y[i*s.output.lanes+j] }
+    }
+    let xs = field_features(fit,s.input.lanes)
+    let w = pack(fit_net(m.ir,xs,ys,[],[],m.inputs,s.output.lanes))
+    let wgsl = field_shader(m,false)
+    let metal = field_shader(m,true)
+    m.wasm_crc32 = std.hash.crc32(wasm)
+    m.crc32 = std.hash.crc32(w)
+    m.shader_crc32 = std.hash.crc32(std.bytes.of_str(wgsl))
+    m.teacher_crc32 = std.hash.crc32(std.bytes.of_str(code))
+    let raw = floats(y[TRAIN*s.output.lanes..y.len()])
+    let cert = field_run(m,w,metal,hold,raw,wasm)?
+    let dir = b.dir
+    std.sys.Fs.make_dir_all(dir)?
+    integrations(dir,b.exports,wgsl,metal,true,false)?
+    save(".vengeance/${m.teacher_crc32}.blood",code)?
+    std.sys.Fs.write_atomic(".vengeance/${m.teacher_crc32}.holdout",raw)?
+    std.sys.Fs.write_atomic("$dir/weights.int8.bin",w)?
+    std.sys.Fs.write_atomic("$dir/runtime.wasm",wasm)?
+    save("$dir/shader.wgsl",wgsl)?
+    save("$dir/shader.metal",metal)?
+    save("$dir/vengeance.json",std.json.encode(m))?
+    save("$dir/certificate.json",std.json.encode(cert))?
+    save(".scratch/struct.json",std.json.encode(cert))?
+    std.sys.Stdio.write_out("${s.input.name} → ${s.output.name} · ${m.count} B INT8 · ${cert.psnr} dB held out · $dir/vengeance.json\n")?
+}
+
+// Replay recorded labels without ever executing a source path from a manifest.
+pub fn replayStruct(dir:str) needs { std.sys.Fs,std.sys.Stdio,vgpu_metal.Metal }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,GpuError }
+{
+    let text = std.sys.Fs.read_text("$dir/vengeance.json")?
+    let saved:FieldManifest = std.json.decode(text)?
+    let local = ".vengeance/${saved.teacher_crc32}"
+    if !std.sys.Fs.exists("$local.holdout")? || !std.sys.Fs.exists("$local.blood")? {
+        reject("The local Blood teacher or reference is missing. Re-bake with --struct in this project")?
+    }
+    let code = std.sys.Fs.read_text("$local.blood")?
+    let s = schema(code)?
+    let m = field_layout(s,saved.budget)?
+    let wasm = runtime()?
+    let w = std.sys.Fs.read("$dir/weights.int8.bin")?
+    let wgsl = field_shader(m,false)
+    let metal = field_shader(m,true)
+    m.exports = saved.exports.clone()
+    m.crc32 = std.hash.crc32(w)
+    m.wasm_crc32 = std.hash.crc32(wasm)
+    m.teacher_crc32 = std.hash.crc32(std.bytes.of_str(code))
+    m.shader_crc32 = std.hash.crc32(std.bytes.of_str(wgsl))
+    if std.json.encode(m) != text || std.sys.Fs.read("$dir/runtime.wasm")? != wasm ||
+        std.sys.Fs.read_text("$dir/shader.wgsl")? != wgsl || std.sys.Fs.read_text("$dir/shader.metal")? != metal {
+        reject("Stale struct bundle. Re-bake with --struct")?
+    }
+    integrations(dir,m.exports,wgsl,metal,true,true)?
+    let cert = field_run(m,w,metal,points(s.input,HOLD,10937),std.sys.Fs.read("$local.holdout")?,wasm)?
+    save(".scratch/struct.json",std.json.encode(cert))?
+}

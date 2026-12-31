@@ -106,12 +106,12 @@ priv fn back(mut l: Layer, x: [f32], dy: [f32], mut dx: [f32], accumulate: f32) 
 
 priv struct Net { ir: IR, stem: Layer, body: Layer, film: Layer, head: Layer }
 
-priv fn init(ir: IR) -> Net {
+priv fn init(ir: IR, inputs:u64, outputs:u64) -> Net {
     let seed: u64 = 7351
     let w = ir.width
     let s = 1.4/w.to_f32().sqrt()
-    Net { ir, stem:layer(16,w,0.31,mut seed), body:layer(w,w,s,mut seed),
-        film:layer(2,w,0.05,mut seed), head:layer(w,4,s*0.35,mut seed) }
+    Net { ir, stem:layer(inputs,w,0.31,mut seed), body:layer(w,w,s,mut seed),
+        film:layer(2,w,0.05,mut seed), head:layer(w,outputs,s*0.35,mut seed) }
 }
 
 priv fn quantize(mut net: Net, rounded: bool) {
@@ -126,8 +126,8 @@ priv struct Tape {
     da: Vec<f32>, db: Vec<f32>, dc: Vec<f32>
 }
 
-priv fn tape(w: u64,n: u64) -> Tape {
-    Tape { a:Vec.filled(w*n,0.0), b:Vec.filled(w*n,0.0), c:Vec.filled(w*n,0.0), y:Vec.filled(4*n,0.0),
+priv fn tape(w: u64,n: u64,channels:u64) -> Tape {
+    Tape { a:Vec.filled(w*n,0.0), b:Vec.filled(w*n,0.0), c:Vec.filled(w*n,0.0), y:Vec.filled(channels*n,0.0),
         da:Vec.filled(w*n,0.0), db:Vec.filled(w*n,0.0), dc:Vec.filled(w*n,0.0) }
 }
 
@@ -137,7 +137,7 @@ priv fn activate(net: Net, x: [f32], mut h: [f32], mut slope: [f32], pass: f32) 
     for i in 0..h.len() {
         let v = h[i]
         if pass != 0.0 {
-            let t = pass*x[16*(i/w)+3]
+            let t = pass*x[net.stem.r*(i/w)+3]
             v = v*(1.0+t*net.film.w[i%w])+t*net.film.w[w+i%w]
         }
         slope[i] = if v > 0.0 { 1.0 } else { 0.0 }
@@ -159,7 +159,7 @@ priv fn film_grad(mut net: Net,x: [f32], h: [f32], slope: [f32], mut d: [f32], p
     let w = net.ir.width
     for i in 0..d.len() {
         let j = i%w
-        let t = pass*x[16*(i/w)+3]
+        let t = pass*x[net.stem.r*(i/w)+3]
         let gain = 1.0+t*net.film.w[j]
         let g = slope[i]*d[i]
         net.film.grad[j] += t*g*(h[i]-t*net.film.w[j+w])/gain
@@ -171,36 +171,42 @@ priv fn film_grad(mut net: Net,x: [f32], h: [f32], slope: [f32], mut d: [f32], p
 priv const B: u64 = 64
 priv const STEPS: u64 = 1600
 priv fn train(ir: IR, xs: [f32], ys: [f32], frozen: [f32], previous: [f32]) -> Net needs { Blas } {
-    let net = init(ir)
-    let warm = previous.len() == size(ir)
-    let stem = 16*ir.width
+    fit_net(ir,xs,ys,frozen,previous,16,3)
+}
+
+priv fn fit_net(ir:IR,xs:[f32],ys:[f32],frozen:[f32],previous:[f32],inputs:u64,channels:u64) -> Net needs { Blas } {
+    let outputs = (channels+3)/4*4
+    let net = init(ir,inputs,outputs)
+    let count = ir.width*(inputs+ir.width+2+outputs)
+    let warm = previous.len() == count
+    let stem = inputs*ir.width
     let trunk = stem+ir.width*ir.width
     if warm {
         net.stem.master = previous[0..stem].to_vec()
         net.body.master = previous[stem..trunk].to_vec()
         net.film.master = previous[trunk..trunk+ir.width*2].to_vec()
-        net.head.master = previous[trunk+ir.width*2..size(ir)].to_vec()
+        net.head.master = previous[trunk+ir.width*2..count].to_vec()
     }
     // Room fine-tuning keeps every stem and recurrent matrix coefficient fixed.
     if !frozen.is_empty() {
         net.stem.master = frozen[0..stem].to_vec()
         net.body.master = frozen[stem..stem+ir.width*ir.width].to_vec()
     }
-    let t = tape(ir.width,B)
+    let t = tape(ir.width,B,outputs)
     let d = Vec.filled(ir.width*B,0.0f32)
     let e = Vec.filled(ir.width*B,0.0f32)
     let empty: Vec<f32> = []
     let steps = if warm { 384u64 } else { STEPS }
     for step in 0..steps {
-        let start = B*(step%(xs.len()/(16*B)))
-        let x = xs[start*16..(start+B)*16]
+        let start = B*(step%(xs.len()/(inputs*B)))
+        let x = xs[start*inputs..(start+B)*inputs]
         // Float warm-up, then straight-through gradients through rounded weights.
         quantize(mut net,warm || step*3 >= steps*2)
         predict(net,x,mut t)
-        for j in 0..4*B {
-            let offset = (start+j/4)*8+j%4
-            let baseline: f32 = ys[offset+4]
-            t.y[j] = if j%4 == 3 { 0.0 } else { t.y[j]+baseline-ys[offset] }
+        for j in 0..outputs*B {
+            let offset = (start+j/outputs)*2*outputs+j%outputs
+            let baseline: f32 = ys[offset+outputs]
+            t.y[j] = if j%outputs >= channels { 0.0 } else { t.y[j]+baseline-ys[offset] }
         }
         for i in 0..ir.width*2 { net.film.grad[i] = 0.0 }
         back(mut net.head,t.c,t.y,mut e,0.0)

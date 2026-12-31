@@ -14,6 +14,31 @@ window.addEventListener('unhandledrejection',e=>fail(e.reason))
 async function run(){
   const adapter=await navigator.gpu?.requestAdapter({powerPreference:'high-performance'})
   if(!adapter) throw Error('WebGPU required')
+  if(names.length===1 && names[0]==='struct'){
+    const d=await adapter.requestDevice()
+    d.onuncapturederror=e=>fail(e.error.message)
+    const [field,points,reference,cert]=await Promise.all([
+      loadVengeance('/dist/struct/vengeance.json',d),
+      fetch('/.scratch/struct.points').then(r=>r.arrayBuffer()),
+      fetch('/.scratch/struct.rgba').then(r=>r.arrayBuffer()),
+      fetch('/dist/struct/certificate.json').then(r=>r.json())
+    ])
+    try {
+      if(field.decodedCRC!==cert.decoded_crc32)throw Error('Decoded weights differ')
+      if(field.meta.exports.includes('tally')){
+        const snippet=field.tally
+        if(!field.code.startsWith(snippet))throw Error('Tally shader differs')
+      }
+      const values=await field.evaluate(new Float32Array(points))
+      const native=new Float32Array(reference)
+      if(native.length!==values.length || !values.every((x,i)=>Number.isFinite(x)&&Object.is(native[i],x)))
+        throw Error('Metal and WebGPU point outputs differ')
+      status.textContent=values.length+' identical Metal and WebGPU values'
+      window.measurements=[{name:'struct',identical:true,components:values.length,parity_db:'Infinity',
+        wasm_imports:0,chrome:navigator.userAgent,adapter:adapter.info.vendor+' '+adapter.info.architecture}]
+    } finally { field.uniform.destroy() }
+    return
+  }
   if(!adapter.features.has('timestamp-query')) throw Error('WebGPU timestamp queries required')
   const d=await adapter.requestDevice({requiredFeatures:['timestamp-query']})
   d.lost.then(info=>fail('GPU lost '+info.message))
@@ -149,6 +174,16 @@ async function run(){
     ])
     if(nativeFast.length!==N*4||native.length!==N*4||cert.packed_bytes!==bundle.bytes||cert.decoded_crc32!==bundle.decodedCRC||bundle.meta.target!==name)throw Error('Mismatched native capture')
     if(/\bteacher\s*\(/.test(bundle.code))throw Error('Unexpected teacher in generated module')
+    if(bundle.meta.exports?.includes('tally')){
+      const code=bundle.tally
+      const module=d.createShaderModule({code:code+`
+        @group(0) @binding(1) var volume:texture_storage_3d<rgba16float,write>;
+        @compute @workgroup_size(4,4,4) fn bake(@builtin(global_invocation_id) id:vec3u){
+          let p=(vec3f(id)+0.5)/32.0-1.0;
+          textureStore(volume,id,vec4f(eval_neural_particle_light(p,4.8,vec3f(-.76,.78,-.46)),0,0,1));
+        }`})
+      await d.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'bake'}})
+    }
     groups=bundle.groups
     if (/\b(hit|sphere|bounce|originalTeacher)\b/.test(bundle.code)) throw Error('Ray path leaked into runtime')
     const kernel=bundle.code.slice(bundle.code.indexOf('@group(0) @binding(1)'),bundle.code.indexOf('var<workgroup>'))
@@ -166,6 +201,8 @@ async function run(){
     const distinct=await sweep(bundle)
     let controlLoss=0,denseMSE=0,denseLoss=0,mse=0,loss=0,maximum=0,hot=0
     for(let i=0;i<N*4;i++)if(i%4!==3){
+      if(!Object.is(native[i],dense.pixels[i]) || !Object.is(nativeFast[i],model.pixels[i]))
+        throw Error('Metal and WebGPU differ at component '+i)
       const diff=Math.abs(reference.pixels[i]-model.pixels[i])
       if(diff>maximum){maximum=diff;hot=Math.floor(i/4)}
       controlLoss+=(reference.pixels[i]-control.pixels[i])**2
@@ -208,7 +245,7 @@ async function run(){
   await d.queue.onSubmittedWorkDone()
   if(window.failure)return
   status.textContent='1920 × 1080 per panel · Median of five GPU passes · '+adapter.info.vendor+' '+adapter.info.architecture
-  window.proof=(host,lines)=>sheet(rows,host,lines)
+  window.proof=(host,extras)=>sheet(rows,host,extras)
   window.measurements=rows.map(r=>r.stats)
 }
 run().catch(fail)

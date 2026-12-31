@@ -15,20 +15,23 @@ priv fn home() -> str needs { Mac } fails { std.Malformed, NotFound } {
 
 priv const HELP:str = """
     vengeance init
-    vengeance bake --target light|sim|material [--budget 8192] [--coarse-grid 6] [--out dist] [--adapter parent-dir]
-    vengeance watch [same options as bake]
+    vengeance bake [--target light|sim|material] [--budget 8192] [--coarse-grid 6] [--out dist]
+                   [--adapter parent-dir | --shared-trunk --rooms dawn,dusk] [--emit tally,pulse]
+    vengeance bake --struct teachers/surface.blood [--budget bytes] [--out dist] [--emit tally,pulse]
+    vengeance watch [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     vengeance verify [--out dist | --all]
+    Defaults to light. Shared rooms read rooms/NAME.json and write dist/rooms by default.
     """
 
 priv fn init(root:str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let files = ["scene.json","teachers/light.wgsl","teachers/sim.wgsl","teachers/material.wgsl",
+    let files = ["scene.json","rooms/dawn.json","rooms/dusk.json","teachers/surface.blood","teachers/light.wgsl","teachers/sim.wgsl","teachers/material.wgsl",
         ".vengeance/runtime.wasm","web/vengeance.js","index.html"]
     for file in files {
         if std.sys.Fs.exists(file)? { std.sys.Stdio.eprintln("Refusing to overwrite $file"); return 2 }
     }
-    for dir in ["teachers",".vengeance","web"] { std.sys.Fs.make_dir_all(dir)? }
+    for dir in ["rooms","teachers",".vengeance","web"] { std.sys.Fs.make_dir_all(dir)? }
     for file in files { std.sys.Fs.write_atomic(file,std.sys.Fs.read("$root/$file")?)? }
-    std.sys.Stdio.write_out("Created scene.json, teachers and index.html. Run vengeance bake --target light\n")?
+    std.sys.Stdio.write_out("Created scene.json, rooms, teachers and index.html. Run vengeance bake\n")?
     0
 }
 
@@ -62,53 +65,125 @@ priv fn watch(b:vengeance.Vengeance,t:vengeance.Target)
     }
 }
 
-pub fn main() -> u8 fails { vengeance.GpuError, std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.sys.Nonzero, NotFound } {
-    provide { std.Unsafe, std.sys.Host, Mac, vgpu_metal.Metal, vengeance.Blas } {
-        let a = std.os.args()
-        if a.is_empty() || a.contains("--help") || a.contains("-h") { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
-        let cmd = a[0]
-        let root = home()?
-        let commands:Vec<str> = ["bake","watch","verify"]
-        let options:Vec<str> = ["--target","--coarse-grid","--budget","--adapter"]
-        if cmd == "init" && a.len() == 1 { return init(root)? }
-        let all = a.len() == 2 && cmd == "verify" && a[1] == "--all"
-        if !all && (!commands.contains(cmd) || a.len()%2 != 1) { std.sys.Stdio.eprintln(HELP); return 2 }
-        let flags:Map<str,str> = Map.new()
-        for i in 0..((a.len()-1)/2) {
-            let key = a[1+i*2]
-            let value = a[2+i*2]
-            if flags.contains(key) || value.is_empty() || value.starts_with("--") ||
-                (key != "--out" && (cmd == "verify" || !options.contains(key))) {
-                std.sys.Stdio.eprintln(HELP); return 2
+priv fn usage(message:str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("vengeance: $message\n$HELP")
+    2
+}
+
+priv fn chrome(root:str,args:Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let verify = std.sys.command("node")
+    verify.args = ["$root/chrome.mjs"]
+    for arg in args { verify.args.push(arg.clone()) }
+    verify.stdout = .Inherit
+    verify.stderr = .Inherit
+    verify.timeout_ns = 120000000000
+    let _ = std.sys.Process.run(verify)?
+}
+
+priv fn verify_rooms(root:str,dir:str) needs { std.sys.Fs,std.sys.Stdio,std.sys.Process,vgpu_metal.Metal }
+    fails { vengeance.GpuError,std.sys.IoError,std.Malformed,std.json.Bad,std.sys.Nonzero }
+{
+    let index = vengeance.readRooms(dir)?
+    for room in index.rooms {
+        let path = "$dir/$room"
+        chrome(root,[vengeance.replay(path)?,path])?
+    }
+}
+
+@derive(std.Json)
+priv struct Header { target:str }
+
+priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
+    fails { vengeance.GpuError, std.sys.IoError, std.Malformed, std.json.Bad, std.sys.Nonzero, NotFound }
+{
+    let a = std.os.args()
+    if a.is_empty() || a.contains("--help") || a.contains("-h") { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
+    let cmd = a[0]
+    let root = home()?
+    if cmd == "init" && a.len() == 1 { return init(root)? }
+    if cmd == "verify" && a.len() == 2 && a[1] == "--all" {
+        if std.sys.Fs.exists("dist/surface/vengeance.json")? {
+            vengeance.replayStruct("dist/surface")?
+            chrome(root,["struct","dist/surface"])?
+        }
+        if std.sys.Fs.exists("dist/rooms/rooms.json")? { verify_rooms(root,"dist/rooms")? }
+        for target in ["light","sim","material"] {
+            if !std.sys.Fs.exists("dist/$target/vengeance.json")? {
+                return usage("Run vengeance bake --target $target --out dist/$target first")
             }
-            flags.insert(key.clone(),value.clone())
+            if vengeance.replay("dist/$target")? != target { return usage("Wrong target in dist/$target") }
         }
-        let dir = flags.get("--out") ?? "dist"
-        if cmd != "verify" {
-            let t = vengeance.target_name(flags.get("--target") ?? "light")?
-            let b = vengeance.Vengeance.target(t).budget(std.num.parse_u64(flags.get("--budget") ?? "8192")?)
-                .coarseGrid(std.num.parse_u64(flags.get("--coarse-grid") ?? "6")?)
-                .output(dir).adapter(flags.get("--adapter") ?? "")
-            if cmd == "watch" { watch(b,t)?; return 0 }
-            b.run()?
+        chrome(root,[])?
+        return 0
+    }
+    if cmd != "bake" && cmd != "verify" && cmd != "watch" { return usage("Choose init, bake, watch or verify") }
+    let options:Vec<str> = ["--target","--coarse-grid","--budget","--adapter","--rooms","--emit","--struct"]
+    let flags:Map<str,str> = Map.new()
+    let shared = false
+    let exports:Vec<str> = []
+    let i:u64 = 1
+    while i < a.len() {
+        let key = a[i]
+        i += 1
+        if key == "--shared-trunk" && !shared && cmd == "bake" { shared = true; continue }
+        if key != "--out" && (cmd == "verify" || !options.contains(key) || ((key == "--rooms" || key == "--struct") && cmd != "bake")) {
+            return usage("Unknown option $key for $cmd")
         }
-        let verify = std.sys.command("node")
-        verify.args = ["$root/chrome.mjs"]
-        if all {
-            for target in ["light","sim","material"] {
-                if vengeance.replay("dist/$target")? != target {
-                    std.sys.Stdio.eprintln("Wrong target in dist/$target")
-                    return 2
-                }
+        if i == a.len() || a[i].is_empty() || a[i].starts_with("--") { return usage("Supply a value after $key") }
+        if key == "--emit" {
+            for name in a[i].split(",") {
+                if name != "tally" && name != "pulse" { return usage("Choose --emit tally or --emit pulse") }
+                if !exports.contains(name) { exports.push(name.clone()) }
             }
         } else {
-            verify.args.push(vengeance.replay(dir)?)
-            verify.args.push(dir.clone())
+            if flags.contains(key) { return usage("Remove duplicate $key") }
+            flags.insert(key.clone(),a[i].clone())
         }
-        verify.stdout = .Inherit
-        verify.stderr = .Inherit
-        verify.timeout_ns = 120000000000
-        let _ = std.sys.Process.run(verify)?
-        0
+        i += 1
+    }
+    if shared != flags.contains("--rooms") { return usage("Use --shared-trunk and --rooms dawn,dusk together") }
+    let dir = flags.get("--out") ?? if shared { "dist/rooms" } else { "dist" }
+    if cmd != "verify" {
+        if !std.sys.Fs.exists(".vengeance/runtime.wasm")? { return usage("Run vengeance init in a new project or ./build.sh in the checkout") }
+        let t = vengeance.target_name(flags.get("--target") ?? "light")?
+        let budget = std.num.parse_u64(flags.get("--budget") ?? "8192") catch { _ => { std.sys.Stdio.eprintln("Use --budget 1024..8192"); return 2 } }
+        let pitch = std.num.parse_u64(flags.get("--coarse-grid") ?? "6") catch { _ => { std.sys.Stdio.eprintln("Use --coarse-grid 1..32"); return 2 } }
+        let b = vengeance.Vengeance.target(t).budget(budget).coarseGrid(pitch).output(dir).adapter(flags.get("--adapter") ?? "")
+        for name in exports { b = b.emit(name) }
+        let path = flags.get("--struct") ?? ""
+        if !path.is_empty() {
+            if shared || flags.contains("--adapter") || flags.contains("--target") || flags.contains("--coarse-grid") {
+                return usage("--struct defines its own point field. Use --budget, --out and --emit with it")
+            }
+            b.bakeStruct(path)?
+            chrome(root,["struct",dir.clone()])?
+            return 0
+        }
+        if cmd == "watch" { watch(b,t)?; return 0 }
+        if shared { let _ = b.sharedTrunk(flags.get("--rooms")?.split(","))? }
+        else { b.run()? }
+    }
+    if shared || (cmd == "verify" && std.sys.Fs.exists("$dir/rooms.json")?) {
+        verify_rooms(root,dir)?
+    } else {
+        if !std.sys.Fs.exists("$dir/vengeance.json")? { return usage("Run vengeance bake first or pass --out pointing to your bundle") }
+        let meta:Header = std.json.decode(std.sys.Fs.read_text("$dir/vengeance.json")?)?
+        if meta.target == "struct" {
+            vengeance.replayStruct(dir)?
+            chrome(root,["struct",dir.clone()])?
+        } else { chrome(root,[vengeance.replay(dir)?,dir.clone()])? }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, std.sys.Host, Mac, vgpu_metal.Metal, vengeance.Blas } {
+        run() catch {
+            vengeance.GpuError {} => 1
+            std.sys.Nonzero { .. } => { std.sys.Stdio.eprintln("Check the error above. Chrome verification needs node, agent-browser and WebGPU."); 1 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Cannot access $path. Check project files, --out permissions and installed commands."); 1 }
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid JSON. Check scene.json, rooms and bundle manifests, then re-bake."); 1 }
+            _ => { std.sys.Stdio.eprintln("Check numeric arguments and UTF-8 input files"); 2 }
+        }
     }
 }
