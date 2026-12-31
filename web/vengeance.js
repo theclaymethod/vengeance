@@ -79,6 +79,10 @@ export async function loadVengeance(path, device) {
     device.queue.writeBuffer(uniform,size,new Float32Array([z,w,0,0]))
   }
   if (planned) setView(0.43,0.57)
+  // Share lattice endpoints between adjacent tiles. Reconstruct directly
+  // in the display pass instead of round-tripping a full RGBA32F frame.
+  const cols = Math.ceil(1920/pitch)+1, rows = Math.ceil(1080/pitch)+1
+  const nodes = cols*rows
   let renderState
   const configured = new WeakMap()
   async function render(canvas,z=0.43,w=0.57) {
@@ -95,16 +99,29 @@ export async function loadVengeance(path, device) {
     }
     if (!renderState || renderState.format !== format) {
       renderState?.buffer.destroy()
-      const buffer = device.createBuffer({size:1920*1080*16,usage:GPUBufferUsage.STORAGE})
+      const buffer = device.createBuffer({size:nodes*16,usage:GPUBufferUsage.STORAGE})
+      const sample = device.createShaderModule({code:code+`
+        @compute @workgroup_size(64) fn sampleLattice(@builtin(global_invocation_id) id:vec3u) {
+          if(id.x>=${nodes}u){return;}
+          let cell=vec2u(id.x%${cols}u,id.x/${cols}u);
+          let q=min(vec2f(1),(vec2f(cell*${pitch}u)+0.5)/vec2f(1920,1080));
+          pixels[id.x]=vec4f(neural(vec4f(q,${planned?'W['+(count/4)+'].xy':'0.43,0.57'})),1);
+        }`})
       const compute = await device.createComputePipelineAsync({layout:'auto',
-        compute:{module:device.createShaderModule({code}),entryPoint:'tiled'}})
+        compute:{module:sample,entryPoint:'sampleLattice'}})
       const screen = device.createShaderModule({code:`
         @group(0) @binding(0) var<storage,read> pixels:array<vec4f>;
         @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
           return vec4f(array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3))[i],0,1);
         }
         @fragment fn fragment(@builtin(position) p:vec4f)->@location(0) vec4f {
-          return pixels[u32(p.y)*1920u+u32(p.x)];
+          let xy=vec2u(p.xy);
+          let cell=xy/${pitch}u;
+          let t=vec2f(xy%${pitch}u)/${pitch}.0;
+          let k=cell.y*${cols}u+cell.x;
+          let a=mix(pixels[k],pixels[k+${cols}u],t.y);
+          let b=mix(pixels[k+1u],pixels[k+${cols+1}u],t.y);
+          return mix(a,b,t.x);
         }`})
       const display = await device.createRenderPipelineAsync({layout:'auto',
         vertex:{module:screen},fragment:{module:screen,targets:[{format}]}})
@@ -120,7 +137,7 @@ export async function loadVengeance(path, device) {
     const pass = enc.beginComputePass()
     pass.setPipeline(renderState.compute)
     pass.setBindGroup(0,renderState.computeBind)
-    pass.dispatchWorkgroups(groups)
+    pass.dispatchWorkgroups(Math.ceil(nodes/64))
     pass.end()
     const draw = enc.beginRenderPass({colorAttachments:[{
       view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]})

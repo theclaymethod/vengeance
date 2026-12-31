@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Changing the glaze · Vengeance</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#eef7f3;background:#0c1416;font:16px/1.45 system-ui;font-variant-numeric:tabular-nums}
+main{width:min(92%,1180px);margin:clamp(20px,5vw,62px) auto}
+h1{font:normal clamp(34px,5vw,62px)/1.05 Georgia;letter-spacing:-.045em;margin:0}
+p{color:#bfd1cd;margin:12px 0 22px;max-width:68ch}
+section{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+figure{margin:0;min-width:0}
+canvas{display:block;width:100%;aspect-ratio:1.48;border-radius:8px}
+figcaption{margin:0 0 9px}
+.controls{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:18px 0}
+label{display:flex;align-items:center;gap:10px}
+label:last-child{flex:1;min-width:min(240px,100%)}
+input{accent-color:#8ee3ce;flex:1;min-width:0;height:38px}
+select{color:inherit;background:#1b2c2c;padding:9px 12px;border:1px solid #607572;border-radius:7px;font:inherit}
+a{color:#9fe6d2;text-underline-offset:4px}
+@media(max-width:580px){section{gap:8px}canvas{aspect-ratio:.7}body{font-size:15px}.controls{gap:8px}}
+</style>
+<main>
+<h1>Changing the glaze</h1>
+<p id="status">Preparing the material…</p>
+<div id="viewer" hidden>
+<section>
+<figure><figcaption>Original finish</figcaption><canvas aria-label="Original ceramic glaze"></canvas></figure>
+<figure><figcaption id="finish">New finish</figcaption><canvas aria-label="New ceramic glaze"></canvas></figure>
+</section>
+<div class="controls">
+<label>Compare with <select id="method"></select></label>
+<label>Turn the light <input id="sun" type="range" min="-180" max="180" value="52" step="any"></label>
+</div>
+<p id="score"></p>
+<a id="download" download>Download fitted weights</a>
+</div>
+</main>
+<script type="module" src="show.js"></script>
+</html>

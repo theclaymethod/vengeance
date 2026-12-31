@@ -18,9 +18,15 @@ python3 -m http.server 8080 --bind 127.0.0.1
 
 Open [the starter](http://127.0.0.1:8080/). Run `vengeance watch` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `vengeance verify` to attach fresh Chrome measurements. The CLI bake command already does both.
 
+## Run water and volume lighting
+
+[Tide and Cloud](examples/tide/README.md) show how to encode a moving shoreline with luminous tracers and a density-to-light pass. Both use your WebGPU device and command encoder. Drag the water, switch to Cloud and compare lighting on a paused frame.
+
 ## Relight a learned surface
 
 [Try Tidal glaze](examples/relief/README.md) from this checkout. Drag the light across a Blood reference and a typed neural shader, inspect the predicted normal, height and roughness maps, then adapt the WGSL or Pulse recipe. The example reports angular error and shows where the repeating tile breaks down.
+
+[Change the finish](examples/metal-fit/README.md) with the optional Metal material fitter. It updates the roughness coefficients of Tidal Glaze, checks them on withheld texels and can compare an updatable Core ML model. The WebGPU viewer reuses the same geometry and lighting for both.
 
 ## Set a quality floor and a GPU time budget
 
@@ -100,6 +106,10 @@ Both options add files to the standard bundle. Use either one alone or combine t
 
 - **Tally** gets `tally.wgsl`. Concatenate `field.tally` with the particle compute shader and bind `field.uniform` at group 0, binding 0. The screen targets expose `eval_neural_particle_light(pos,density,light_dir)` and `neural_curl(p,time)`. The first maps local XY, density and light alignment into the field and returns luminance. The second rotates points by an angle sampled from the red channel. Both functions sample the baked field. Typed fields expose their own `neural(input)` instead.
 - **Pulse** gets `pulse.metal`. Load the source with Metal's `makeLibrary` and select `pulseField`. For a screen target, bind decoded float weights at buffer 0 and a writable 1920 × 1080 RGBA texture at texture 0. Dispatch 1920 × 1080 **one-dimensional** threads in groups of 64. This matches the reference slice. For other frame sizes and animation, call `neural(float4(uv,z,w),weights)` from a custom kernel. For a typed field, buffer 0 holds decoded weights followed by packed input rows, buffer 1 receives the output rows and each thread evaluates one row.
+
+## Display a screen field
+
+The WebGPU `render(canvas)` path evaluates shared grid points once and interpolates directly in the display pass. At a six-pixel pitch it stores 321 × 181 RGBA32F values (929,616 bytes) in place of a full intermediate 1080p frame (33,177,600 bytes). The exported `tiled` compute entry point remains available when you need all pixels in a buffer. Baked shader files and certificates are unchanged.
 
 ## Pick a screen field
 
