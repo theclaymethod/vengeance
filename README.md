@@ -145,7 +145,9 @@ const field = await loadVengeance('./dist/vengeance.json')
 await field.render(document.querySelector('canvas'))
 ```
 
-Serve over HTTPS or localhost. Pass an existing GPUDevice as the second argument to share a device. The returned `code` and `uniform` expose the WGSL and decoded weights for custom pipelines. Destroy the uniform when done. The starter displays **WebGPU required** when no adapter exists.
+Serve over HTTPS or localhost. Pass an existing GPUDevice as the second argument to share a device. The returned `code` and `uniform` expose the WGSL and decoded weights for custom pipelines. The starter displays **WebGPU required** when no adapter exists.
+
+Screen fields keep one grid of neural samples per field. Repeating a view on any canvas redraws the image using that grid. Changing either view coordinate recomputes it. If your own code writes decoded weights into the uniform, call `field.invalidate()` before the next render. Use `field.destroy()` to release the grid and uniform when the screen field is no longer needed. Typed fields evaluate each supplied batch independently and still use `field.uniform.destroy()` for cleanup.
 
 - `vengeance.json` specifies the target, layout, pitch, budget and checksums. Version 1 uses offset INT8, decoded as (byte − 128) / 160 in stem, body, FiLM and head order. This is a new format. Keep older Lightfit and BNC1 files with their original loaders.
 - `weights.int8.bin`, `runtime.wasm`, `shader.wgsl` and `shader.metal` travel with the manifest. The 8 KiB cap applies to packed weights. WASM has a separate 12 KiB cap. Decoded weights use four bytes each.

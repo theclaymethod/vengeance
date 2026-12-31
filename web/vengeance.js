@@ -120,62 +120,74 @@ export async function loadVengeance(path, device) {
   // in the display pass instead of round-tripping a full RGBA32F frame.
   const cols = Math.ceil(1920/pitch)+1, rows = Math.ceil(1080/pitch)+1
   const nodes = cols*rows
-  let renderState
-  const configured = new WeakMap()
+  let pending, renderState, destroyed = false
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  async function prepareScreen() {
+    const sample = device.createShaderModule({code:code+`
+      @compute @workgroup_size(64) fn sampleLattice(@builtin(global_invocation_id) id:vec3u) {
+        if(id.x>=${nodes}u){return;}
+        let cell=vec2u(id.x%${cols}u,id.x/${cols}u);
+        let q=min(vec2f(1),(vec2f(cell*${pitch}u)+0.5)/vec2f(1920,1080));
+        pixels[id.x]=vec4f(neural(vec4f(q,${planned?'W['+(count/4)+'].xy':'0.43,0.57'})),1);
+      }`})
+    const screen = device.createShaderModule({code:`
+      @group(0) @binding(0) var<storage,read> pixels:array<vec4f>;
+      @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+        return vec4f(array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3))[i],0,1);
+      }
+      @fragment fn fragment(@builtin(position) p:vec4f)->@location(0) vec4f {
+        let xy=vec2u(p.xy);
+        let cell=xy/${pitch}u;
+        let t=vec2f(xy%${pitch}u)/${pitch}.0;
+        let k=cell.y*${cols}u+cell.x;
+        let a=mix(pixels[k],pixels[k+${cols}u],t.y);
+        let b=mix(pixels[k+1u],pixels[k+${cols+1}u],t.y);
+        return mix(a,b,t.x);
+      }`})
+    const [compute,display] = await Promise.all([
+      device.createComputePipelineAsync({layout:'auto',compute:{module:sample,entryPoint:'sampleLattice'}}),
+      device.createRenderPipelineAsync({layout:'auto',
+        vertex:{module:screen},fragment:{module:screen,targets:[{format}]}})
+    ])
+    if (destroyed) throw Error('Vengeance field destroyed')
+    const buffer = device.createBuffer({size:nodes*16,usage:GPUBufferUsage.STORAGE})
+    const bind = (pipeline,...buffers) => device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
+      entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))})
+    renderState = {
+      buffer, compute, display,
+      computeBind: bind(compute,uniform,buffer),
+      displayBind: bind(display,buffer)
+    }
+  }
+  function invalidate() {
+    if (renderState) renderState.z = undefined
+  }
   async function render(canvas,z=0.43,w=0.57) {
+    if (destroyed) throw Error('Vengeance field destroyed')
     if (!planned && (z!==0.43 || w!==0.57)) throw Error('Variable views require a planned field')
+    if (!renderState) {
+      pending ??= prepareScreen().finally(()=>{ pending=undefined })
+      await pending
+      if (destroyed) throw Error('Vengeance field destroyed')
+    }
+    // Write the view after compilation so overlapping first draws cannot
+    // overwrite one another's uniforms before either command is submitted.
     if (planned) setView(z,w)
     if (canvas.width !== 1920) canvas.width = 1920
     if (canvas.height !== 1080) canvas.height = 1080
     const ctx = canvas.getContext('webgpu')
     if (!ctx) throw Error('WebGPU required')
-    const format = navigator.gpu.getPreferredCanvasFormat()
-    if (configured.get(canvas) !== format) {
-      ctx.configure({device,format})
-      configured.set(canvas,format)
-    }
-    if (!renderState || renderState.format !== format) {
-      renderState?.buffer.destroy()
-      const buffer = device.createBuffer({size:nodes*16,usage:GPUBufferUsage.STORAGE})
-      const sample = device.createShaderModule({code:code+`
-        @compute @workgroup_size(64) fn sampleLattice(@builtin(global_invocation_id) id:vec3u) {
-          if(id.x>=${nodes}u){return;}
-          let cell=vec2u(id.x%${cols}u,id.x/${cols}u);
-          let q=min(vec2f(1),(vec2f(cell*${pitch}u)+0.5)/vec2f(1920,1080));
-          pixels[id.x]=vec4f(neural(vec4f(q,${planned?'W['+(count/4)+'].xy':'0.43,0.57'})),1);
-        }`})
-      const compute = await device.createComputePipelineAsync({layout:'auto',
-        compute:{module:sample,entryPoint:'sampleLattice'}})
-      const screen = device.createShaderModule({code:`
-        @group(0) @binding(0) var<storage,read> pixels:array<vec4f>;
-        @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
-          return vec4f(array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3))[i],0,1);
-        }
-        @fragment fn fragment(@builtin(position) p:vec4f)->@location(0) vec4f {
-          let xy=vec2u(p.xy);
-          let cell=xy/${pitch}u;
-          let t=vec2f(xy%${pitch}u)/${pitch}.0;
-          let k=cell.y*${cols}u+cell.x;
-          let a=mix(pixels[k],pixels[k+${cols}u],t.y);
-          let b=mix(pixels[k+1u],pixels[k+${cols+1}u],t.y);
-          return mix(a,b,t.x);
-        }`})
-      const display = await device.createRenderPipelineAsync({layout:'auto',
-        vertex:{module:screen},fragment:{module:screen,targets:[{format}]}})
-      const bind = (pipeline,...buffers) => device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
-        entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))})
-      renderState = {
-        format, buffer, compute, display,
-        computeBind: bind(compute,uniform,buffer),
-        displayBind: bind(display,buffer)
-      }
-    }
+    const config = ctx.getConfiguration?.()
+    if (config?.device !== device || config.format !== format) ctx.configure({device,format})
     const enc = device.createCommandEncoder()
-    const pass = enc.beginComputePass()
-    pass.setPipeline(renderState.compute)
-    pass.setBindGroup(0,renderState.computeBind)
-    pass.dispatchWorkgroups(Math.ceil(nodes/64))
-    pass.end()
+    const sample = renderState.z !== z || renderState.w !== w
+    if (sample) {
+      const pass = enc.beginComputePass()
+      pass.setPipeline(renderState.compute)
+      pass.setBindGroup(0,renderState.computeBind)
+      pass.dispatchWorkgroups(Math.ceil(nodes/64))
+      pass.end()
+    }
     const draw = enc.beginRenderPass({colorAttachments:[{
       view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]})
     draw.setPipeline(renderState.display)
@@ -183,14 +195,17 @@ export async function loadVengeance(path, device) {
     draw.draw(3)
     draw.end()
     device.queue.submit([enc.finish()])
+    renderState.z = z
+    renderState.w = w
     await device.queue.onSubmittedWorkDone()
   }
   function destroy() {
+    destroyed = true
     renderState?.buffer.destroy()
     renderState = undefined
     uniform.destroy()
   }
-  return {device,uniform,meta,code,tally,groups,render,setView,destroy,decodedCRC,bytes:count}
+  return {device,uniform,meta,code,tally,groups,render,setView,invalidate,destroy,decodedCRC,bytes:count}
 }
 
 // Input and output are tightly packed in manifest order, including boolean
@@ -205,19 +220,20 @@ function createEvaluator(device,code,uniform,schema) {
     if(Math.ceil(n/64)>device.limits.maxComputeWorkgroupsPerDimension ||
        Math.max(points.byteLength,size)>device.limits.maxStorageBufferBindingSize)
       throw Error('Split the field into smaller batches')
-    pipeline ??= await device.createComputePipelineAsync({layout:'auto',
-      compute:{module:device.createShaderModule({code}),entryPoint:'evaluate'}})
+    pipeline ??= device.createComputePipelineAsync({layout:'auto',
+      compute:{module:device.createShaderModule({code}),entryPoint:'evaluate'}}).catch(error=>{pipeline=undefined;throw error})
+    const ready=await pipeline
     const U=GPUBufferUsage
     const input=device.createBuffer({size:points.byteLength,usage:U.STORAGE|U.COPY_DST})
     const output=device.createBuffer({size,usage:U.STORAGE|U.COPY_SRC})
     const read=device.createBuffer({size,usage:U.COPY_DST|U.MAP_READ})
     try {
       device.queue.writeBuffer(input,0,points)
-      const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
+      const bind=device.createBindGroup({layout:ready.getBindGroupLayout(0),
         entries:[uniform,input,output].map((buffer,binding)=>({binding,resource:{buffer}}))})
       const enc=device.createCommandEncoder()
       const pass=enc.beginComputePass()
-      pass.setPipeline(pipeline)
+      pass.setPipeline(ready)
       pass.setBindGroup(0,bind)
       pass.dispatchWorkgroups(Math.ceil(n/64))
       pass.end()
