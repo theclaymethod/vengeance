@@ -1,0 +1,155 @@
+import {fold} from '../../web/origami.js'
+
+const $ = selector => document.querySelector(selector)
+const canvas = $('canvas'), range = $('input'), plane = $('#plane'), cat = $('#cat')
+const reduce = matchMedia('(prefers-reduced-motion: reduce)')
+const clamp = n => Math.max(0,Math.min(1,n))
+function ease(a,b,t) {
+  const x=clamp((t-a)/(b-a))
+  return x*x*(3-2*x)
+}
+let failed=false
+function fail(error) {
+  failed=true
+  document.body.classList.add('failed')
+  $('output').hidden=false
+  $('output').textContent=error.message
+}
+async function start() {
+  const adapter=await navigator.gpu?.requestAdapter()
+  if (!adapter) throw Error('WebGPU required')
+  const device=await adapter.requestDevice()
+  device.onuncapturederror=e=>fail(e.error)
+  device.lost.then(()=>fail(Error('GPU connection lost. Reload to resume.')))
+  const ctx=canvas.getContext('webgpu')
+  const format=navigator.gpu.getPreferredCanvasFormat()
+  ctx.configure({device,format})
+  const res=await fetch('./paper.wgsl')
+  if(!res.ok) throw Error('Could not load the paper shader')
+  const module=device.createShaderModule({code:await res.text()})
+  const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==="error")
+  if(errors.length)throw Error(errors.map(m=>m.lineNum+" "+m.message).join("\n"))
+  const vertices=device.createBuffer({size:fold(0).byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST})
+  const uniform=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+  const depth='depth32float'
+  const shadows=device.createTexture({size:[2048,2048],format:depth,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING}).createView()
+  const buffers=[{arrayStride:20,attributes:[
+    {shaderLocation:0,format:'float32x3',offset:0},{shaderLocation:1,format:'float32x2',offset:12}
+  ]}]
+  function pipeline(vertex,fragment){
+    return device.createRenderPipelineAsync({
+      layout:'auto',vertex:{module,entryPoint:vertex,buffers:vertex==='table'?[]:buffers},
+      fragment:fragment?{module,entryPoint:fragment,targets:[{format}]}:undefined,
+      multisample:{count:fragment?4:1},
+      depthStencil:{format:depth,depthCompare:'less',depthWriteEnabled:true}
+    })
+  }
+  const [cast,table,sheet]=await Promise.all([pipeline('castShadow'),pipeline('table','ground'),pipeline('sheet','paper')])
+  const sampler=device.createSampler({compare:'less-equal',minFilter:'linear',magFilter:'linear'})
+  function group(pipeline){
+    return device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+      {binding:0,resource:{buffer:uniform}},{binding:1,resource:shadows},{binding:2,resource:sampler}
+    ]})
+  }
+  const background=group(table),paper=group(sheet)
+  let color,z,w,h,space,offset
+  let t=clamp(Number(new URLSearchParams(location.search).get('fold'))||0)
+  let animation,drag,raf=0
+  function resize(){
+    w=canvas.clientWidth
+    h=canvas.clientHeight
+    if(!w||!h)return
+    const ratio=Math.min(devicePixelRatio,2,device.limits.maxTextureDimension2D/Math.max(w,h))
+    const size=[canvas.width=Math.round(w*ratio),canvas.height=Math.round(h*ratio)]
+    const target=format=>device.createTexture({size,format,sampleCount:4,usage:GPUTextureUsage.RENDER_ATTACHMENT})
+    color?.destroy()
+    z?.destroy()
+    color=target(format)
+    z=target(depth)
+    const top=$('header').getBoundingClientRect().bottom,bottom=$('footer').getBoundingClientRect().top
+    space=Math.max(1,bottom-top)
+    offset=(top+bottom-h)/2
+    wake()
+  }
+  function draw(){
+    const mesh=fold(t)
+    let x=0,y=0,minZ=0
+    for(let i=0;i<mesh.length;i+=5){
+      x=Math.max(x,Math.abs(mesh[i]))
+      y=Math.max(y,Math.abs(mesh[i+1]))
+      minZ=Math.min(minZ,mesh[i+2])
+    }
+    // Ease the camera over a whole sequence of hinges. Tracking the exact
+    // bounding box alone causes a sudden zoom when the corners tuck in.
+    const halfWidth=.625+.375*ease(.20,.43,t)-.36*ease(.68,.91,t)
+    const halfHeight=.59+.41*ease(0,.35,t)-.44*ease(.5,.84,t)
+    const scale=Math.min(.42*w/Math.max(x,halfWidth),.423*space/Math.max(y,halfHeight))
+    device.queue.writeBuffer(vertices,0,mesh)
+    device.queue.writeBuffer(uniform,0,new Float32Array([2*scale/w,2*scale/h,0,offset/scale,minZ-.085,scale,0,0]))
+    const encoder=device.createCommandEncoder()
+    const attachment=view=>({view,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'})
+    const light=encoder.beginRenderPass({colorAttachments:[],depthStencilAttachment:attachment(shadows)})
+    light.setPipeline(cast)
+    light.setVertexBuffer(0,vertices)
+    light.draw(mesh.length/5)
+    light.end()
+    const scene=encoder.beginRenderPass({colorAttachments:[{view:color.createView(),resolveTarget:ctx.getCurrentTexture().createView(),
+      loadOp:'clear',clearValue:[0,0,0,1],storeOp:'discard'}],depthStencilAttachment:attachment(z.createView())})
+    scene.setPipeline(table)
+    scene.setBindGroup(0,background)
+    scene.draw(3)
+    scene.setPipeline(sheet)
+    scene.setBindGroup(0,paper)
+    scene.setVertexBuffer(0,vertices)
+    scene.draw(mesh.length/5)
+    scene.end()
+    device.queue.submit([encoder.finish()])
+    range.value=Math.round(t*1000)
+    range.setAttribute('aria-valuetext',t===0?'Plane':t===1?'Cat':t===.5?'Flat sheet':Math.round(t*100)+'% toward cat')
+    plane.setAttribute('aria-pressed',t===0)
+    cat.setAttribute('aria-pressed',t===1)
+    canvas.dataset.fold=String(t)
+  }
+  function frame(now){
+    raf=0
+    if(failed||!w||!h)return
+    if(animation){
+      const {from,to,start}=animation
+      const progress=clamp((now-start)/(5400*Math.abs(to-from)))
+      t=from+(to-from)*progress
+      if(progress===1||reduce.matches){t=to;animation=null}
+      else wake()
+    }
+    draw()
+  }
+  function wake(){if(!raf&&!failed)raf=requestAnimationFrame(frame)}
+  function scrub(value){animation=null;t=clamp(value);wake()}
+  function go(to){
+    drag=null
+    if(reduce.matches||to===t) return scrub(to)
+    animation={from:t,to,start:performance.now()}
+    wake()
+  }
+  plane.onclick=()=>go(0)
+  cat.onclick=()=>go(1)
+  range.oninput=()=>scrub(range.valueAsNumber/1000)
+  range.onpointerdown=()=>{animation=null}
+  canvas.onpointerdown=e=>{
+    if(!e.isPrimary||e.button!==0)return
+    animation=null
+    canvas.setPointerCapture(e.pointerId)
+    drag={id:e.pointerId,x:e.clientX,from:t}
+  }
+  canvas.onpointermove=e=>{
+    if(e.pointerId===drag?.id)scrub(drag.from+(e.clientX-drag.x)/(.72*w))
+  }
+  canvas.onlostpointercapture=()=>{drag=null}
+  canvas.onkeydown=e=>{
+    const target={ArrowLeft:t-.025,ArrowRight:t+.025,Home:0,End:1}[e.key]
+    if(target!==undefined){e.preventDefault();scrub(target)}
+  }
+  const observer=new ResizeObserver(resize)
+  for(const element of [canvas,$('header'),$('footer')])observer.observe(element)
+  resize()
+}
+start().catch(fail)
