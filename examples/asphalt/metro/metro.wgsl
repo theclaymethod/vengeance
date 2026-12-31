@@ -242,7 +242,7 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool)->vec4f{
    rgb*=.32+.68*smoothstep(.394,.412,r);
    rgb+=env*.24*exp(-abs(r-.417)*145.);
   }
-  if(x>.86 && y<.95){
+  if(x>.777 && y<.95){
    let joint=min(abs(z+.145),min(abs(z-.96),abs(z+1.045)));
    if(joint<.008){rgb*=.28;}
    if(abs(y-.804)<.018 && (abs(z+.917)<.092 || abs(z+.011)<.092)){rgb=env*.65+.12;}
