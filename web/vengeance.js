@@ -79,16 +79,23 @@ export async function loadVengeance(path, device) {
     device.queue.writeBuffer(uniform,size,new Float32Array([z,w,0,0]))
   }
   if (planned) setView(0.43,0.57)
+  let renderState
+  const configured = new WeakMap()
   async function render(canvas,z=0.43,w=0.57) {
     if (!planned && (z!==0.43 || w!==0.57)) throw Error('Variable views require a planned field')
-    canvas.width = 1920
-    canvas.height = 1080
+    if (planned) setView(z,w)
+    if (canvas.width !== 1920) canvas.width = 1920
+    if (canvas.height !== 1080) canvas.height = 1080
     const ctx = canvas.getContext('webgpu')
     if (!ctx) throw Error('WebGPU required')
     const format = navigator.gpu.getPreferredCanvasFormat()
-    ctx.configure({device,format})
-    const buffer = device.createBuffer({size:1920*1080*16,usage:GPUBufferUsage.STORAGE})
-    try {
+    if (configured.get(canvas) !== format) {
+      ctx.configure({device,format})
+      configured.set(canvas,format)
+    }
+    if (!renderState || renderState.format !== format) {
+      renderState?.buffer.destroy()
+      const buffer = device.createBuffer({size:1920*1080*16,usage:GPUBufferUsage.STORAGE})
       const compute = await device.createComputePipelineAsync({layout:'auto',
         compute:{module:device.createShaderModule({code}),entryPoint:'tiled'}})
       const screen = device.createShaderModule({code:`
@@ -103,24 +110,33 @@ export async function loadVengeance(path, device) {
         vertex:{module:screen},fragment:{module:screen,targets:[{format}]}})
       const bind = (pipeline,...buffers) => device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
         entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))})
-      const enc = device.createCommandEncoder()
-      const pass = enc.beginComputePass()
-      pass.setPipeline(compute)
-      pass.setBindGroup(0,bind(compute,uniform,buffer))
-      pass.dispatchWorkgroups(groups)
-      pass.end()
-      const draw = enc.beginRenderPass({colorAttachments:[{
-        view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]})
-      draw.setPipeline(display)
-      draw.setBindGroup(0,bind(display,buffer))
-      draw.draw(3)
-      draw.end()
-      if (planned) setView(z,w)
-      device.queue.submit([enc.finish()])
-      await device.queue.onSubmittedWorkDone()
-    } finally { buffer.destroy() }
+      renderState = {
+        format, buffer, compute, display,
+        computeBind: bind(compute,uniform,buffer),
+        displayBind: bind(display,buffer)
+      }
+    }
+    const enc = device.createCommandEncoder()
+    const pass = enc.beginComputePass()
+    pass.setPipeline(renderState.compute)
+    pass.setBindGroup(0,renderState.computeBind)
+    pass.dispatchWorkgroups(groups)
+    pass.end()
+    const draw = enc.beginRenderPass({colorAttachments:[{
+      view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]})
+    draw.setPipeline(renderState.display)
+    draw.setBindGroup(0,renderState.displayBind)
+    draw.draw(3)
+    draw.end()
+    device.queue.submit([enc.finish()])
+    await device.queue.onSubmittedWorkDone()
   }
-  return {device,uniform,meta,code,tally,groups,render,setView,decodedCRC,bytes:count}
+  function destroy() {
+    renderState?.buffer.destroy()
+    renderState = undefined
+    uniform.destroy()
+  }
+  return {device,uniform,meta,code,tally,groups,render,setView,destroy,decodedCRC,bytes:count}
 }
 
 // Input and output are tightly packed in manifest order, including boolean

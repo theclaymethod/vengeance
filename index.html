@@ -5,19 +5,60 @@
 <link rel="icon" href="data:,">
 <title>Vengeance</title>
 <style>
-body{margin:0;background:#101212;color:white;display:grid;place-items:center;min-height:100vh;font:22px system-ui}
-canvas{width:min(100vw,177.7778vh);aspect-ratio:16/9}
-output{position:absolute}
+*{box-sizing:border-box}
+body{margin:0;background:#101212;color:#f5f4ee;display:grid;grid-template-rows:minmax(0,1fr) auto;place-items:center;min-height:100dvh;font:16px/1.5 system-ui}
+canvas{display:block;width:min(100vw,177.7778dvh);max-height:100dvh;aspect-ratio:16/9;background:#161919}
+output{position:fixed;inset:auto 16px 50%;transform:translateY(50%);max-width:46ch;margin:auto;text-align:center;color:#d2d7d4}
+form{display:flex;flex-wrap:wrap;justify-content:center;gap:12px 28px;padding:12px 16px 20px;color:#bac1bc;font-size:14px}
+form[hidden]{display:none}
+label{display:flex;align-items:center;gap:10px}
+input[type=range]{width:clamp(110px,18vw,200px);accent-color:#2ee8a5;cursor:pointer}
 </style>
-<canvas aria-label="Baked field"></canvas><output>Loading Vengeance…</output>
+<canvas aria-label="Baked field"></canvas>
+<form hidden aria-label="Field view controls">
+  <label>View Z <input id="z" type="range" min="0" max="1" step="0.01" value="0.43"></label>
+  <label>View W <input id="w" type="range" min="0" max="1" step="0.01" value="0.57"></label>
+</form>
+<output>Loading Vengeance…</output>
 <script type="module">
 import {loadVengeance} from './web/vengeance.js'
+const canvas = document.querySelector('canvas')
 const status = document.querySelector('output')
+const controls = document.querySelector('form')
+const zInput = document.querySelector('#z')
+const wInput = document.querySelector('#w')
+const bundle = new URLSearchParams(location.search).get('bundle') || './dist/vengeance.json'
 try {
-  const field = await loadVengeance('./dist/vengeance.json')
-  field.device.onuncapturederror = e => { status.textContent = e.error.message }
-  await field.render(document.querySelector('canvas'))
-  status.remove()
-} catch(e) { status.textContent = e.message }
+  const field = await loadVengeance(bundle)
+  field.device.onuncapturederror = e => { status.hidden = false; status.textContent = e.error.message }
+  if (!field.render) {
+    status.textContent = `Loaded typed field (${field.meta.schema.input.lanes} inputs → ${field.meta.schema.output.lanes} outputs, ${field.bytes.toLocaleString()} B).`
+  } else {
+    let busy = false, queued = false
+    async function draw() {
+      if (busy) { queued = true; return }
+      busy = true
+      try {
+        do {
+          queued = false
+          await field.render(canvas, Number(zInput.value), Number(wInput.value))
+        } while (queued)
+      } finally { busy = false }
+    }
+    await draw()
+    status.hidden = true
+    if (field.meta.exact_mask !== undefined) {
+      controls.hidden = false
+      zInput.oninput = wInput.oninput = () => { draw().catch(e => { status.hidden = false; status.textContent = e.message }) }
+    }
+  }
+} catch(e) {
+  const msg = String(e.message || e)
+  status.textContent = /WebGPU required/i.test(msg)
+    ? 'WebGPU required. Open this page in a WebGPU-enabled browser such as Chrome, Edge, or Safari.'
+    : /^Missing /.test(msg)
+      ? `${msg}. Run "vengeance bake" and reload.`
+      : msg
+}
 </script>
 </html>

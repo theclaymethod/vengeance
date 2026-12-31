@@ -8,6 +8,7 @@ const N=1920*1080
 const titles={light:'Indirect light',sim:'Vortex wake',material:'Travertine'}
 const rows=[]
 const fail=e=>{status.textContent=window.failure=String(e);console.error(e)}
+const fetchOk=async url=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error(`Missing ${url} (HTTP ${r.status}). Run vengeance bake / verify first.`);return r}
 window.addEventListener('error',e=>fail(e.message))
 window.addEventListener('unhandledrejection',e=>fail(e.reason))
 
@@ -19,9 +20,9 @@ async function run(){
     d.onuncapturederror=e=>fail(e.error.message)
     const [field,points,reference,cert]=await Promise.all([
       loadVengeance('/dist/struct/vengeance.json',d),
-      fetch('/.scratch/struct.points').then(r=>r.arrayBuffer()),
-      fetch('/.scratch/struct.rgba').then(r=>r.arrayBuffer()),
-      fetch('/dist/struct/certificate.json').then(r=>r.json())
+      fetchOk('/.scratch/struct.points').then(r=>r.arrayBuffer()),
+      fetchOk('/.scratch/struct.rgba').then(r=>r.arrayBuffer()),
+      fetchOk('/dist/struct/certificate.json').then(r=>r.json())
     ])
     try {
       if(field.decodedCRC!==cert.decoded_crc32)throw Error('Decoded weights differ')
@@ -147,7 +148,7 @@ async function run(){
     let previous,weakest
     for(const [i,view] of views.entries()){
       bundle.setView(...view)
-      const native=new Float32Array(await fetch('/.scratch/'+name+'.view'+i+'.rgba').then(r=>r.arrayBuffer()))
+      const native=new Float32Array(await fetchOk('/.scratch/'+name+'.view'+i+'.rgba').then(r=>r.arrayBuffer()))
       model.times=[];model.wall=[];control.times=[];control.wall=[]
       if(native.length!==N*4)throw Error('Missing native view '+i)
       await measure([model,control])
@@ -200,9 +201,15 @@ async function run(){
     return new ImageData(rgba,1920,1080)
   }
   // Present via a WebGPU swap chain, retaining the exact displayed pixels for export.
+  const contexts=new WeakMap()
   function paint(c,img){
-    const ctx=c.getContext('webgpu')
-    ctx.configure({device:d,format:'rgba8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT})
+    let ctx=contexts.get(c)
+    if(!ctx){
+      ctx=c.getContext('webgpu')
+      if(!ctx)throw Error('WebGPU required')
+      ctx.configure({device:d,format:'rgba8unorm',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT})
+      contexts.set(c,ctx)
+    }
     d.queue.writeTexture({texture:ctx.getCurrentTexture()},img.data,{bytesPerRow:1920*4},[1920,1080])
   }
   select.onchange=()=>{
@@ -212,10 +219,10 @@ async function run(){
   for(const name of names){
     status.textContent='Measuring '+name+' at 1920 × 1080…'
     const [bundle,teacher,cert,native,nativeFast]=await Promise.all([
-      loadVengeance('/dist/'+name+'/vengeance.json',d),fetch('/.scratch/'+name+'.wgsl').then(r=>r.text()),
-      fetch('/dist/'+name+'/certificate.json').then(r=>r.json()),
-      fetch('/.scratch/'+name+'.rgba').then(r=>r.arrayBuffer()).then(b=>new Float32Array(b)),
-      fetch('/.scratch/'+name+'.fast.rgba').then(r=>r.arrayBuffer()).then(b=>new Float32Array(b))
+      loadVengeance('/dist/'+name+'/vengeance.json',d),fetchOk('/.scratch/'+name+'.wgsl').then(r=>r.text()),
+      fetchOk('/dist/'+name+'/certificate.json').then(r=>r.json()),
+      fetchOk('/.scratch/'+name+'.rgba').then(r=>r.arrayBuffer()).then(b=>new Float32Array(b)),
+      fetchOk('/.scratch/'+name+'.fast.rgba').then(r=>r.arrayBuffer()).then(b=>new Float32Array(b))
     ])
     if(nativeFast.length!==N*4||native.length!==N*4||cert.packed_bytes!==bundle.bytes||cert.decoded_crc32!==bundle.decodedCRC||bundle.meta.target!==name)throw Error('Mismatched native capture')
     const routed=Boolean(bundle.meta.exact_mask)
