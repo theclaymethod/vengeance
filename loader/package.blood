@@ -1,0 +1,1 @@
+Package { name: "decoder", src: ".", ffi: Ffi { symbols: ["decode","checksum"] } }

@@ -1,0 +1,22 @@
+namespace decoder
+
+// Offset INT8. Both the Metal host and the WebAssembly export use this path.
+pub fn unpack(data: [u8], mut out: [f32]) -> u32 {
+    if data.len() != out.len() || data.len() == 0 || data.len() > 8192 { return 0 }
+    for j in 0..out.len() { out[j] = (data[j].to_f32()-128.0)/160.0 }
+    1
+}
+
+@export("decode")
+pub fn decode(data: [u8], mut out: [f32]) -> u32 { unpack(data,mut out) }
+
+@export("checksum")
+pub fn checksum(data: [u8]) -> u32 {
+    // The standard slicing tables alone exceed the portable module budget.
+    let crc = std.u32.MAX
+    for b in data {
+        crc = crc ^ b.to_u32()
+        for _ in 0..8 { crc = (crc >> 1) ^ if crc % 2 == 1 { 3988292384u32 } else { 0u32 } }
+    }
+    crc ^ std.u32.MAX
+}

@@ -1,0 +1,47 @@
+namespace vengeance
+
+priv const METAL: str = "#include <metal_stdlib>\nusing namespace metal;\n"
+priv const MARK: str = "// --- teacher ---"
+
+// Small common subset. Only the function signatures need structural lowering.
+priv fn msl(wgsl: str) -> str {
+    let result = ""
+    for line in wgsl.lines() {
+        if line.starts_with("fn ") {
+            let parts = line.split("->")
+            if parts.len() != 2 { return "#error Expected fn name(args)->type {" }
+            let signature = parts[0].replace("fn ","").replace(")","")
+            let pair = signature.split("(")
+            if pair.len() != 2 { return "#error Malformed function" }
+            result.push(parts[1].replace("{","").trim()); result.push(" ${pair[0]}(")
+            let sep = ""
+            for arg in pair[1].split(",") {
+                let fields = arg.split(":")
+                if fields.len() != 2 { return "#error Expected name:type" }
+                result.push("$sep${fields[1]} ${fields[0]}")
+                sep = ","
+            }
+            result.push("){\n")
+        } else { result.push("$line\n") }
+    }
+    result.replace("vec4f","float4").replace("vec3f","float3").replace("vec2f","float2")
+        .replace("u32","uint").replace("f32","float").replace("let ","const auto ").replace("var ","auto ")
+}
+
+priv fn samples(code: str, points: [f32]) -> Vec<f32> needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError } {
+    let source = "$METAL${code}kernel void evaluate(device const float4 *inputs [[buffer(0)]],device float4 *pixels [[buffer(1)]],uint i [[thread_position_in_grid]]){pixels[2*i]=float4(teacher(inputs[i]),0);pixels[2*i+1]=float4(base(inputs[i]),0);}"
+    let bytes = run_gpu(source,"evaluate",floats(points),points.len()/4,points.len()*8)?
+    let ys: Vec<f32> = []
+    for i in 0..bytes.len()/4 {
+        let x = std.f32.from_bits(std.bytes.load_u32_le(bytes,4*i))
+        if !x.is_finite() { fail GpuError {} }
+        ys.push(x)
+    }
+    ys
+}
+
+priv fn floats(xs: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for x in xs { b.push_u32_le(x.to_bits()) }
+    std.bytes.Bytes.into_vec(move b)
+}

@@ -1,0 +1,158 @@
+/// Bindings by shader name: what the shader declared, what the caller passed, and the difference.
+namespace vgpu_metal
+
+@derive(Eq, Show, Copy)
+pub enum Code {
+    NoDevice, OutOfMemory, ShaderCompile, EntryMissing, PipelineInvalid,
+    BindingMissing, BindingUnknown, BindingKind, BufferTooSmall,
+    FieldMissing, FieldUnknown, FieldType, WriteTooLarge, GpuFailed,
+}
+
+/// Every failure names the operation, the cause and the edit that resolves it.
+@derive(Eq, Show)
+pub struct Error { pub code: Code, pub at: str, pub message: str, pub fix: str }
+
+pub fn Error.text(e: Error) -> str { "${e.code} at ${e.at}: ${e.message}\n  fix: ${e.fix}" }
+
+@derive(Copy)
+pub struct Buffer { priv raw: Obj, pub bytes: u64 }
+
+/// An RGBA8 color target. `Device.read_pixels` returns its rows tightly packed.
+@derive(Copy)
+pub struct Target { priv raw: Obj, priv staging: Buffer, pub width: u64, pub height: u64 }
+
+@derive(Copy)
+pub enum Value { F32(f32), U32(u32), Vec2(f32, f32), Vec4(f32, f32, f32, f32) }
+
+pub struct Field { pub name: str, pub value: Value }
+
+pub enum Resource { Buffer(Buffer), Texture(Target), Uniform(Vec<Field>) }
+
+pub struct Bind { pub name: str, pub to: Resource }
+
+pub fn num(name: str, x: f32) -> Field { Field { name: name.clone(), value: .F32(x) } }
+pub fn uint(name: str, x: u32) -> Field { Field { name: name.clone(), value: .U32(x) } }
+pub fn vec2(name: str, x: f32, y: f32) -> Field { Field { name: name.clone(), value: .Vec2(x, y) } }
+pub fn vec4(name: str, x: f32, y: f32, z: f32, w: f32) -> Field { Field { name: name.clone(), value: .Vec4(x, y, z, w) } }
+
+pub fn storage(name: str, buffer: Buffer) -> Bind { Bind { name: name.clone(), to: .Buffer(buffer) } }
+pub fn sampled(name: str, target: Target) -> Bind { Bind { name: name.clone(), to: .Texture(target) } }
+pub fn uniform(name: str, fields: Vec<Field>) -> Bind { Bind { name: name.clone(), to: .Uniform(fields.clone()) } }
+
+@derive(Eq, Copy)
+priv enum Stage { Compute, Vertex, Fragment }
+
+priv struct Member { name: str, offset: u64, kind: u64 }
+
+priv struct Slot { name: str, stage: Stage, index: u64, texture: bool, bytes: u64, members: Vec<Member> }
+
+priv enum Payload { Buffer(Obj), Texture(Obj), Bytes(Vec<u8>) }
+
+priv struct Resolved { stage: Stage, index: u64, payload: Payload }
+
+priv const TYPE_F32: u64 = 3
+priv const TYPE_VEC2: u64 = 4
+priv const TYPE_VEC4: u64 = 6
+priv const TYPE_U32: u64 = 33
+
+priv fn type_name(kind: u64) -> str {
+    if kind == TYPE_F32 { "float" } else if kind == TYPE_VEC2 { "float2" } else if kind == TYPE_VEC4 { "float4" }
+    else if kind == TYPE_U32 { "uint" } else { "MTLDataType $kind" }
+}
+
+priv fn Value.kind(v: Value) -> u64 {
+    match v { .F32(_) => TYPE_F32, .U32(_) => TYPE_U32, .Vec2(_, _) => TYPE_VEC2, .Vec4(_, _, _, _) => TYPE_VEC4 }
+}
+
+priv fn put(mut out: Vec<u8>, at: u64, bits: u32) {
+    for i in 0..4 { out[at + i] = (bits >> (i * 8).to_u32()).to_u8() }
+}
+
+priv fn Value.write(v: Value, mut out: Vec<u8>, at: u64) {
+    match v {
+        .F32(x) => put(mut out, at, x.to_bits())
+        .U32(x) => put(mut out, at, x)
+        .Vec2(x, y) => {
+            put(mut out, at, x.to_bits())
+            put(mut out, at + 4, y.to_bits())
+        }
+        .Vec4(x, y, z, w) => {
+            put(mut out, at, x.to_bits())
+            put(mut out, at + 4, y.to_bits())
+            put(mut out, at + 8, z.to_bits())
+            put(mut out, at + 12, w.to_bits())
+        }
+    }
+}
+
+priv fn slot_names(slots: Vec<Slot>) -> str {
+    let names: Vec<str> = []
+    for s in slots { if !names.contains(s.name) { names.push(s.name.clone()) } }
+    std.text.join(names, ", ")
+}
+
+/// Lays `fields` out as the shader's struct, refusing missing, misspelled or mistyped members.
+priv fn pack_fields(slot: Slot, fields: Vec<Field>, at: str) -> Vec<u8> fails { Error } {
+    let out = Vec.filled<u8>(slot.bytes, 0)
+    let names: Vec<str> = [m.name.clone() for m in slot.members]
+    for f in fields {
+        if !names.contains(f.name) {
+            fail Error { code: .FieldUnknown, at: "$at.${slot.name}", message: "the shader struct has no member '${f.name}'", fix: "use one of: ${std.text.join(names, ", ")}" }
+        }
+    }
+    for m in slot.members {
+        let found = false
+        for f in fields {
+            if f.name != m.name { continue }
+            if f.value.kind() != m.kind {
+                fail Error { code: .FieldType, at: "$at.${slot.name}.${m.name}", message: "got ${type_name(f.value.kind())}, the shader declares ${type_name(m.kind)}", fix: "pass a ${type_name(m.kind)} value" }
+            }
+            f.value.write(mut out, m.offset)
+            found = true
+        }
+        if !found {
+            fail Error { code: .FieldMissing, at: "$at.${slot.name}", message: "member '${m.name}' was never set", fix: "add '${m.name}' (${type_name(m.kind)}) to the uniform list" }
+        }
+    }
+    out
+}
+
+/// Matches `binds` to `slots` by name. A pass either resolves completely or fails before encoding.
+priv fn resolve(slots: Vec<Slot>, binds: Vec<Bind>, at: str) -> Vec<Resolved> fails { Error } {
+    for b in binds {
+        let known = false
+        for s in slots { if s.name == b.name { known = true } }
+        if !known {
+            fail Error { code: .BindingUnknown, at: at.clone(), message: "the shader has no binding '${b.name}'", fix: "use one of: ${slot_names(slots)}" }
+        }
+    }
+    let out: Vec<Resolved> = []
+    for s in slots {
+        let found = false
+        for b in binds {
+            if b.name != s.name { continue }
+            let payload: Payload = match b.to {
+                .Buffer(buffer) if !s.texture => {
+                    if buffer.bytes < s.bytes {
+                        fail Error { code: .BufferTooSmall, at: "$at.${s.name}", message: "buffer holds ${buffer.bytes} bytes, one element needs ${s.bytes}", fix: "allocate at least ${s.bytes} bytes" }
+                    }
+                    .Buffer(buffer.raw)
+                }
+                .Texture(target) if s.texture => .Texture(target.raw)
+                .Uniform(fields) if !s.texture => {
+                    if s.members.len() == 0 {
+                        fail Error { code: .BindingKind, at: "$at.${s.name}", message: "this binding is not a struct", fix: "bind a buffer with vgpu.storage" }
+                    }
+                    .Bytes(pack_fields(s, fields, at)?)
+                }
+                _ => fail Error { code: .BindingKind, at: "$at.${s.name}", message: "the shader declares a ${if s.texture { "texture" } else { "buffer" }}", fix: if s.texture { "bind it with vgpu.sampled" } else { "bind it with vgpu.storage or vgpu.uniform" } }
+            }
+            out.push(Resolved { stage: s.stage, index: s.index, payload })
+            found = true
+        }
+        if !found {
+            fail Error { code: .BindingMissing, at: at.clone(), message: "'${s.name}' was never bound", fix: "add '${s.name}' to bind, expected: ${slot_names(slots)}" }
+        }
+    }
+    out
+}

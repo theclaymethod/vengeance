@@ -1,0 +1,120 @@
+namespace vengeance
+
+priv fn pack(net: Net) -> Vec<u8> {
+    let buf = std.bytes.Bytes.new()
+    for weights in [net.stem.w.view_of(),net.body.w.view_of(),net.film.w.view_of(),net.head.w.view_of()] {
+        for x in weights { buf.push_byte((128.0+160.0*x).round().to_u8()) }
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn declare(name: str, n: u64, native: bool) -> str {
+    if native { "float4 $name[$n];\n" } else { "var $name:array<vec4f,$n>;\n" }
+}
+
+// Each reduction computes four output channels. Both backends use the same
+// row order and offsets, including both reads of the shared FiLM matrix.
+priv fn reduce4(src: str, n: u64, groups: u64, start: u64) -> str {
+    let code = "var z=vec4f(0.0);\nfor(var i=0u;i<${n/4}u;i++){\nlet v=$src[i];\nlet k=${start}u+i*${4*groups}u+j;\n"
+    for k in 0..4 { code.push("z+=v[$k]*W[k+${k*groups}u];\n") }
+    code.push("}\n")
+    code
+}
+
+priv fn shader(ir: IR,base: str,native: bool,pitch: u64) -> str {
+    let n = ir.width
+    let g = n/4
+    let film = (16+n)*g
+    let head = film+2*g
+    let prefix = base.clone()
+    let code = if native {
+        "$METAL${msl(prefix)}float3 neural(float4 p,constant float4 *W){\n"
+    } else {
+        "$prefix\n@group(0) @binding(0) var<uniform> W:array<vec4f,${head+n}>;\nfn neural(p:vec4f)->vec3f {\n"
+    }
+    let body = declare("x",4,native)
+    body.push("let r=p*2.0-1.0;\nx[0]=r;x[1]=sin(r*${ir.frequency}.0);x[2]=cos(r*${ir.frequency}.0);x[3]=vec4f(1.0,r.x*r.y,r.z*r.w,r.x*r.w);\n")
+    let prev = "x"
+    for pass in 0..3 {
+        let dest = if pass == 0 { "a" } else if pass == 1 { "b" } else { "c" }
+        body.push(declare(dest,g,native))
+        body.push("for(var j=0u;j<${g}u;j++){\n")
+        body.push(reduce4(prev,if pass == 0 { 16 } else { n },g,if pass == 0 { 0 } else { 16*g }))
+        if pass > 0 {
+            let sign = if pass == 1 { "" } else { "-" }
+            body.push("let t=${sign}r.w;z=z*(1.0+t*W[${film}u+j])+t*W[${film+g}u+j];\n")
+        }
+        body.push("$dest[j]=max(z,vec4f(0.0));\n}\n")
+        prev = dest
+    }
+    body.push("let j=0u;\n")
+    body.push(reduce4(prev,n,1,head))
+    body.push("return clamp(z.xyz+base(p),vec3f(0.0),vec3f(1.0));\n}\n")
+    if native {
+        code.push(msl(body))
+        code.push("kernel void evaluate(constant float4* inputs [[buffer(0)]],device float4* pixels [[buffer(1)]],uint i [[thread_position_in_grid]]){float4 p=float4((float2(i%1920,i/1920)+0.5)/float2(1920,1080),0.43,0.57);pixels[i]=float4(neural(p,inputs),1);}\n")
+    } else {
+        code.push(body)
+        code.push("@group(0) @binding(1) var<storage,read_write> pixels:array<vec4f>;\n@compute @workgroup_size(64) fn evaluate(@builtin(global_invocation_id) idx:vec3u){let i=idx.x;let p=vec4f((vec2f(f32(i%1920u),f32(i/1920u))+0.5)/vec2f(1920,1080),0.43,0.57);pixels[i]=vec4f(neural(p),1.0);}\n")
+    }
+    code.push(tiled(native,pitch))
+    code
+}
+
+@derive(std.Json)
+priv struct Manifest {
+    version:u32, target:str, ir:IR, budget:u64, coarse_grid:u64, count:u64
+    adapter:bool, adapter_bytes:u64, crc32:u32, wasm_crc32:u32, shader_crc32:u32, teacher_crc32:u32
+}
+
+priv struct Artifact { manifest:str, weights:Vec<u8>, wgsl:str, metal:str, decoded:Vec<f32> }
+
+priv fn emit(ir: IR, weights: Vec<u8>, code: str, wasm: [u8], config: Vengeance) -> Artifact {
+    let count = size(ir)
+    let decoded = Vec.filled(count,0.0f32)
+    assert(decoder.unpack(weights,mut decoded) == 1)
+    let base = code.split(MARK)[0]
+    let wgsl = shader(ir,base,false,config.pitch)
+    let metal = shader(ir,base,true,config.pitch)
+    let adapter = !config.parent.is_empty()
+    let manifest = std.json.encode(Manifest {
+        version:1, target:config.kind.name(), ir, budget:config.limit, coarse_grid:config.pitch, count,
+        adapter, adapter_bytes:if adapter { 6*ir.width } else { 0 }, crc32:std.hash.crc32(weights),
+        wasm_crc32:std.hash.crc32(wasm), shader_crc32:std.hash.crc32(std.bytes.of_str(wgsl)),
+        teacher_crc32:std.hash.crc32(std.bytes.of_str(code))
+    })
+    Artifact { manifest,weights:weights.clone(),wgsl,metal,decoded }
+}
+
+priv fn groups(extent:u64,pitch:u64) -> u64 { (extent+7*pitch-1)/(7*pitch) }
+
+// An optional screen-space evaluation schedule. 64 lanes share 8x8 endpoint
+// samples, then write 7x7 disjoint cells. Clamp the very last sample to 1.
+priv fn tiled(native: bool,pitch:u64) -> str {
+    let head = if native {
+        "kernel void tiled(constant float4* inputs [[buffer(0)]],device float4* pixels [[buffer(1)]],uint group [[threadgroup_position_in_grid]],uint lane [[thread_index_in_threadgroup]]){threadgroup float3 tile[64];\n"
+    } else {
+        "var<workgroup> tile:array<vec3f,64>;\n@compute @workgroup_size(64) fn tiled(@builtin(workgroup_id) gid:vec3u,@builtin(local_invocation_index) lane:u32){let group=gid.x;\n"
+    }
+    let columns = groups(1920,pitch)
+    let code = """
+        let x=(group%${columns}u*7u+lane%8u)*${pitch}u;
+        let y=(group/${columns}u*7u+lane/8u)*${pitch}u;
+        let q=min(vec2f(1.0),(vec2f(f32(x),f32(y))+0.5)/vec2f(1920.0,1080.0));
+        tile[lane]=neural(vec4f(q,0.43,0.57));
+        workgroupBarrier();
+        if(lane%8u==7u || lane/8u==7u || x>=1920u || y>=1080u){return;}
+        for(var j=0u;j<${pitch}u && y+j<1080u;j++){
+            let v=f32(j)/${pitch}.0;
+            let a=mix(tile[lane],tile[lane+8u],v);
+            let b=mix(tile[lane+1u],tile[lane+9u],v);
+            for(var k=0u;k<${pitch}u && x+k<1920u;k++){
+                pixels[(y+j)*1920u+x+k]=vec4f(mix(a,b,f32(k)/${pitch}.0),1.0);
+            }
+        }
+        }
+        """
+    if native { head.push(msl(code).replace("0.57));","0.57),inputs);").replace("workgroupBarrier()","threadgroup_barrier(mem_flags::mem_threadgroup)")) }
+    else { head.push(code) }
+    head
+}

@@ -1,0 +1,95 @@
+/// The Objective-C and Metal calls the library needs, declared directly so there is no C shim.
+namespace vgpu_metal
+
+@derive(Copy)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Extent { pub x: u64, pub y: u64, pub z: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Color { pub r: f64, pub g: f64, pub b: f64, pub a: f64 }
+
+pub extern service Metal {
+    fn default_device() -> Option<Obj> = "MTLCreateSystemDefaultDevice"
+    fn class(name: std.ffi.CStr) -> Obj = "objc_getClass"
+    fn retain(o: Obj) -> Obj = "objc_retain"
+    fn release(o: Obj) = "objc_release"
+    fn pool_push() -> Obj = "objc_autoreleasePoolPush"
+    fn pool_pop(pool: Obj) = "objc_autoreleasePoolPop"
+    fn copy_out(@ptr mut dst: [u8], src: Obj, count: u64) -> Obj = "memcpy"
+    fn copy_in(dst: Obj, @ptr src: [u8], count: u64) -> Obj = "memmove"
+
+    @objc("alloc") fn alloc(class: Obj) -> Obj
+    @objc("new") fn create(class: Obj) -> Obj
+    @objc("name") fn name(o: Obj) -> Obj
+    @objc("count") fn count(array: Obj) -> u64
+    @objc("UTF8String") fn utf8(text: Obj) -> std.ffi.CStr
+    @objc("localizedDescription") fn describe(error: Obj) -> Obj
+    @objc("initWithBytes:length:encoding:") fn init_text(text: Obj, bytes: [u8], encoding: u64) -> Option<Obj>
+    @objc("objectAtIndex:") fn item(array: Obj, i: u64) -> Obj
+    @objc("objectAtIndexedSubscript:") fn slot(array: Obj, i: u64) -> Obj
+
+    @objc("newCommandQueue") fn queue(device: Obj) -> Option<Obj>
+    @objc("newLibraryWithSource:options:error:") fn library(device: Obj, source: Obj, options: Option<Obj>, mut error: Option<Obj>) -> Option<Obj>
+    @objc("newFunctionWithName:") fn function(library: Obj, name: Obj) -> Option<Obj>
+    @objc("newComputePipelineStateWithFunction:options:reflection:error:") fn compute_state(device: Obj, function: Obj, options: u64, mut reflection: Option<Obj>, mut error: Option<Obj>) -> Option<Obj>
+    @objc("newRenderPipelineStateWithDescriptor:options:reflection:error:") fn render_state(device: Obj, descriptor: Obj, options: u64, mut reflection: Option<Obj>, mut error: Option<Obj>) -> Option<Obj>
+    @objc("setVertexFunction:") fn set_vertex_function(descriptor: Obj, function: Obj)
+    @objc("setFragmentFunction:") fn set_fragment_function(descriptor: Obj, function: Obj)
+    @objc("colorAttachments") fn color_attachments(descriptor: Obj) -> Obj
+    @objc("setPixelFormat:") fn set_pixel_format(attachment: Obj, format: u64)
+
+    @objc("bindings") fn compute_bindings(reflection: Obj) -> Obj
+    @objc("vertexBindings") fn vertex_bindings(reflection: Obj) -> Obj
+    @objc("fragmentBindings") fn fragment_bindings(reflection: Obj) -> Obj
+    @objc("type") fn binding_type(binding: Obj) -> i64
+    @objc("index") fn binding_index(binding: Obj) -> u64
+    @objc("isUsed") fn binding_used(binding: Obj) -> bool
+    @objc("bufferDataSize") fn data_size(binding: Obj) -> u64
+    @objc("bufferStructType") fn struct_type(binding: Obj) -> Option<Obj>
+    @objc("members") fn members(layout: Obj) -> Obj
+    @objc("offset") fn member_offset(member: Obj) -> u64
+    @objc("dataType") fn member_type(member: Obj) -> u64
+
+    @objc("newBufferWithLength:options:") fn buffer(device: Obj, bytes: u64, options: u64) -> Option<Obj>
+    @objc("contents") fn contents(buffer: Obj) -> Obj
+    @objc("texture2DDescriptorWithPixelFormat:width:height:mipmapped:") fn texture_descriptor(class: Obj, format: u64, width: u64, height: u64, mipmapped: bool) -> Obj
+    @objc("setUsage:") fn set_usage(descriptor: Obj, usage: u64)
+    @objc("setStorageMode:") fn set_storage_mode(descriptor: Obj, mode: u64)
+    @objc("newTextureWithDescriptor:") fn texture(device: Obj, descriptor: Obj) -> Option<Obj>
+
+    @objc("commandBuffer") fn command_buffer(queue: Obj) -> Obj
+    @objc("commit") fn commit(commands: Obj)
+    @objc("waitUntilCompleted") fn wait(commands: Obj)
+    @objc("error") fn error(commands: Obj) -> Option<Obj>
+    @objc("GPUStartTime") fn gpu_start(commands: Obj) -> f64
+    @objc("GPUEndTime") fn gpu_end(commands: Obj) -> f64
+    @objc("endEncoding") fn end(encoder: Obj)
+
+    @objc("computeCommandEncoder") fn compute_encoder(commands: Obj) -> Obj
+    @objc("setComputePipelineState:") fn set_compute(encoder: Obj, state: Obj)
+    @objc("setBuffer:offset:atIndex:") fn compute_buffer(encoder: Obj, buffer: Obj, offset: u64, index: u64)
+    @objc("setBytes:length:atIndex:") fn compute_bytes(encoder: Obj, bytes: [u8], index: u64)
+    @objc("setTexture:atIndex:") fn compute_texture(encoder: Obj, texture: Obj, index: u64)
+    @objc("dispatchThreads:threadsPerThreadgroup:") fn dispatch(encoder: Obj, move threads: Extent, move group: Extent)
+
+    @objc("renderPassDescriptor") fn pass_descriptor(class: Obj) -> Obj
+    @objc("setTexture:") fn attach(attachment: Obj, texture: Obj)
+    @objc("setLoadAction:") fn set_load(attachment: Obj, action: u64)
+    @objc("setStoreAction:") fn set_store(attachment: Obj, action: u64)
+    @objc("setClearColor:") fn set_clear(attachment: Obj, move color: Color)
+    @objc("renderCommandEncoderWithDescriptor:") fn render_encoder(commands: Obj, descriptor: Obj) -> Obj
+    @objc("setRenderPipelineState:") fn set_render(encoder: Obj, state: Obj)
+    @objc("setVertexBuffer:offset:atIndex:") fn vertex_buffer(encoder: Obj, buffer: Obj, offset: u64, index: u64)
+    @objc("setVertexBytes:length:atIndex:") fn vertex_bytes(encoder: Obj, bytes: [u8], index: u64)
+    @objc("setVertexTexture:atIndex:") fn vertex_texture(encoder: Obj, texture: Obj, index: u64)
+    @objc("setFragmentBuffer:offset:atIndex:") fn fragment_buffer(encoder: Obj, buffer: Obj, offset: u64, index: u64)
+    @objc("setFragmentBytes:length:atIndex:") fn fragment_bytes(encoder: Obj, bytes: [u8], index: u64)
+    @objc("setFragmentTexture:atIndex:") fn fragment_texture(encoder: Obj, texture: Obj, index: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:") fn draw(encoder: Obj, primitive: u64, start: u64, vertices: u64, instances: u64)
+
+    @objc("blitCommandEncoder") fn blit_encoder(commands: Obj) -> Obj
+    @objc("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:")
+    fn copy_texture(encoder: Obj, texture: Obj, slice: u64, level: u64, move origin: Extent, move size: Extent, buffer: Obj, offset: u64, row_bytes: u64, image_bytes: u64)
+}

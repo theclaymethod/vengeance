@@ -1,0 +1,24 @@
+<!doctype html><html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Vengeance</title>
+<style>
+*{box-sizing:border-box}
+body{background:#101212;color:#f5f4ee;font:16px system-ui;margin:0 auto;width:min(95%,1620px);padding:3vw 0}
+h1{font-weight:560;letter-spacing:-.045em;font-size:clamp(25px,3.4vw,58px);margin:0}
+header,section{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+output,p{color:#bac1bc}output{display:block;margin:12px 0 24px}
+select{font:inherit;color:inherit;background:#232726;padding:6px 12px;border:1px solid #64716a;border-radius:6px}
+section{margin-top:20px}h2{font-weight:550;margin:0;font-size:20px}
+p{font-size:14px;margin:5px 0 10px;font-variant-numeric:tabular-nums}
+.grid{display:grid;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+canvas{display:block;width:100%;aspect-ratio:16/9;background:#1c2020}
+@media(max-width:650px){.grid{gap:3px;font-size:12px}p{font-size:12px}}
+</style>
+<header><h1>Vengeance</h1>
+<select aria-label="Reference image"><option>Ground truth</option><option>Analytic baseline</option></select></header>
+<output>Requesting WebGPU…</output>
+<div class="grid"><span id="source">Ground truth</span><span>Compiled shader</span><span>Error vs teacher ×10</span></div>
+<main></main>
+<script type="module" src="show.js"></script></html>

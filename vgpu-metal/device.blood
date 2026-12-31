@@ -1,0 +1,301 @@
+/// One device, named bindings, and frames described as data.
+namespace vgpu_metal
+
+@derive(Copy)
+pub struct Shader { priv raw: Obj }
+
+@derive(Copy)
+pub struct Compute { priv id: u64 }
+
+@derive(Copy)
+pub struct Render { priv id: u64 }
+
+/// Runs `threads` invocations in workgroups of `group`.
+pub struct ComputePass { pub pipeline: Compute, pub threads: Extent, pub group: Extent, pub bind: Vec<Bind> }
+
+/// Clears `target` and draws `vertices` as a triangle list.
+pub struct RenderPass { pub pipeline: Render, pub target: Target, pub clear: Color, pub vertices: u64, pub instances: u64, pub bind: Vec<Bind> }
+
+pub enum Pass { Compute(ComputePass), Render(RenderPass) }
+
+priv struct Pipeline { label: str, raw: Obj, slots: Vec<Slot> }
+
+/// Owns every GPU object it creates. `close` releases them all.
+pub linear struct Device {
+    priv raw: Obj
+    priv queue: Obj
+    priv owned: Vec<Obj>
+    priv pipelines: Vec<Pipeline>
+    priv in_flight: Vec<Obj>
+    pub name: str
+    /// GPU time of the most recently completed frame, in milliseconds.
+    pub gpu_ms: f64
+}
+
+/// Frames the CPU may queue before `frame` waits for the oldest.
+pub const MAX_IN_FLIGHT: u64 = 3
+
+priv const NS_UTF8: u64 = 4
+priv const REFLECT: u64 = 3
+priv const RGBA8: u64 = 70
+priv const BINDING_BUFFER: i64 = 0
+priv const BINDING_TEXTURE: i64 = 2
+
+priv fn text_of(o: Obj) -> str needs { Metal } {
+    try { Metal.utf8(o).to_str()? } catch { std.Malformed { .. } => "<invalid UTF-8>" }
+}
+
+priv fn ns_string(s: str) -> Obj needs { Metal } fails { Error } {
+    let .Some(o) = Metal.init_text(Metal.alloc(Metal.class(c"NSString")), std.bytes.of_str(s), NS_UTF8) else {
+        fail out_of_memory("string")
+    }
+    o
+}
+
+priv fn out_of_memory(at: str) -> Error {
+    Error { code: .OutOfMemory, at: at.clone(), message: "Metal returned no object", fix: "reduce the size or close unused devices" }
+}
+
+priv fn reason(error: Option<Obj>) -> str needs { Metal } {
+    match error { .Some(e) => text_of(Metal.describe(e)), .None => "Metal gave no reason" }
+}
+
+pub fn Device.open() -> Device needs { Metal } fails { Error } {
+    let .Some(raw) = Metal.default_device() else {
+        fail Error { code: .NoDevice, at: "Device.open", message: "no Metal device", fix: "run on a Mac with a GPU session" }
+    }
+    let .Some(queue) = Metal.queue(raw) else { fail out_of_memory("Device.open") }
+    Device { raw, queue, owned: [], pipelines: [], in_flight: [], name: text_of(Metal.name(raw)), gpu_ms: 0.0 }
+}
+
+pub fn Device.close(move d: Device) needs { Metal } {
+    let Device { raw, queue, owned, pipelines, in_flight, .. } = d
+    for c in in_flight {
+        Metal.wait(c)
+        Metal.release(c)
+    }
+    for p in pipelines { Metal.release(p.raw) }
+    for o in owned { Metal.release(o) }
+    Metal.release(queue)
+    Metal.release(raw)
+}
+
+/// Compiles Metal Shading Language. A failure carries the compiler's line and column.
+pub fn Device.shader(mut d: Device, source: str) -> Shader needs { Metal } fails { Error } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let text = ns_string(source)?
+    defer Metal.release(text)
+    let error: Option<Obj> = .None
+    let .Some(raw) = Metal.library(d.raw, text, .None, mut error) else {
+        fail Error { code: .ShaderCompile, at: "Device.shader", message: reason(error), fix: "correct the first reported line" }
+    }
+    d.owned.push(raw)
+    Shader { raw }
+}
+
+priv fn entry(s: Shader, name: str) -> Obj needs { Metal } fails { Error } {
+    let text = ns_string(name)?
+    defer Metal.release(text)
+    let .Some(f) = Metal.function(s.raw, text) else {
+        fail Error { code: .EntryMissing, at: name.clone(), message: "the shader has no function '$name'", fix: "match the kernel, vertex or fragment function name" }
+    }
+    f
+}
+
+priv fn reflect(bindings: Obj, stage: Stage, mut slots: Vec<Slot>) needs { Metal } {
+    for i in 0..Metal.count(bindings) {
+        let b = Metal.item(bindings, i)
+        let kind = Metal.binding_type(b)
+        if !Metal.binding_used(b) || (kind != BINDING_BUFFER && kind != BINDING_TEXTURE) { continue }
+        let members: Vec<Member> = []
+        let texture = kind == BINDING_TEXTURE
+        if !texture {
+            if Metal.struct_type(b) is .Some(layout) {
+                let list = Metal.members(layout)
+                for j in 0..Metal.count(list) {
+                    let m = Metal.item(list, j)
+                    members.push(Member { name: text_of(Metal.name(m)), offset: Metal.member_offset(m), kind: Metal.member_type(m) })
+                }
+            }
+        }
+        slots.push(Slot { name: text_of(Metal.name(b)), stage, index: Metal.binding_index(b), texture, bytes: if texture { 0 } else { Metal.data_size(b) }, members })
+    }
+}
+
+/// Builds a compute pipeline. Bindings come from Metal's reflection, so there is no layout to declare.
+pub fn Device.compute(mut d: Device, shader: Shader, name: str) -> Compute needs { Metal } fails { Error } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let f = entry(shader, name)?
+    defer Metal.release(f)
+    let info: Option<Obj> = .None
+    let error: Option<Obj> = .None
+    let .Some(raw) = Metal.compute_state(d.raw, f, REFLECT, mut info, mut error) else {
+        fail Error { code: .PipelineInvalid, at: name.clone(), message: reason(error), fix: "correct the function's attributes" }
+    }
+    let slots: Vec<Slot> = []
+    if info is .Some(r) { reflect(Metal.compute_bindings(r), .Compute, mut slots) }
+    d.pipelines.push(Pipeline { label: name.clone(), raw, slots })
+    Compute { id: d.pipelines.len() - 1 }
+}
+
+/// Builds a pipeline that draws into an RGBA8 `Target`.
+pub fn Device.render(mut d: Device, shader: Shader, vertex: str, fragment: str) -> Render needs { Metal } fails { Error } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let vf = entry(shader, vertex)?
+    defer Metal.release(vf)
+    let ff = entry(shader, fragment)?
+    defer Metal.release(ff)
+    let desc = Metal.create(Metal.class(c"MTLRenderPipelineDescriptor"))
+    defer Metal.release(desc)
+    Metal.set_vertex_function(desc, vf)
+    Metal.set_fragment_function(desc, ff)
+    Metal.set_pixel_format(Metal.slot(Metal.color_attachments(desc), 0), RGBA8)
+    let info: Option<Obj> = .None
+    let error: Option<Obj> = .None
+    let .Some(raw) = Metal.render_state(d.raw, desc, REFLECT, mut info, mut error) else {
+        fail Error { code: .PipelineInvalid, at: "$vertex+$fragment", message: reason(error), fix: "match the vertex outputs to the fragment inputs" }
+    }
+    let slots: Vec<Slot> = []
+    if info is .Some(r) {
+        reflect(Metal.vertex_bindings(r), .Vertex, mut slots)
+        reflect(Metal.fragment_bindings(r), .Fragment, mut slots)
+    }
+    d.pipelines.push(Pipeline { label: "$vertex+$fragment", raw, slots })
+    Render { id: d.pipelines.len() - 1 }
+}
+
+/// Allocates zeroed memory shared by the CPU and GPU.
+pub fn Device.buffer(mut d: Device, bytes: u64) -> Buffer needs { Metal } fails { Error } {
+    let .Some(raw) = Metal.buffer(d.raw, bytes, 0) else { fail out_of_memory("Device.buffer($bytes)") }
+    d.owned.push(raw)
+    Buffer { raw, bytes }
+}
+
+pub fn Device.target(mut d: Device, width: u64, height: u64) -> Target needs { Metal } fails { Error } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let desc = Metal.texture_descriptor(Metal.class(c"MTLTextureDescriptor"), RGBA8, width, height, false)
+    Metal.set_usage(desc, 5)
+    Metal.set_storage_mode(desc, 2)
+    let .Some(raw) = Metal.texture(d.raw, desc) else { fail out_of_memory("Device.target(${width}x$height)") }
+    d.owned.push(raw)
+    let staging = d.buffer(width * height * 4)?
+    Target { raw, staging, width, height }
+}
+
+priv fn encode(encoder: Obj, inputs: Vec<Resolved>) needs { Metal } {
+    for r in inputs {
+        match (r.stage, r.payload) {
+            (.Compute, .Buffer(b)) => Metal.compute_buffer(encoder, b, 0, r.index)
+            (.Compute, .Texture(t)) => Metal.compute_texture(encoder, t, r.index)
+            (.Compute, .Bytes(b)) => Metal.compute_bytes(encoder, b, r.index)
+            (.Vertex, .Buffer(b)) => Metal.vertex_buffer(encoder, b, 0, r.index)
+            (.Vertex, .Texture(t)) => Metal.vertex_texture(encoder, t, r.index)
+            (.Vertex, .Bytes(b)) => Metal.vertex_bytes(encoder, b, r.index)
+            (.Fragment, .Buffer(b)) => Metal.fragment_buffer(encoder, b, 0, r.index)
+            (.Fragment, .Texture(t)) => Metal.fragment_texture(encoder, t, r.index)
+            (.Fragment, .Bytes(b)) => Metal.fragment_bytes(encoder, b, r.index)
+        }
+    }
+}
+
+/// Checks every pass, then encodes and submits them in order. An invalid pass submits nothing.
+pub fn Device.frame(mut d: Device, passes: Vec<Pass>) needs { Metal } fails { Error } {
+    let inputs: Vec<Vec<Resolved>> = []
+    for p in passes {
+        match p {
+            .Compute(c) => inputs.push(resolve(d.pipelines[c.pipeline.id].slots, c.bind, d.pipelines[c.pipeline.id].label)?)
+            .Render(r) => inputs.push(resolve(d.pipelines[r.pipeline.id].slots, r.bind, d.pipelines[r.pipeline.id].label)?)
+        }
+    }
+    if d.in_flight.len() == MAX_IN_FLIGHT { d.drain(MAX_IN_FLIGHT - 1)? }
+
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let commands = Metal.command_buffer(d.queue)
+    let computing: Option<Obj> = .None
+    for i in 0..passes.len() {
+        match passes[i] {
+            .Compute(c) => {
+                let encoder = computing ?? Metal.compute_encoder(commands)
+                computing = .Some(encoder)
+                Metal.set_compute(encoder, d.pipelines[c.pipeline.id].raw)
+                encode(encoder, inputs[i])
+                Metal.dispatch(encoder, move c.threads, move c.group)
+            }
+            .Render(r) => {
+                if computing is .Some(open) { Metal.end(open) }
+                computing = .None
+                let desc = Metal.pass_descriptor(Metal.class(c"MTLRenderPassDescriptor"))
+                let color = Metal.slot(Metal.color_attachments(desc), 0)
+                Metal.attach(color, r.target.raw)
+                Metal.set_load(color, 2)
+                Metal.set_store(color, 1)
+                Metal.set_clear(color, move r.clear)
+                let encoder = Metal.render_encoder(commands, desc)
+                Metal.set_render(encoder, d.pipelines[r.pipeline.id].raw)
+                encode(encoder, inputs[i])
+                Metal.draw(encoder, 3, 0, r.vertices, r.instances)
+                Metal.end(encoder)
+            }
+        }
+    }
+    if computing is .Some(open) { Metal.end(open) }
+    d.submit(commands)
+}
+
+priv fn Device.submit(mut d: Device, commands: Obj) needs { Metal } {
+    d.in_flight.push(Metal.retain(commands))
+    Metal.commit(commands)
+}
+
+/// Waits until at most `keep` frames remain queued.
+priv fn Device.drain(mut d: Device, keep: u64) needs { Metal } fails { Error } {
+    let done: u64 = 0
+    defer { d.in_flight = d.in_flight.slice(done,d.in_flight.len()) }
+    while d.in_flight.len()-done > keep {
+        let commands = d.in_flight[done]
+        done += 1
+        defer Metal.release(commands)
+        Metal.wait(commands)
+        d.gpu_ms = (Metal.gpu_end(commands) - Metal.gpu_start(commands)) * 1000.0
+        if Metal.error(commands) is .Some(e) {
+            fail Error { code: .GpuFailed, at: "Device.frame", message: text_of(Metal.describe(e)), fix: "check buffer indices and dispatch sizes" }
+        }
+    }
+}
+
+/// Waits for every submitted frame and reports a GPU fault as an error.
+pub fn Device.wait(mut d: Device) needs { Metal } fails { Error } { d.drain(0)? }
+
+/// Copies a buffer to the CPU after the frames that write it have finished.
+pub fn Device.read(mut d: Device, buffer: Buffer) -> Vec<u8> needs { Metal } fails { Error } {
+    d.wait()?
+    let out = Vec.filled<u8>(buffer.bytes, 0)
+    let _ = Metal.copy_out(mut out, Metal.contents(buffer.raw), buffer.bytes)
+    out
+}
+
+/// Replaces the start of `buffer` after queued frames have finished with it.
+pub fn Device.write(mut d: Device, buffer: Buffer, bytes: [u8]) needs { Metal } fails { Error } {
+    if bytes.len() > buffer.bytes {
+        fail Error { code: .WriteTooLarge, at: "Device.write", message: "${bytes.len()} bytes do not fit in ${buffer.bytes}", fix: "allocate a larger buffer" }
+    }
+    d.wait()?
+    let _ = Metal.copy_in(Metal.contents(buffer.raw), bytes, bytes.len())
+}
+
+/// Reads a target back as tightly packed RGBA8.
+pub fn Device.read_pixels(mut d: Device, t: Target) -> Vec<u8> needs { Metal } fails { Error } {
+    let pool = Metal.pool_push()
+    defer Metal.pool_pop(pool)
+    let commands = Metal.command_buffer(d.queue)
+    let blit = Metal.blit_encoder(commands)
+    Metal.copy_texture(blit, t.raw, 0, 0, move Extent { x: 0, y: 0, z: 0 }, move Extent { x: t.width, y: t.height, z: 1 }, t.staging.raw, 0, t.width * 4, t.width * t.height * 4)
+    Metal.end(blit)
+    d.submit(commands)
+    d.read(t.staging)?
+}

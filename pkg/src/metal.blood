@@ -1,0 +1,29 @@
+namespace vengeance
+
+@derive(Copy) pub struct GpuError {}
+
+// Use blood-vgpu reflection for both teacher sampling and portable shader replay.
+priv fn dispatch(code: str, entry: str, data: [u8], count: u64, n: u64) -> Vec<u8>
+    needs { vgpu_metal.Metal } fails { vgpu_metal.Error }
+{
+    let d = vgpu_metal.Device.open()?
+    defer d.close()
+    let library = d.shader(code)?
+    let pipeline = d.compute(library,entry)?
+    let input = d.buffer(data.len())?
+    let output = d.buffer(n)?
+    d.write(input,data)?
+    d.frame([.Compute(.{
+        pipeline, threads: .{ x:count, y:1, z:1 }, group: .{ x:64, y:1, z:1 },
+        bind: [vgpu_metal.storage("inputs",input),vgpu_metal.storage("pixels",output)]
+    })])?
+    d.read(output)?
+}
+
+priv fn run_gpu(msl_source: str, entry: str, data: [u8], count: u64, n: u64) -> Vec<u8>
+    needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError }
+{
+    dispatch(msl_source,entry,data,count,n) catch {
+        vgpu_metal.Error { code, at, message, fix } => { std.sys.Stdio.eprintln("$code $at $message $fix"); fail GpuError {} }
+    }
+}

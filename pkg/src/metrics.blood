@@ -1,0 +1,146 @@
+namespace vengeance
+
+priv const TRAIN: u64 = 16384
+priv const GRID: u64 = 96*64
+priv const STEPS_TIME: u64 = 513
+priv const TRACKS: u64 = 8
+
+priv struct Set { points: Vec<f32>, targets: Vec<f32>, count: u64 }
+
+priv fn dataset(code: str, seed: u64, n: u64, sweep: bool) -> Set needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError } {
+    let state = seed
+    let p: Vec<f32> = []
+    for _ in 0..4*n { p.push(random(mut state)) }
+    if sweep {
+        for _ in 0..TRACKS {
+            let x = random(mut state)
+            let y = random(mut state)
+            let z = random(mut state)
+            for j in 0..STEPS_TIME {
+                p.push(x); p.push(y); p.push(z); p.push(j.to_f32()/512.0)
+            }
+        }
+        // One spatial hold-out for local SSIM and spatial tail locations.
+        for y in 0..64 {
+            for x in 0..96 {
+                p.push((x.to_f32()+0.5)/96.0); p.push((y.to_f32()+0.5)/64.0)
+                p.push(0.43); p.push(0.57)
+            }
+        }
+    }
+    let ys = samples(code,p)?
+    Set { points:p, targets:ys, count:n }
+}
+
+@derive(std.Json)
+priv struct Metrics {
+    psnr: f64, p99: f32, max_error: f32
+    p99_at: Vec<f32>, max_at: Vec<f32>
+    jitter: f64, delta_rmse: f64, flat_steps: u64, max_step: f32, ssim: f64
+    heat_peak_xy: Vec<u64>
+}
+
+priv fn location(data: Set,i: u64) -> Vec<f32> {
+    let p = data.points.view_of()
+    [p[4*i],p[4*i+1],p[4*i+2],p[4*i+3]]
+}
+
+priv fn local_ssim(a: [f32], b: [f32], start: u64) -> f64 {
+    let sum: f64 = 0.0
+    for tile in 0..GRID/64 {
+        let sx: f64 = 0.0
+        let sy: f64 = 0.0
+        let xx: f64 = 0.0
+        let yy: f64 = 0.0
+        let xy: f64 = 0.0
+        for j in 0..64 {
+            let i = start+(tile/12*8+j/8)*96+tile%12*8+j%8
+            let x = (0.2126*a[4*i]+0.7152*a[4*i+1]+0.0722*a[4*i+2]).to_f64()
+            let y = (0.2126*b[8*i]+0.7152*b[8*i+1]+0.0722*b[8*i+2]).to_f64()
+            sx+=x; sy+=y; xx+=x*x; yy+=y*y; xy+=x*y
+        }
+        sx/=64.0; sy/=64.0
+        sum+=(2.0*sx*sy+0.0001)*(2.0*(xy/64.0-sx*sy)+0.0009)/((sx*sx+sy*sy+0.0001)*(xx/64.0+yy/64.0-sx*sx-sy*sy+0.0009))
+    }
+    sum/96.0
+}
+
+priv fn evaluate(net: Net, data: Set, inputs: [f32]) -> Metrics needs { Blas } {
+    let n = inputs.len()/16
+    let t = tape(net.ir.width,n)
+    predict(net,inputs,mut t)
+    for i in 0..n {
+        for j in 0..3 {
+            let b: f32 = if net.ir.split { data.targets[i*8+4+j] } else { 0.5 }
+            t.y[4*i+j] = std.num.clamp(t.y[4*i+j]+b,0.0,1.0)
+        }
+    }
+    measure(data,t.y)
+}
+
+priv fn measure(data: Set, values: [f32]) -> Metrics {
+    let n = values.len()/4
+    let count = data.count
+    let errors: Vec<u64> = []
+    let mse: f64 = 0.0
+    let jitter: f64 = 0.0
+    let delta: f64 = 0.0
+    let peak: f32 = 0.0
+    let flats: u64 = 0
+    let hot: u64 = 0
+    let worst: f32 = -1.0
+    for i in 0..n {
+        let err: f32 = 0.0
+        let step: f32 = 0.0
+        for j in 0..3 {
+            let k = i*4+j
+            let e = values[k]-data.targets[i*8+j]
+            err = std.num.max(err,e.abs())
+            if i < count { mse+=e.to_f64()*e.to_f64() }
+            if i >= count && i < n-GRID && (i-count)%STEPS_TIME != 0 {
+                let dy = values[k]-values[k-4]
+                let diff = dy-(data.targets[i*8+j]-data.targets[i*8+j-8])
+                delta+=diff.to_f64()*diff.to_f64()
+                step = std.num.max(step,dy.abs())
+                if (i-count)%STEPS_TIME >= 2 {
+                    let d2 = (dy-values[k-4]+values[k-8]).to_f64()
+                    jitter+=d2*d2
+                }
+            }
+        }
+        if i < count { errors.push(err.to_bits().to_u64()*65536+i) }
+        if i >= n-GRID && err > worst { worst = err; hot = i-(n-GRID) }
+        if i >= count && i < n-GRID && (i-count)%STEPS_TIME != 0 {
+            if step < 0.0000001 { flats+=1 }
+            peak = std.num.max(peak,step)
+        }
+    }
+    errors.sort()
+    let a = errors[(count*99+99)/100-1]
+    let b = errors[count-1]
+    Metrics { psnr: -10.0*std.num.max(mse/(3.0*count.to_f64()),1e-20).log10(),
+        p99:std.f32.from_bits((a/65536).to_u32()), max_error:std.f32.from_bits((b/65536).to_u32()),
+        p99_at:location(data,a%65536), max_at:location(data,b%65536),
+        jitter:(jitter/(3*TRACKS*(STEPS_TIME-2)).to_f64()).sqrt(),
+        delta_rmse:(delta/(3*TRACKS*(STEPS_TIME-1)).to_f64()).sqrt(),
+        flat_steps:flats, max_step:peak, ssim:local_ssim(values,data.targets,n-GRID),
+        heat_peak_xy:[hot%96,hot/96] }
+}
+
+// Evaluate the exported network with the decoded bytes on the actual hold-out.
+// Bind points after weights so we can reuse the same two-buffer dispatcher.
+priv fn native_predictions(bundle: Artifact,points: [f32]) -> Vec<f32> needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError } {
+    let prefix = bundle.metal.split("kernel void evaluate")[0].replace("constant float4 *W","device const float4 *W")
+    let code = "$prefix kernel void evaluate(device const float4* inputs [[buffer(0)]],device float4* pixels [[buffer(1)]],uint i [[thread_position_in_grid]]){pixels[i]=float4(neural(inputs[i+${bundle.decoded.len()/4}],inputs),1);}"
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(floats(bundle.decoded))
+    input.push_bytes(floats(points))
+    let raw = run_gpu(code,"evaluate",input.view_of(),points.len()/4,points.len()*4)?
+    let values: Vec<f32> = []
+    for i in 0..points.len() {
+        let x = std.f32.from_bits(std.bytes.load_u32_le(raw,4*i))
+        if !x.is_finite() { fail GpuError {} }
+        values.push(x)
+    }
+    values
+}

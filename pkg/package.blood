@@ -1,0 +1,8 @@
+Package {
+    name: "vengeance"
+    deps: [
+        Dep { name: "decoder", source: .Path { path: "../loader" }, allow_ffi: true }
+        Dep { name: "vgpu_metal", source: .Path { path: "../vgpu-metal" }, allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["cblas_sgemm"], macos: Link { frameworks: ["Accelerate"] } }
+}

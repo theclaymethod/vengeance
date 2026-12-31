@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Vengeance</title>
+<style>
+body{margin:0;background:#101212;color:white;display:grid;place-items:center;min-height:100vh;font:22px system-ui}
+canvas{width:min(100vw,177.7778vh);aspect-ratio:16/9}
+output{position:absolute}
+</style>
+<canvas aria-label="Baked field"></canvas><output>Loading Vengeance…</output>
+<script type="module">
+import {loadVengeance} from './web/vengeance.js'
+const status = document.querySelector('output')
+try {
+  const field = await loadVengeance('./dist/vengeance.json')
+  field.device.onuncapturederror = e => { status.textContent = e.error.message }
+  await field.render(document.querySelector('canvas'))
+  status.remove()
+} catch(e) { status.textContent = e.message }
+</script>
+</html>

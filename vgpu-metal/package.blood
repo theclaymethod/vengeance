@@ -1,0 +1,33 @@
+Package {
+    name: "vgpu_metal"
+    src: "."
+    ffi: Ffi {
+        symbols: [
+            "MTLCreateSystemDefaultDevice", "objc_getClass", "objc_retain", "objc_release",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "memcpy", "memmove",
+            "alloc", "new", "name", "count", "UTF8String", "localizedDescription",
+            "initWithBytes:length:encoding:", "objectAtIndex:", "objectAtIndexedSubscript:",
+            "newCommandQueue", "newLibraryWithSource:options:error:", "newFunctionWithName:",
+            "newComputePipelineStateWithFunction:options:reflection:error:",
+            "newRenderPipelineStateWithDescriptor:options:reflection:error:",
+            "setVertexFunction:", "setFragmentFunction:", "colorAttachments", "setPixelFormat:",
+            "bindings", "vertexBindings", "fragmentBindings", "type", "index", "isUsed",
+            "bufferDataSize", "bufferStructType", "members", "offset", "dataType",
+            "newBufferWithLength:options:", "contents",
+            "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", "setUsage:",
+            "setStorageMode:", "newTextureWithDescriptor:",
+            "commandBuffer", "commit", "waitUntilCompleted", "error", "GPUStartTime", "GPUEndTime",
+            "computeCommandEncoder", "setComputePipelineState:", "setBuffer:offset:atIndex:",
+            "setBytes:length:atIndex:", "setTexture:atIndex:",
+            "dispatchThreads:threadsPerThreadgroup:", "endEncoding",
+            "renderPassDescriptor", "setTexture:", "setLoadAction:", "setStoreAction:",
+            "setClearColor:", "renderCommandEncoderWithDescriptor:", "setRenderPipelineState:",
+            "setVertexBuffer:offset:atIndex:", "setVertexBytes:length:atIndex:",
+            "setVertexTexture:atIndex:", "setFragmentBuffer:offset:atIndex:",
+            "setFragmentBytes:length:atIndex:", "setFragmentTexture:atIndex:",
+            "drawPrimitives:vertexStart:vertexCount:instanceCount:", "blitCommandEncoder",
+            "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:",
+        ]
+        macos: Link { frameworks: ["Foundation", "Metal"] }
+    }
+}
