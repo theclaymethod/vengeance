@@ -10,29 +10,81 @@ body{margin:0;background:#070e17;color:#fff;font:16px system-ui;color-scheme:dar
 canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:ew-resize;-webkit-touch-callout:none}
 main{position:fixed;inset:auto 0 0;text-align:center;padding:48px 10px max(16px,env(safe-area-inset-bottom));background:linear-gradient(transparent,#050912ed);pointer-events:none}
 p{margin:0 0 6px;text-shadow:0 1px 4px black;font-weight:500}
-nav{display:flex;align-items:center;justify-content:center;gap:12px}
+nav,nav span,nav label{display:flex;align-items:center;justify-content:center;gap:10px}
+nav{flex-wrap:wrap}
+nav label{gap:6px;pointer-events:auto}
 button,select,input{pointer-events:auto;touch-action:manipulation;min-height:46px;font:inherit;cursor:pointer}
-button,select{min-width:78px;padding:0 10px;border-radius:12px;border:1px solid #ffffff65;background:#0e1622ef;color:inherit}
+button,select,#degrees{min-width:78px;padding:0 10px;border-radius:12px;border:1px solid #ffffff65;background:#0e1622ef;color:inherit}
+#customShutter[hidden]{display:none}
+#degrees{width:78px;cursor:text;font-size:16px}
 #replay{display:grid;place-items:center;min-width:46px;padding:0}
 :focus-visible{outline:2px solid #ffd094;outline-offset:3px}
 button:active{background:#253449}
-nav span{display:flex;align-items:center;gap:10px}input{accent-color:#ffd094;margin:0;width:min(22vw,200px)}
+input{accent-color:#ffd094;margin:0;width:clamp(80px,12vw,156px)}
 output{position:fixed;inset:45% 8px auto;text-align:center}
 #slow{min-width:52px}#slow[aria-pressed=true]{background:#ffd094;color:#181108}
-@media(max-width:780px){nav{gap:7px;flex-wrap:wrap}button,select{min-width:72px;padding:0 6px}p{font-size:14px}input{width:min(43vw,200px)}nav span{display:flex;flex-basis:100%;justify-content:center;align-items:center;gap:12px}main{padding-top:20px}}
-@media(max-width:359px){main{padding-inline:4px}nav{gap:4px}button,select{padding:0 3px;min-width:66px}#slow,#replay{min-width:44px}}
-@media(max-height:460px){main{padding-block:16px max(4px,env(safe-area-inset-bottom))}p{display:none}nav span{flex-basis:auto}input{width:14vw}}
+@media(max-width:960px){main{padding:20px 6px max(10px,env(safe-area-inset-bottom));font-size:14px}nav,nav span{gap:5px}nav label{gap:3px}button,select{min-width:0;padding:0 5px}#slow,#replay{min-width:44px}input{width:clamp(62px,17vw,132px)}nav span:first-child{flex-basis:100%}}
+@media(max-width:379px){nav span:nth-child(2){flex-basis:100%}input{width:30vw}select{padding-inline:2px}}
+@media(max-height:460px){main{padding-block:10px max(4px,env(safe-area-inset-bottom))}p{display:none}nav span:first-child{flex-basis:auto}input{width:12vw}}
+details{position:fixed;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));pointer-events:auto;text-align:left;background:#0e1622ef;border:1px solid #ffffff65;border-radius:12px;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));overflow:auto;overscroll-behavior:contain}
+summary{cursor:pointer;min-height:44px;padding:12px 14px;font-weight:500;position:sticky;top:0;background:#0e1622}
+summary:focus-visible{outline-offset:-3px}
+details section{display:grid;gap:4px;padding:0 14px 12px;width:min(326px,calc(100vw - 24px))}
+details label{display:flex;min-height:44px;align-items:center;justify-content:space-between;gap:10px}
+details input[type=checkbox]{width:20px;height:20px;min-height:0}
+details input[type=range]{width:54%}
+details input[type=number]{width:84px;cursor:text;background:#070e17;color:inherit;border:1px solid #ffffff65;border-radius:10px;padding:0 8px}
+details select,details input[type=number]{font-size:16px;max-width:70%}
+details label:has(#dolly){cursor:pointer}
+details section:not(:has(option[value=manual]:checked)) label:has(#focus){display:none}
+@media(max-height:540px),(max-width:540px) and (max-height:700px){
+  main:has(details[open]){background:none}
+  main:has(details[open]) :is(nav,p){visibility:hidden}
+}
 </style>
 <canvas tabindex="0" aria-label="Drag near the horizon or use arrow keys to steer. Touch the road to move water."></canvas>
 <output>Preparing the road…</output>
 <main hidden>
 <p></p>
-<nav><span><select id="car" aria-label="Approaching car"><option value="fastback">Fastback</option><option value="saloon">Saloon</option><option value="hatch">Hatch</option><option value="touring">Touring</option></select> Rain <input type="range" aria-label="Rain intensity" min="0" max="100" value="81"></span>
+<nav><span>
+<select id="car" aria-label="Approaching car"><option value="fastback">Fastback</option><option value="saloon">Saloon</option><option value="hatch">Hatch</option><option value="touring">Touring</option></select>
 <select id="view" aria-label="View"><option>Street</option><option>Water depth</option><option>Flow</option><option>Road relief</option></select>
+<select id="lighting" aria-label="Lighting" title="Moving vehicle lights"><option value="fitted">Fitted</option><option value="numerical">Numerical</option><option value="off">Off</option></select>
+</span><span>
+<label>Rain <input id="rain" type="range" aria-label="Rain intensity" min="0" max="100" value="81"></label>
+<label>Fog <input id="fog" type="range" min="0" max="100" value="48"></label>
+</span><span>
 <button id="slow" aria-label="Slow motion" aria-pressed="false">1×</button>
 <button id="pause">Pause</button>
 <button id="replay" aria-label="Replay from the start" title="Replay from the start">
-<svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg></button></nav>
+<svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg></button></span>
+<span>
+<label>Shutter <select id="shutter">
+<option value="0">Off 0°</option>
+<option value="90">Crisp 90°</option>
+<option value="180">Cinematic 180°</option>
+<option value="270">Smooth 270°</option>
+<option value="360">Full 360°</option>
+<option value="custom">Custom</option>
+</select></label>
+<label id="customShutter" hidden><input id="degrees" type="number" inputmode="numeric" aria-label="Shutter angle in degrees" min="0" max="360" value="180">°</label>
+</span></nav>
+<details>
+<summary>Camera &amp; effects</summary>
+<section aria-label="Camera and lens controls">
+<label>Camera dolly <input id="dolly" type="checkbox"></label>
+<label>Focus <select id="focusMode">
+<option value="off">Off</option>
+<option value="track">Track car</option>
+<option value="rack">Rack car to puddle</option>
+<option value="manual">Manual</option>
+</select></label>
+<label>Focus distance (m) <input id="focus" type="number" inputmode="decimal" min="0.4" max="35" step="0.1" value="6"></label>
+<label>Aperture <input id="aperture" type="range" min="0" max="1" step="0.01" value="0.85"></label>
+<label>Bloom <input id="bloom" type="range" min="0" max="1" step="0.01" value="0"></label>
+<label>Bloom threshold <input id="threshold" type="number" inputmode="decimal" min="0.1" max="10" step="0.1" value="1.0"></label>
+</section>
+</details>
 </main>
 <script type="module" src="road.js"></script>
 </html>

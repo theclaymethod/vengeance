@@ -7,7 +7,7 @@ fn project(p:vec3f)->vec4f{
     let xy=2.*focal()*vec2f(q.x*f.size.y/f.size.x,q.y*c.params.w);
     return vec4f(xy+vec2f(0.,(1.-2.*horizon)*q.z),q.z-.08,q.z);
 }
-@fragment fn paint(b:Hit)->@location(0) vec4f{
+fn paintColorAt(b:Hit)->vec4f{
     let ray=normalize(b.world-c.eye.xyz);
     let n=normalize(b.normal);
     let key=max(0.,dot(n,normalize(vec3f(.38,1.,-.66))));
@@ -18,7 +18,7 @@ fn project(p:vec3f)->vec4f{
         let shine=pow(1.-saturate(abs(dot(ray,n))),3.);
         let rubber=(.008+.004*rib+.018*shine)*(.79+.21*n.y);
         return vec4f(mix(vec3f(rubber)*vec3f(.79,.87,1.),vec3f(.047,.062,.088),
-            smoothstep(4.,32.,b.world.z-c.eye.z)*.75),1.);
+            1.-exp(-extinction()*length(b.world-c.eye.xyz))),1.);
     }
     let base=autoPaint(b,ray,n,key*.08,true).rgb;
     // Night probes carry the storefronts. Keep direct lights sharp and
@@ -37,19 +37,20 @@ fn project(p:vec3f)->vec4f{
         color+=base*vec3f(.041,.068,.092);
         // Moving lights from the other lane pass over the clear coat.
         for(var i=0;i<4;i++){
-            if(u32(i)==b.vehicle){continue;}
+            if(u32(i)==b.vehicle||f.lighting==2.){continue;}
             let v=vehiclePose(i);
             let front=v.z<0.;
-            let delta=vec3f(v.x,.68,v.y+v.z*profile(i).z)-p;
+            let delta=emitter(i,sign(p.x-v.x))-p;
             let reach=smoothstep(.1,1.4,-v.z*delta.z)/(1.+dot(delta,delta)*.089);
             let l=normalize(delta);
             color+=select(red,white,front)*reach*(.31*max(0.,dot(l,n))+3.1*pow(max(0.,dot(r,l)),85.));
         }
     }
-    if(kind==105u){color=base*vec3f(11.,15.,19.);}
-    if(kind==104u||kind==108u){color=base*vec3f(6.,.41,.19);}
-    let fog=smoothstep(4.,32.,b.world.z-c.eye.z);
-    return vec4f(mix(color,vec3f(.047,.062,.088),fog*.75),1.);
+    if(f.lighting==2.&&(kind==105u||kind==104u||kind==108u)){color=base*.034;}
+    if(kind==105u&&f.lighting!=2.){color=base*vec3f(11.,15.,19.);}
+    if((kind==104u||kind==108u)&&f.lighting!=2.){color=base*vec3f(6.,.41,.19);}
+    let fog=1.-exp(-extinction()*length(b.world-c.eye.xyz));
+    return vec4f(mix(color,vec3f(.047,.062,.088),fog),1.);
 }
 
 // Droplets emerge from the path of each contact patch. Read the wet
@@ -79,11 +80,12 @@ struct Droplet {
     let q=launch+vec2f(side*(.4+g*1.9),v.z*(a-.6)*1.6)*age;
     let h=4.905*age*(duration-age)+.019;
     let xy=vec2f(q.x,eye-h);
+    let z=q.y-f.cameraZ;
     let uv=array<vec2f,6>(vec2f(-1,-1),vec2f(-1,1),vec2f(1,1),
         vec2f(-1,-1),vec2f(1,1),vec2f(1,-1))[vi];
     let size=mix(.0035,.024,g*g)*(.38+wet);
     let pos=2.*focal()*(xy+uv*size)*vec2f(f.size.y/f.size.x,-1.);
-    let clip=vec4f(pos+vec2f(0.,(1.-2.*horizon)*q.y),q.y-.08,q.y);
+    let clip=vec4f(pos+vec2f(0.,(1.-2.*horizon)*z),z-.08,z);
     let c=select(vec3f(.58,.84,1.14),vec3f(1.26,.42,.28),v.z>0.);
     return Droplet(clip,uv,vec4f(c,wet*(.25+.58*a)*(1.-age/duration)));
 }
@@ -95,7 +97,8 @@ struct WheelHit {
     @builtin(position) clip:vec4f,
     @location(0) world:vec3f,
     @location(1) disc:vec2f,
-    @location(2) @interpolate(flat) material:u32
+    @location(2) @interpolate(flat) material:u32,
+    @location(3) @interpolate(flat) vehicle:u32
 }
 @vertex fn wheel(@builtin(instance_index) id:u32,@location(0) vertex:vec4f)->WheelHit{
     let i=id/4u;
@@ -109,9 +112,9 @@ struct WheelHit {
     let x=vertex.x*width*side;
     let pose=carData.pose;
     let p=vec3f(pose.x+x*pose.z,.344+yz.x,pose.y+(axle+yz.y)*pose.z);
-    return WheelHit(project(p),p,vertex.yz,u32(vertex.w));
+    return WheelHit(project(p),p,vertex.yz,u32(vertex.w),i);
 }
-@fragment fn metal(w:WheelHit)->@location(0) vec4f{
+fn metalColorAt(w:WheelHit)->vec4f{
     let ray=normalize(w.world-c.eye.xyz);
     let normal=normalize(cross(dpdx(w.world),dpdy(w.world)));
     let n=faceForward(normal,ray,normal);
@@ -138,5 +141,36 @@ struct WheelHit {
     }
     if(w.material==4u){color=vec3f(.009,.013,.019)+light*.035;}
     if(w.material==5u){color=vec3f(.42,.029,.013)*(.34+light+vec3f(.42*abs(n.y)));}
-    return vec4f(mix(color*occlusion,vec3f(.047,.062,.088),smoothstep(4.,32.,p.z)*.75),1.);
+    return vec4f(mix(color*occlusion,vec3f(.047,.062,.088),1.-exp(-extinction()*length(p))),1.);
+}
+
+struct Exposure {
+    @location(0) color:vec4f,
+    @location(1) motion:vec4f
+}
+fn displacement(world:vec3f,delta:vec3f)->vec4f{
+    let a=project(world);
+    let b=project(world-delta);
+    let speed=(a.xy/a.w-b.xy/max(.08,b.w))*vec2f(.5,-.5)*f.size;
+    return vec4f(clamp(speed,vec2f(-2048.),vec2f(2048.)),a.w,1.);
+}
+@fragment fn paint(b:Hit)->@location(0) vec4f{return paintColorAt(b);}
+@fragment fn metal(w:WheelHit)->@location(0) vec4f{return metalColorAt(w);}
+@fragment fn paintMoving(b:Hit)->Exposure{
+    return Exposure(paintColorAt(b),displacement(b.world,f.motion[b.vehicle].xyz));
+}
+@fragment fn metalMoving(w:WheelHit)->Exposure{
+    let motion=f.motion[w.vehicle];
+    var delta=motion.xyz;
+    if(w.material!=5u){
+        // The rotor turns with the wheel. Only the caliper stays on the axle.
+        let pose=vehiclePose(i32(w.vehicle));
+        let angle=(pose.w-motion.w)/.344;
+        let cs=vec2f(cos(angle),sin(angle));
+        let previous=w.disc.x*cs+w.disc.y*vec2f(-cs.y,cs.x);
+        let centerZ=c.eye.z-f.cameraZ+pose.y;
+        delta.y+=w.world.y-.344-previous.x;
+        delta.z+=w.world.z-centerZ-sign(w.world.z-centerZ)*1.43-previous.y*pose.z;
+    }
+    return Exposure(metalColorAt(w),displacement(w.world,delta));
 }

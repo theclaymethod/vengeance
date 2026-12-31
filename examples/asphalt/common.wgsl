@@ -1,7 +1,8 @@
 struct Frame {
     size:vec2f,time:f32,rain:f32,
-    steer:f32,mode:f32,poke:vec2f,tick:f32,
-    poses:array<vec4f,4>,profiles:array<vec4f,4>
+    steer:f32,mode:f32,poke:vec2f,tick:f32,fog:f32,lighting:f32,blur:f32,
+    poses:array<vec4f,4>,profiles:array<vec4f,4>,lamps:array<vec4f,4>,motion:array<vec4f,4>,
+    cameraZ:f32,optics:f32
 }
 @group(0) @binding(2) var relief:texture_2d<f32>;
 @group(0) @binding(3) var lin:sampler;
@@ -31,3 +32,15 @@ const amber=vec3f(1.,.354,.083);
 const white=vec3f(.49,.77,1.);
 const red=vec3f(1.,.026,.006);
 const cyan=vec3f(.026,.59,.63);
+
+// Camera-relative lamp centres, in metres. Positive z points down the road.
+fn emitter(i:i32,side:f32)->vec3f{
+    let pose=vehiclePose(i);
+    let local=f.lamps[i].xyz;
+    return vec3f(pose.x+side*local.x,local.y-eye,pose.y+local.z-f.cameraZ);
+}
+fn extinction()->f32{return f.fog*.135;}
+fn lightPower(i:i32,z:f32)->vec3f{
+    let visible=smoothstep(.2,1.1,z)*(1.-smoothstep(19.,33.,z));
+    return select(white*3.4,red*2.34,vehiclePose(i).z>0.)*visible*select(1.,0.,f.lighting==2.);
+}

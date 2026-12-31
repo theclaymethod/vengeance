@@ -9,6 +9,8 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
 @group(0) @binding(9) var cars:texture_2d<f32>;
 @group(0) @binding(10) var mirrored:texture_2d<f32>;
 @group(0) @binding(11) var edgeSampler:sampler;
+@group(0) @binding(12) var carMotion:texture_2d<f32>;
+@group(0) @binding(13) var reflectedMotion:texture_2d<f32>;
 @vertex fn full(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
     return vec4f(vec2f(f32((i<<1u)&2u),f32(i&2u))*2.-1.,1,1);
 }
@@ -20,20 +22,28 @@ fn lens(d:vec2f,r:f32)->f32{
     return .56*circle(d,r)+.19*exp(-sq((t-.86)*6.))+.33*exp(-t*.74)+.04*exp(-t*.18);
 }
 struct Lamp {pos:vec2f,r:f32,c:vec3f}
+fn carIndex(i:i32)->i32{return select(i/2,2+(i-16)/2,i>=16);}
+fn source(i:i32)->vec3f{return emitter(carIndex(i),select(-1.,1.,i%2==1));}
+// Exposure displacement in screen-height units. Reflect the source before
+// projection for specular streaks. The wave slopes remain instantaneous.
+fn lampTravel(i:i32,reflected:bool)->vec2f{
+    let pos=source(i);
+    let prior=pos-f.motion[carIndex(i)].xyz;
+    let signY=select(-1.,1.,reflected);
+    let shift=select(0.,2.*eye,reflected);
+    let a=vec2f(pos.x,pos.y*signY+shift)/max(.25,pos.z);
+    let b=vec2f(prior.x,prior.y*signY+shift)/max(.25,prior.z);
+    return clamp((a-b)*focal(),vec2f(-.06),vec2f(.06));
+}
 fn lamp(i:i32,aspect:f32)->Lamp {
     let k=min(aspect,1.46);
-    let side=f32(i%2)*2.-1.;
     if(i<4||i>=16){
-        let index=select(i/2,2+(i-16)/2,i>=16);
-        let car=vehiclePose(index);
-        let z=car.y-profile(index).z;
-        let a=focal()/max(.25,z);
-        let back=i%4>=2;
-        let h=select(.69,profile(index).w-.16,back);
-        let visibility=smoothstep(.28,1.05,z)*(1.-smoothstep(14.,33.,z)*.81);
-        return Lamp(vec2f(car.x+side*.69*profile(index).y,eye-h)*a,.005+min(.054,.068*a),
-            select(white*3.4,red*2.34,back)*visibility);
+        let pos=source(i);
+        let a=focal()/max(.25,pos.z);
+        let power=lightPower(carIndex(i),pos.z);
+        return Lamp(vec2f(pos.x,-pos.y)*a,.005+min(.054,.068*a),power);
     }
+    let side=f32(i%2)*2.-1.;
     if(i==4){return Lamp(vec2f(-.335*k,-.174),.017,amber*3.2);}
     if(i==5){return Lamp(vec2f(.383*k,-.116),.012,cyan*1.35);}
     if(i==6){return Lamp(vec2f(.044*k,-.085),.009,amber*1.5);}
@@ -120,7 +130,7 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
     let p=(uv-vec2f(.5,horizon))*vec2f(aspect,1.);
     let grain=hash(pixel.xy);
     let y=max(p.y,.001);
-    let q=vec2f(p.x,focal())*(eye/y);
+    let q=vec2f(p.x,focal())*(eye/y)+vec2f(0.,f.cameraZ);
     if(f.mode>0.){
         let top=vec2f((uv.x-.5)*min(7.5,12.*aspect),(1.-uv.y)*12.);
         let sample=textureSampleLevel(pool,edgeSampler,waterUV(top),0.);
@@ -173,27 +183,34 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
         let breakup=mix(.57,mix(.031+1.65*sq(fleck)*grain,.84+.23*grain,puddle),focus);
         ground=mix(vec3f(.016,.019,.029)+paint*.016,ground,focus*.84+.16);
         let offset=slope*vec2f(.55/aspect,1.)*(.13+y);
-        let mirror=textureSampleLevel(mirrored,edgeSampler,uv+offset,0.);
+        let mirror=shutterLayer(mirrored,reflectedMotion,edgeSampler,uv+offset,f.blur>0.);
         ground+=(mirror.rgb*.48-ground*mirror.a)*water*(.21+.68*puddle);
         for(var i=0;i<20;i++){
             let l=lamp(i,aspect);
             var power=1.;
             var pos=l.pos;
+            var travel=vec2f(0.);
             if(i<4||i>=16){
-                let index=select(i/2,2+(i-16)/2,i>=16);
-                let z=vehiclePose(index).y-profile(index).z;
-                pos.y=-focal()*(eye+select(.69,profile(index).w-.16,i%4>=2))/max(.25,z);
-                power=smoothstep(-.02,.05,y+focal()*(.04-eye)/max(.25,z));
+                let light=source(i);
+                let z=max(.25,light.z);
+                pos.y=-focal()*(2.*eye+light.y)/z;
+                if(f.blur>0.){travel=lampTravel(i,true);}
+                let path=distance(vec3f(q.x,-eye,q.y-f.cameraZ),light);
+                power=smoothstep(-.02,.05,y+focal()*(.04-eye)/z)*exp(-extinction()*path);
             }
             let dx=p.x-l.pos.x;
             let dy=y+pos.y;
-            let w=l.r+rough*(.48+1.45*y)+.018*(1.-focus);
+            let width=l.r+rough*(.48+1.45*y)+.018*(1.-focus);
+            let height=l.r+rough*1.9;
+            // Add the variance of a uniform shutter to each Gaussian lobe.
+            let footprint=sqrt(vec2f(width*width,height*height)+travel*travel/6.);
+            let w=footprint.x;
             let shift=slope.x*(.54+1.69*y)*mix(.05,1.,focus);
             let along=dy+slope.y*(.38+2.*y)*mix(.05,1.,focus);
             let spread=exp(-sq((dx+shift)/w));
-            let shine=exp(-sq(along/(l.r+rough*1.9)));
+            let shine=exp(-sq(along/footprint.y))*height/footprint.y;
             let trail=exp(-abs(along)*mix(4.9,7.8,puddle));
-            let beam=spread*(shine*1.6+trail*(.34+.55*grain));
+            let beam=spread*width/w*(shine*1.6+trail*(.34+.55*grain));
             let halo=exp(-abs(dx+shift*.41)/(w*2.8)-y*5.);
             ground+=power*l.c*((beam*breakup+.055*halo)*water+(.009+.012*grain*focus)*halo*dry);
         }
@@ -205,7 +222,7 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
         ground+=min(1.,state.w)*near*vec3f(.22,.32,.43)*grain;
         c=mix(c,ground,smoothstep(0.,.046,p.y));
     }
-    var car=textureSampleLevel(cars,edgeSampler,uv,0.);
+    var car=shutterLayer(cars,carMotion,edgeSampler,uv,f.blur>0.);
     if(p.y<.4){
         let px=vec2f(.91,0.)/f.size;
         let py=vec2f(0.,.91)/f.size;
@@ -214,22 +231,52 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
         car=mix(car,blur*.25,.48);
     }
     c=c*(1.-car.a)+car.rgb;
-    if(p.y<.2){
-        for(var i=0;i<20;i++){
-            let l=lamp(i,aspect);
-            let d=p-l.pos;
-            var glow=1.-car.a;
-            if(i<4||i>=16){
-                let own=vehiclePose(select(i/2,2+(i-16)/2,i>=16));
-                let other=vehiclePose(select(2+i/2,(i-16)/2,i>=16));
-                let occluded=own.y>other.y&&other.y>1.4;
-                glow=.48*select(1.,1.-car.a,occluded);
+    let ray=normalize(vec3f(p.x,-p.y,focal()));
+    let segment=min(35.,eye/max(.001,-ray.y));
+    let sigma=extinction();
+    let transmission=exp(-sigma*segment);
+    // Vehicle fragments already carry depth fog. Apply the road/sky path
+    // only to uncovered samples, then add in-scattering in front of them.
+    c=mix(c,vec3f(.044,.065,.101),(1.-transmission)*(1.-car.a));
+    var rainLight=vec3f(0.);
+    for(var i=0;i<20;i++){
+        let moving=i<4||i>=16;
+        if(!moving&&p.y>=.2){continue;}
+        let l=lamp(i,aspect);
+        let d=p-l.pos;
+        var glow=1.-car.a;
+        if(moving){
+            let index=carIndex(i);
+            let light=source(i);
+            if(light.z<=.2||light.z>=33.||f.lighting==2.){continue;}
+            let other=vehiclePose((index+2)%4);
+            let occluded=vehiclePose(index).y>other.y&&other.y>1.4;
+            let visible=select(1.,1.-car.a,occluded);
+            glow=.48*visible*exp(-sigma*length(light));
+            let travel=select(vec2f(0.),lampTravel(i,false),f.blur>0.);
+            let radius=l.r*vec2f(1.75,.63);
+            let width=sqrt(radius*radius+travel*travel/6.);
+            let halo=d/width;
+            c+=l.c*glow*(.69*exp(-dot(halo,halo))*radius.x*radius.y/(width.x*width.y)+
+                .16*exp(-.56*length(halo))+.082*exp(-abs(d.y)*305.-abs(d.x)*13.));
+            // A headlight's principal lobe points down the road toward the
+            // camera. Project its spread onto a plane in front of the lens.
+            let front=vehiclePose(index).z<0.;
+            let reach=min(light.z*.55,4.);
+            let delta=ray.xy*((light.z-reach)/ray.z)-light.xy;
+            let aperture=vec2f(.24,.13)+reach*vec2f(.40,.135);
+            let beam=(delta+vec2f(0.,.072*reach))/aperture;
+            let cone=select(.19,.11+.89*exp(-dot(beam,beam)),front);
+            let t=dot(ray,light);
+            let b=length(light-t*ray);
+            let power=l.c*visible*cone;
+            if(sigma>0.){
+                let scatter=weatherScatter(t,b,min(segment,length(light)),sigma,f.lighting==0.);
+                c+=power*scatter*.62;
             }
+            rainLight+=power*exp(-sigma*length(light))/(1.+b*b*.95);
+        }else if(p.y<.2){
             c+=l.c*glow*(lens(d,l.r)+.072*exp(-abs(d.y)*305.-abs(d.x)*13.));
-            if(i<2||i==16||i==17){
-                let cone=1.-smoothstep(.0,.066+.73*max(.0,d.y),abs(d.x));
-                c+=l.c*glow*f.rain*.086*cone*exp(-abs(d.y)*11.)*smoothstep(-.01,.034,d.y);
-            }
         }
     }
     // Short exposure, with brighter rain in the headlight beams.
@@ -243,8 +290,14 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
         let diff=fract(b)-.5;
         let dx=diff.x+.7*(hash(id)-.5);
         let streak=exp(-sq(dx*18.)-sq(diff.y*5.));
-        let lit=min(1.,.078+dot(c,vec3f(.38,.49,.13)));
-        c+=white*lit*streak*smoothstep(1.-.32*f.rain,1.0001,hash(id+31.))*.58;
+        let lit=white*.09+min(rainLight*1.5,vec3f(3.));
+        c+=lit*streak*smoothstep(1.-.32*f.rain,1.0001,hash(id+31.))*.58;
+    }
+    if(f.optics>0.){
+        // Use the road surface as the focus plane for reflected highlights.
+        let m=textureLoad(carMotion,vec2i(pixel.xy),0);
+        let depth=select(min(35.,eye/y),m.z/max(.001,m.w),m.w>.5);
+        return vec4f(c,depth);
     }
     let vignette=1.-.91*dot(uv-.5,uv-.5);
     c*=vignette*1.15;

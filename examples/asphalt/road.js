@@ -1,9 +1,16 @@
+import {createOptics,dof,bloom} from '../../web/weather-optics.js'
+import {dolly,focusDistance} from '../../web/weather-camera.js'
+import {createShutter} from '../../web/weather-shutter.js'
 import {loadVengeance} from '../../web/vengeance.js'
 import {wheelMesh} from './wheels.js'
 import {metropolis} from './traffic.js'
 
 const $=s=>document.querySelector(s)
-const canvas=$('canvas'),rain=$('input'),pause=$('#pause'),view=$('#view'),slow=$('#slow')
+const canvas=$('canvas'),pause=$('#pause'),view=$('#view'),slow=$('#slow')
+const shutter=$('#shutter'),degrees=$('#degrees'),history=createShutter()
+const movingCamera=$('#dolly'),focusMode=$('#focusMode'),aperture=$('#aperture'),intensity=$('#bloom')
+const bounds=input=>Math.min(+input.max,Math.max(+input.min,input.valueAsNumber||+input.min))
+const rain=$('#rain'),fog=$('#fog'),lighting=$('#lighting')
 let failed=false
 function fail(e){
   failed=true
@@ -27,17 +34,27 @@ async function main(){
     if(!res.ok)throw Error('Missing '+name+' shader')
     return res.text()
   }
-  const [common,water,traffic,road]=await Promise.all(['common','water','traffic','road'].map(source))
+  const [common,water,traffic,weather,resolve,road]=await Promise.all(
+    ['common','water','traffic','../../web/weather','../../web/weather-shutter','road'].map(source))
   const shader=code=>device.createShaderModule({code:common+'\n'+code})
   const hydro=shader(water)
-  const surface=shader(field.tally+'\n'+water+'\n'+road)
+  const surface=shader([field.tally,water,weather,resolve,road].join('\n'))
   const car=shader(fleet.shader+'\n'+traffic)
   const compute=(module,entryPoint)=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})
-  const [bake,seed,pressure,collect,draw,paint,rims,spray]=await Promise.all([
+  // With shutter and optics off, skip the auxiliary motion/depth attachments.
+  function variants(descriptor){
+    const {fragment}=descriptor
+    const mist=fragment.entryPoint==='mist'
+    const moving={...fragment,entryPoint:mist?'mist':fragment.entryPoint+'Moving',
+      targets:[...fragment.targets,{format:'rgba16float',writeMask:mist?0:GPUColorWrite.ALL}]}
+    return Promise.all([descriptor,{...descriptor,fragment:moving}].map(p=>device.createRenderPipelineAsync(p)))
+  }
+  const finish=target=>device.createRenderPipelineAsync({layout:'auto',vertex:{module:surface,entryPoint:'full'},
+    fragment:{module:surface,entryPoint:'street',targets:[{format:target}]}})
+  const [bake,seed,pressure,collect,draw,photograph,optics,paints,metals,sprays]=await Promise.all([
     compute(surface,'bake'),compute(hydro,'seed'),compute(hydro,'pressure'),compute(hydro,'collect'),
-    device.createRenderPipelineAsync({layout:'auto',vertex:{module:surface,entryPoint:'full'},
-      fragment:{module:surface,entryPoint:'street',targets:[{format}]}}),
-    device.createRenderPipelineAsync({layout:'auto',
+    finish(format),finish('rgba16float'),createOptics(device,format),
+    variants({layout:'auto',
       vertex:{module:car,entryPoint:'car',buffers:[{arrayStride:32,stepMode:'instance',attributes:[
         {shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'},
         {shaderLocation:2,offset:24,format:'uint32x2'}]},
@@ -47,13 +64,13 @@ async function main(){
       multisample:{count:4},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       fragment:{module:car,entryPoint:'paint',targets:[{format:'rgba16float'}]}}),
-    device.createRenderPipelineAsync({layout:'auto',
+    variants({layout:'auto',
       vertex:{module:car,entryPoint:'wheel',buffers:[{arrayStride:16,attributes:[
         {shaderLocation:0,offset:0,format:'float32x4'}]}]},
       multisample:{count:4},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       fragment:{module:car,entryPoint:'metal',targets:[{format:'rgba16float'}]}}),
-    device.createRenderPipelineAsync({layout:'auto',vertex:{module:car,entryPoint:'spray'},
+    variants({layout:'auto',vertex:{module:car,entryPoint:'spray'},
       multisample:{count:4},
       depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'},
       fragment:{module:car,entryPoint:'mist',targets:[{format:'rgba16float',blend:{
@@ -66,7 +83,7 @@ async function main(){
     usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC}).createView()
   const relief=texture([256,256])
   const sampler=device.createSampler({addressModeU:'repeat',addressModeV:'repeat',minFilter:'linear',magFilter:'linear'})
-  const values=new Float32Array(44)
+  const values=new Float32Array(80)
   const uniform=()=>({buffer:device.createBuffer({size:values.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})})
   const frame=uniform()
   const dispatch=(enc,pipeline,group,x=48,y=80)=>{
@@ -80,14 +97,17 @@ async function main(){
   dispatch(encoder,bake,bind(bake,0,{buffer:field.uniform},relief),32,32)
   device.queue.submit([encoder.finish()])
   field.uniform.destroy()
-  const cars=fleet.cameras.map(camera=>bind(paint,0,camera,null,null,null,frame,null,...fleet.resources))
   const mesh=wheelMesh()
   const wheels=device.createBuffer({size:mesh.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST})
   device.queue.writeBuffer(wheels,0,mesh)
-  const wheelGroups=fleet.cameras.map(camera=>bind(rims,0,camera,null,null,null,frame,null,...fleet.resources.slice(0,4)))
   const grid=()=>texture([384,640])
   const pools=[grid(),grid()],pipes=[grid(),grid()]
-  const droplets=pools.map(s=>bind(spray,4,frame,s))
+  const passes=paints.map((paint,i)=>({
+    paint,rims:metals[i],spray:sprays[i],
+    cars:fleet.cameras.map(camera=>bind(paint,0,camera,null,null,null,frame,null,...fleet.resources)),
+    wheelGroups:fleet.cameras.map(camera=>bind(metals[i],0,camera,null,null,null,frame,null,...fleet.resources.slice(0,4))),
+    droplets:pools.map(s=>bind(sprays[i],4,frame,s))
+  }))
   const initial=pools.map((s,i)=>bind(seed,2,relief,sampler,frame,null,s,null,pipes[i]))
   const steps=Array.from({length:5},()=>{
     const tick=uniform()
@@ -99,7 +119,9 @@ async function main(){
   })
   let targets=[],display,street,mirror,depth,coverage
   const clamp=device.createSampler({minFilter:'linear',magFilter:'linear'})
-  function resize(w,h){
+  let velocities,velocitySamples
+  function resize(w,h,moving){
+    history.reset()
     for(const tex of targets)tex.destroy()
     targets=[]
     canvas.width=w;canvas.height=h
@@ -112,10 +134,16 @@ async function main(){
     street=image('rgba16float');mirror=image('rgba16float')
     // Reuse the multisample attachments across the street and reflected views.
     coverage=image('rgba16float',4);depth=image('depth24plus',4)
-    display=pools.map((s,i)=>bind(draw,2,relief,sampler,frame,s,null,pipes[i],null,street,mirror,clamp))
+    velocitySamples=moving?image('rgba16float',4):null
+    velocities=moving?[image('rgba16float'),image('rgba16float')]:[street,mirror]
+    display=[draw,photograph].map(pipe=>pools.map((s,i)=>
+      bind(pipe,2,relief,sampler,frame,s,null,pipes[i],null,street,mirror,clamp,...velocities)))
   }
   function drawCars(enc,target,offset){
-    const pass=enc.beginRenderPass({colorAttachments:[{view:coverage,resolveTarget:target,loadOp:'clear',storeOp:'discard'}],
+    const {paint,cars,rims,wheelGroups,spray,droplets}=passes[Number(!!velocitySamples)]
+    const colorAttachments=[{view:coverage,resolveTarget:target,loadOp:'clear',storeOp:'discard'}]
+    if(velocitySamples)colorAttachments.push({view:velocitySamples,resolveTarget:velocities[offset],loadOp:'clear',storeOp:'discard'})
+    const pass=enc.beginRenderPass({colorAttachments,
       depthStencilAttachment:{view:depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'discard'}})
     pass.setPipeline(paint)
     pass.setBindGroup(0,cars[offset])
@@ -137,10 +165,32 @@ async function main(){
   function request(){
     if(!raf&&!document.hidden&&!failed)raf=requestAnimationFrame(render)
   }
-  function write(binding){
+  function lensSettings(){
+    const time=ticks/90
+    const i=Math.floor(time*5.2/20)%2*2
+    const lamp=values[13+i*4]+values[46+i*4]-values[76]
+    const depth=lamp>20?lamp-40:lamp
+    // A planar reflection intersects the road between the camera and lamp.
+    const puddle=Math.max(.93,depth*.46/(.46+values[45+i*4]))
+    const nextDepth=depth+20+values[46+(2-i)*4]-values[46+i*4]
+    const focus=focusDistance(focusMode.value,time,bounds($('#focus')),depth,puddle,nextDepth)
+    return {
+      ...dof(Number.isFinite(focus)?focus:8,focusMode.value==='off'?0:bounds(aperture)),
+      ...bloom(bounds($('#threshold')),bounds(intensity))
+    }
+  }
+  function write(binding,angle=0,frameRate=0,post=false){
     values.set([canvas.width,canvas.height,ticks/90,rain.valueAsNumber/100,steer,view.selectedIndex,
-      ...(press??[99,99]),ticks])
+      ...(press??[99,99]),ticks,fog.valueAsNumber/100,lighting.selectedIndex])
     fleet.pose(values,ticks/90,steer)
+    if(binding===frame){
+      values[76]=movingCamera.checked?dolly(ticks/90):0
+      values[77]=Number(post)
+      const motion=history.sample({time:ticks/90,angle,frameRate,poses:values.subarray(12,28),
+        camera:[0,.46,fleet.route+values[76]]})
+      values[11]=Number(angle>0&&motion.some(v=>v!==0))
+      values.set(motion,60)
+    }
     device.queue.writeBuffer(binding.buffer,0,values)
   }
   function render(now){
@@ -148,13 +198,18 @@ async function main(){
     if(document.hidden||failed)return
     const scale=Math.min(devicePixelRatio,2,1920/Math.max(innerWidth,innerHeight))
     const w=Math.max(1,Math.round(innerWidth*scale)),h=Math.max(1,Math.round(innerHeight*scale))
-    if(!display||canvas.width!==w||canvas.height!==h)resize(w,h)
+    const angle=shutter.value==='custom'?Math.min(360,Math.max(0,degrees.valueAsNumber||0)):+shutter.value
+    const post=view.selectedIndex===0&&((focusMode.value!=='off'&&bounds(aperture)>0)||bounds(intensity)>0)
+    const moving=angle>0||post
+    if(!display||canvas.width!==w||canvas.height!==h||!!velocitySamples!==moving)resize(w,h,moving)
+    if(post)optics.resize(w,h)
+    const elapsed=last&&!stopped?(now-last)*rate:0
     const enc=device.createCommandEncoder()
     if(reset){
       dispatch(enc,seed,initial[ticks%2])
       reset=false
     }
-    if(last&&!stopped)fraction+=Math.min(5,(now-last)*.09*rate)
+    fraction+=Math.min(5,elapsed*.09)
     last=now
     const n=Math.floor(fraction)
     fraction-=n
@@ -167,17 +222,19 @@ async function main(){
       dispatch(enc,collect,pair.transport)
     }
     if(n&&contact===null)press=null
-    write(frame)
+    write(frame,angle,elapsed>0&&elapsed<250?1000/elapsed:0,post)
     if(view.selectedIndex===0){
       fleet.update(values)
       drawCars(enc,street,0)
       drawCars(enc,mirror,1)
     }
-    const pass=enc.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]})
-    pass.setPipeline(draw)
-    pass.setBindGroup(0,display[ticks%2])
+    const output=context.getCurrentTexture().createView()
+    const pass=enc.beginRenderPass({colorAttachments:[{view:post?optics.target:output,loadOp:'clear',storeOp:'store'}]})
+    pass.setPipeline(post?photograph:draw)
+    pass.setBindGroup(0,display[Number(post)][ticks%2])
     pass.draw(3)
     pass.end()
+    if(post)optics.encode(enc,output,lensSettings())
     device.queue.submit([enc.finish()])
     if(!stopped)request()
   }
@@ -186,8 +243,11 @@ async function main(){
     const x=(e.clientX-innerWidth/2)/innerHeight,y=e.clientY/innerHeight-.281
     const zoom=Math.min(1,.54+.34*innerWidth/innerHeight)
     if(view.selectedIndex)press=[x*Math.min(7.5*innerHeight/innerWidth,12),(1-e.clientY/innerHeight)*12]
-    else if(steering)steer=Math.max(-.52,Math.min(.65,1.7*(e.clientX/innerWidth-.5)))
-    else if(!stopped&&y>.035)press=[.46*x/y,.46*zoom/y]
+    else if(steering){
+      steer=Math.max(-.52,Math.min(.65,1.7*(e.clientX/innerWidth-.5)))
+      request()
+    }
+    else if(!stopped&&y>.035)press=[.46*x/y,.46*zoom/y+values[76]]
     else press=null
     request()
   }
@@ -213,11 +273,12 @@ async function main(){
     }
   }
   function update(){
+    history.reset()
     last=0
     contact=press=null
     pause.textContent=stopped?'Resume':'Pause'
     $('p').textContent=[
-      stopped?'Change the rain to compare this frame.':'Drag near the headlights to steer. Touch a puddle to stir it.',
+      stopped?'Switch lighting or adjust fog to compare this frame.':'Drag near the headlights to steer. Touch a puddle to stir it.',
       'Brighter blue shows deeper water. White marks the tires.',
       'Arrows show where the water flows. Brighter streaks move faster.',
       'Gold shows raised pavement. Dark grooves collect water.'
@@ -238,6 +299,15 @@ async function main(){
     update()
   }
   rain.oninput=()=>{if(stopped)reset=true;request()}
+  fog.oninput=lighting.onchange=request
+  shutter.onchange=()=>{
+    $('#customShutter').hidden=shutter.value!=='custom'
+    request()
+  }
+  degrees.oninput=request
+  movingCamera.onchange=update
+  focusMode.onchange=request
+  for(const input of [aperture,intensity,$('#focus'),$('#threshold')])input.oninput=request
   $('#car').onchange=()=>{fleet.select();update()}
   view.onchange=update
   window.onresize=request

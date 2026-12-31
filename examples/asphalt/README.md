@@ -21,6 +21,25 @@ The example includes the models, shader and fleet. Playback needs no build.
    drive from the beginning at the chosen rainfall and speed.
    Reduced motion opens paused.
 
+## Follow the headlights
+
+Pause as the car approaches. Switch **Fitted** to **Off** to see which
+lights belong to traffic. The city stays on. Switch to **Numerical** for
+the slower fog reference. Fog changes the air immediately. Rain changes
+both the streaks and the amount of water on the street.
+
+For a moving shot, choose **Cinematic 180°**, open **Camera & effects**,
+enable **Camera dolly**, choose **Rack car to puddle**, set Bloom to 0.23
+and press Replay. The camera travels 1.35 m. Focus follows the headlamp,
+moves to the road where its reflection lands, then returns to the next car.
+**Track car** skips the puddle. **Manual** measures forward depth in metres.
+Aperture controls the blur radius. Lower the bloom threshold to admit more
+highlights. Shutter, dolly, focus and bloom start off. Pause clears shutter
+motion so a still frame stays sharp.
+
+See the [WebGPU integration and measurements](../../web/weather.md) for
+the reusable effects, limitations and dependencies.
+
 ## What runs on the GPU
 
 The existing Vengeance relief model runs once on a 256 × 256 grid. Its

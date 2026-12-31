@@ -21,9 +21,10 @@ export async function metropolis(device){
     const count=new Uint32Array(pack,offset,1)[0]
     const profile=new Float32Array(pack,offset+4,8)
     offset+=36
+    const vertices=new Float32Array(pack,offset,count*7)
     const mesh=upload(new Uint8Array(pack,offset,count*28),U.VERTEX)
     offset+=count*28
-    return {mesh,profile,count}
+    return {mesh,profile,count,vertices}
   })
   const size=[192,80,24],bytes=192*80*24*4
   if(offset!==pack.byteLength||field.byteLength!==bytes+560)throw Error('Invalid Metropolis assets')
@@ -45,6 +46,9 @@ export async function metropolis(device){
   const seed=/^\d+$/.test(url.get('seed'))?Number(url.get('seed'))>>>0:221
   const active=[]
   const profiles=new Float32Array(16)
+  // The lamps wrap around the bumper. Average their actual vertices after
+  // the same seed deformation as the body, then mirror across the centre.
+  const lamps=new Float32Array(16)
   function select(){
     for(let i=0;i<4;i++){
       const family=(picker.selectedIndex+i)%4
@@ -61,6 +65,18 @@ export async function metropolis(device){
       const [width,nose,tail,belt]=model.profile
       const scale=1+vary(.618034)*.092
       const end=dir>0?tail:nose
+      const v=model.vertices
+      let x=0,y=0,z=0,n=0
+      for(let j=0;j<v.length;j+=7){
+        if(v[j]<=0||v[j+6]!== (dir>0?104:105))continue
+        const roof=Math.max(0,v[j+1]-.97)
+        x+=v[j]*(scale-roof*vary(.236068)*.16)
+        y+=v[j+1]+roof*vary(.414214)*.32
+        z+=dir*(v[j+2]+Math.sign(v[j+2])*Math.max(0,Math.abs(v[j+2])-1.83)*vary(.732051)*.55+roof*vary(.236068)*.66)
+        n++
+      }
+      if(!n)throw Error('Car mesh is missing its lamp material')
+      lamps.set([x/n,y/n,z/n,0],i*4)
       profiles.set([.807*scale,width*scale,end+(end-1.83)*vary(.732051)*.55,belt],4*i)
     }
   }
@@ -74,8 +90,15 @@ export async function metropolis(device){
       values.set([rear?-1.87:1.39+steer,z-40*Math.floor((z+4)/40),dir,distance],12+i*4)
     }
     values.set(profiles,28)
+    values.set(lamps,44)
   }
+  const eye=[0,.46,route]
   function update(values){
+    if(eye[2]!==route+values[76]){
+      eye[2]=route+values[76]
+      const z=new Float32Array([eye[2]])
+      for(const {buffer} of cameras)queue.writeBuffer(buffer,8,z)
+    }
     for(let i=0;i<4;i++){
       stream[i*8]=proxies[i*16]=values[12+i*4]
       stream[i*8+2]=proxies[i*16+1]=route+values[13+i*4]
@@ -91,6 +114,6 @@ export async function metropolis(device){
       pass.draw(count,1,0,i)
     })
   }
-  return {shader,select,pose,update,draw,cameras,
+  return {shader,select,pose,update,draw,cameras,route,
     resources:[probes.createView(),{buffer:weights},wrap,{buffer:vehicles},{buffer:neighbors}]}
 }
