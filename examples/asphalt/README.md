@@ -36,8 +36,10 @@ same transfers, adds rain and drains water at the verges and through a
 distributed sink. Local depth, road height, surface dampness and recent
 disturbance share a texture. The app caps catch-up at five ticks per frame.
 
-Traffic uses the Metropolis mesh generator, seeded body shapes, rotating
-wheels and paint shader. A neural decoder fitted to nighttime views from 18 of 24 positions
+Traffic uses Metropolis body meshes, seeded proportions and car paint.
+One instanced wheel mesh supplies the beveled spokes, rim, lugs and
+drilled rotor in both the street and mirror passes. Distance traveled
+sets the spin angle. The brake caliper stays fixed to the axle. A neural decoder fitted to nighttime views from 18 of 24 positions
 along the Metropolis avenue supplies reflections on the cars. Nearby moving cars contribute
 through the city shader’s vehicle proxies. The shader adds direct street lighting and
 headlights separately so they move with the traffic.
@@ -49,6 +51,32 @@ Glare, far-road water beyond 12.8 metres, airborne spray and falling streaks
 are visual approximations. This is a shallow-water simulation with tuned
 rain and drying rates. It doesn't resolve a 3D liquid volume or exchange
 water mass with airborne spray.
+
+## When a reflection looks wrong
+
+Check the silhouette first. A painted wheel face cannot show the gap
+between the spokes and the brake disc as the car passes. Pause the
+Fastback at seed 221 and compare the same instant after changing the
+car. The caliper should remain fixed while the spokes turn.
+
+If the shape is right but storefronts look stale on the paint or rims,
+recapture the wet avenue and refit the night field. Compare both decoders
+against the **same** new panoramas. On 31 December 2026 the original and
+refitted fields gave these mean absolute errors in 8-bit color levels
+on reserved positions 8–10 and 14–16, indexed from zero.
+
+| Reflection | Original | Refit |
+| --- | ---: | ---: |
+| Sharp | 1.47 | 0.47 |
+| Rough | 0.93 | 0.37 |
+
+The packed field stayed at 1,475,120 bytes. These numbers measure the
+decoder at known probe locations. They cannot tell you whether a moving
+reflection slides on the road. For that, compare the mirrored camera,
+surface slopes and tire contact at matching simulation ticks.
+
+The [WebGPU measurements](../../web/field-performance.md) cover a
+separate cost. The road relief is evaluated once during startup.
 
 ## Rebuild the assets
 

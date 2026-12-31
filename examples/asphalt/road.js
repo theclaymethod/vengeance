@@ -1,4 +1,5 @@
 import {loadVengeance} from '../../web/vengeance.js'
+import {wheelMesh} from './wheels.js'
 import {metropolis} from './traffic.js'
 
 const $=s=>document.querySelector(s)
@@ -32,7 +33,7 @@ async function main(){
   const surface=shader(field.tally+'\n'+water+'\n'+road)
   const car=shader(fleet.shader+'\n'+traffic)
   const compute=(module,entryPoint)=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})
-  const [bake,seed,pressure,collect,draw,paint,spray]=await Promise.all([
+  const [bake,seed,pressure,collect,draw,paint,rims,spray]=await Promise.all([
     compute(surface,'bake'),compute(hydro,'seed'),compute(hydro,'pressure'),compute(hydro,'collect'),
     device.createRenderPipelineAsync({layout:'auto',vertex:{module:surface,entryPoint:'full'},
       fragment:{module:surface,entryPoint:'street',targets:[{format}]}}),
@@ -46,6 +47,12 @@ async function main(){
       multisample:{count:4},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       fragment:{module:car,entryPoint:'paint',targets:[{format:'rgba16float'}]}}),
+    device.createRenderPipelineAsync({layout:'auto',
+      vertex:{module:car,entryPoint:'wheel',buffers:[{arrayStride:16,attributes:[
+        {shaderLocation:0,offset:0,format:'float32x4'}]}]},
+      multisample:{count:4},
+      depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
+      fragment:{module:car,entryPoint:'metal',targets:[{format:'rgba16float'}]}}),
     device.createRenderPipelineAsync({layout:'auto',vertex:{module:car,entryPoint:'spray'},
       multisample:{count:4},
       depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'},
@@ -74,6 +81,10 @@ async function main(){
   device.queue.submit([encoder.finish()])
   field.uniform.destroy()
   const cars=fleet.cameras.map(camera=>bind(paint,0,camera,null,null,null,frame,null,...fleet.resources))
+  const mesh=wheelMesh()
+  const wheels=device.createBuffer({size:mesh.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST})
+  device.queue.writeBuffer(wheels,0,mesh)
+  const wheelGroups=fleet.cameras.map(camera=>bind(rims,0,camera,null,null,null,frame,null,...fleet.resources.slice(0,4)))
   const grid=()=>texture([384,640])
   const pools=[grid(),grid()],pipes=[grid(),grid()]
   const droplets=pools.map(s=>bind(spray,4,frame,s))
@@ -109,6 +120,10 @@ async function main(){
     pass.setPipeline(paint)
     pass.setBindGroup(0,cars[offset])
     fleet.draw(pass)
+    pass.setPipeline(rims)
+    pass.setBindGroup(0,wheelGroups[offset])
+    pass.setVertexBuffer(0,wheels)
+    pass.draw(mesh.length/4,16)
     if(!offset){
       pass.setPipeline(spray)
       pass.setBindGroup(0,droplets[ticks%2])

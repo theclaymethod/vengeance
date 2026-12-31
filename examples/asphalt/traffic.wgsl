@@ -11,6 +11,15 @@ fn project(p:vec3f)->vec4f{
     let ray=normalize(b.world-c.eye.xyz);
     let n=normalize(b.normal);
     let key=max(0.,dot(n,normalize(vec3f(.38,1.,-.66))));
+    if(b.code.x==19u){
+        let radius=length(vec2f(abs(b.local.z)-1.43,b.local.y-.344));
+        if(radius<.232){discard;}
+        let rib=exp(-sq((radius-.245)*670.))+exp(-sq((radius-.288)*500.));
+        let shine=pow(1.-saturate(abs(dot(ray,n))),3.);
+        let rubber=(.008+.004*rib+.018*shine)*(.79+.21*n.y);
+        return vec4f(mix(vec3f(rubber)*vec3f(.79,.87,1.),vec3f(.047,.062,.088),
+            smoothstep(4.,32.,b.world.z-c.eye.z)*.75),1.);
+    }
     let base=autoPaint(b,ray,n,key*.08,true).rgb;
     // Night probes carry the storefronts. Keep direct lights sharp and
     // camera-dependent, with reflections stretched along the lamp heads.
@@ -80,4 +89,54 @@ struct Droplet {
 }
 @fragment fn mist(d:Droplet)->@location(0) vec4f{
     return vec4f(d.color.rgb,d.color.a*max(0.,1.-dot(d.uv,d.uv)));
+}
+
+struct WheelHit {
+    @builtin(position) clip:vec4f,
+    @location(0) world:vec3f,
+    @location(1) disc:vec2f,
+    @location(2) @interpolate(flat) material:u32
+}
+@vertex fn wheel(@builtin(instance_index) id:u32,@location(0) vertex:vec4f)->WheelHit{
+    let i=id/4u;
+    let carData=traffic[i];
+    let side=select(-1.,1.,(id&1u)!=0u);
+    let axle=select(-1.43,1.43,(id&2u)!=0u);
+    let angle=select(f.poses[i].w/.344,0.,vertex.w==5.);
+    let cs=vec2f(cos(angle),sin(angle));
+    let yz=vertex.y*cs+vertex.z*vec2f(-cs.y,cs.x);
+    let width=1.+proportions(carData.info.x).x*.092;
+    let x=vertex.x*width*side;
+    let pose=carData.pose;
+    let p=vec3f(pose.x+x*pose.z,.344+yz.x,pose.y+(axle+yz.y)*pose.z);
+    return WheelHit(project(p),p,vertex.yz,u32(vertex.w));
+}
+@fragment fn metal(w:WheelHit)->@location(0) vec4f{
+    let ray=normalize(w.world-c.eye.xyz);
+    let normal=normalize(cross(dpdx(w.world),dpdy(w.world)));
+    let n=faceForward(normal,ray,normal);
+    let r=reflect(ray,n);
+    let p=w.world-c.eye.xyz;
+    let radial=length(w.disc);
+    let rim=w.material==1u;
+    let env=lacquer(r,w.world,select(.33,.06,rim));
+    let warm=normalize(vec3f(-3.8,3.6,6.)-p);
+    let cool=normalize(vec3f(4.9,3.1,8.5)-p);
+    let spec=amber*pow(saturate(dot(r,warm)),28.)+cyan*pow(saturate(dot(r,cool)),32.);
+    let sky=vec3f(.38,.49,.64)*(.28+.72*max(0.,n.y));
+    let light=sky+.86*env*env+spec*1.3;
+    let occlusion=1.-.52*smoothstep(.404,.599,w.world.y);
+    var color=light*select(.59,1.32,rim);
+    if(w.material==2u){color=light*.115;}
+    if(w.material==3u){
+        let groove=.93+.07*sin(radial*1350.);
+        let row=round((radial-.121)/.019);
+        let angle=atan2(w.disc.y,w.disc.x)*4.775+row*.29;
+        let hole=length(vec2f(radial-.121-.019*row,(fract(angle)-.5)*radial*.20944));
+        let holes=select(1.,smoothstep(.002,.004,hole),row>=0. && row<=2.);
+        color=vec3f(.077,.082,.09)*groove*holes*(1.-smoothstep(.15,.19,radial));
+    }
+    if(w.material==4u){color=vec3f(.009,.013,.019)+light*.035;}
+    if(w.material==5u){color=vec3f(.42,.029,.013)*(.34+light+vec3f(.42*abs(n.y)));}
+    return vec4f(mix(color*occlusion,vec3f(.047,.062,.088),smoothstep(4.,32.,p.z)*.75),1.);
 }
