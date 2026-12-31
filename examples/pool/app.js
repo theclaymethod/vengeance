@@ -1,7 +1,7 @@
 import './controls.bundle.js'
 const $=s=>document.querySelector(s)
 const canvas=$('canvas'), message=$('#message'), radio=$('ui-radio-group')
-const dock=$('.dock'), root=document.documentElement
+const dock=$('.dock'), root=document.documentElement, sweep=$('#sweep')
 const rad=Math.PI/180, clamp=(x,a,b)=>Math.max(a,Math.min(b,x))
 const get=async path=>{
   const r=await fetch(path)
@@ -33,6 +33,7 @@ function settle(){
 }
 function restore(){
   drifting=false
+  sweep.checked=false
   state=structuredClone(views[view])
   impulse=[0,0,0]; tick=0
   reset=caustics=relight=dirty=true
@@ -47,7 +48,7 @@ function refresh(){
   }
   document.querySelectorAll('nav button').forEach((b,i)=>b.setAttribute('aria-pressed',i===view))
   $('#play').textContent=live?'Pause waves':'Play waves'
-  $('#play').disabled=mode===2
+  $('#play').disabled=sweep.disabled=mode===2
   $('#help').textContent=mode===2
     ? 'Recorded light and waves. Orbit freely or select a view to reset the camera.'
     : coarse.matches
@@ -85,7 +86,10 @@ function drop(e){
   const v=(1-2*(e.clientY-box.top)/box.height)*.49
   const dir=forward.map((x,i)=>x+right[i]*u+up[i]*v)
   if(Math.abs(dir[1])<1e-4)return
-  const t=-eye[1]/dir[1]
+  // In Tiles the camera is submerged and looks away from the surface.
+  // Stir the column above the selected floor tile in that case.
+  const plane=eye[1]<0&&dir[1]<0 ? -state.depth : 0
+  const t=(plane-eye[1])/dir[1]
   const x=eye[0]+t*dir[0], z=eye[2]+t*dir[2]
   if(t>0&&Math.max(Math.abs(x),Math.abs(z))<3){
     impulse=[x,z,e.type==='pointerdown'?-.042:-.012]
@@ -123,6 +127,7 @@ async function start(){
     $('#'+id).oninput=e=>{
       settle()
       state[id]=+e.target.value
+      if(id==='az')sweep.checked=false
       if(id==='clarity'||id==='el')relight=true
       if(id!=='clarity')caustics=true
       dirty=true;refresh();schedule()
@@ -139,6 +144,10 @@ async function start(){
   document.querySelectorAll('nav button').forEach((b,i)=>b.onclick=()=>show(i))
   $('#reset').onclick=restore
   $('#play').onclick=play
+  sweep.onchange=()=>{
+    settle()
+    if(sweep.checked&&!live)play()
+  }
 
   const pointers=new Map()
   let pinch=null
@@ -196,7 +205,7 @@ async function start(){
     const key=e.key.toLowerCase()
     if(/^[1-3]$/.test(key))radio.api.setValue(String(key-1))
     else if(key==='['||key===']')show((view+(key===']'?1:views.length-1))%views.length)
-    else if(key===' '&&!e.repeat&&!e.target.closest('button,ui-radio')){e.preventDefault();play()}
+    else if(key===' '&&!e.repeat&&!e.target.closest('button,ui-radio,input[type=checkbox]')){e.preventDefault();play()}
     else if(key==='r')restore()
     else if(key==='c')dock.api.toggle()
     else if(key==='escape'){root.removeAttribute('data-bare');dock.api.close()}
@@ -211,7 +220,8 @@ async function start(){
   const ctx=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat()
   if(!ctx)return fail('WebGPU required')
   ctx.configure({device:gpu,format,alphaMode:'opaque'})
-  const code=await (await get('water.wgsl')).text()
+  const sources=await Promise.all(['../../web/caustics.wgsl','water.wgsl'].map(async path=>(await get(path)).text()))
+  const code=sources.join('\n')
   const module=gpu.createShaderModule({code})
   const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
   if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
@@ -319,6 +329,12 @@ async function start(){
     if(!dirty&&!advance)return
     if(reset){phase=0;queue.writeBuffer(waves[0].buffer,0,initial);reset=false}
     if(mode!==2)loaded=-1
+    if(advance&&sweep.checked){
+      state.az=(state.az+.6)%360
+      const az=$('#az')
+      az.value=Math.round(state.az)%360
+      az.previousElementSibling.textContent=az.value+'°'
+    }
     const {eye,forward,right,up}=camera()
     const a=state.az*rad,b=state.el*rad,c=Math.cos(b)
     const sun=[Math.sin(a)*c,Math.sin(b),Math.cos(a)*c,c/Math.sqrt(1.335**2-c*c)]

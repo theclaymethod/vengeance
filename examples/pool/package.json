@@ -6,6 +6,6 @@
   "private": true,
   "scripts": {
     "build": "bun build controls.js --outfile=controls.bundle.js --minify",
-    "dev": "bun run build && python3 -m http.server 8639 --bind 127.0.0.1"
+    "dev": "bun run build && python3 -m http.server 8639 --bind 127.0.0.1 --directory ../.."
   }
 }

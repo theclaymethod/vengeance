@@ -2,11 +2,16 @@
 
 From the Vengeance root, serve the checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and open [Pool](http://127.0.0.1:17907/examples/pool/) in Chrome with WebGPU. Drag the water or choose Underwater. The built controls and reference data are included.
 
-To change the controls, run `bun install --frozen-lockfile` and `bun run dev` from this folder. The bundled controls use @ui-sdk/core and @ui-sdk/web under [Apache 2.0](LICENSE-ui-sdk). Open [the pool](http://127.0.0.1:8639) in Chrome with WebGPU. Bun bundles the UI SDK radio control. All simulation, inference and rendering run locally in WGSL.
+To change the controls, run `bun install --frozen-lockfile` and `bun run dev` from this folder. The bundled controls use @ui-sdk/core and @ui-sdk/web under [Apache 2.0](LICENSE-ui-sdk). Open [the pool](http://127.0.0.1:8639/examples/pool/) in Chrome with WebGPU. Bun bundles the UI SDK radio control. All simulation, inference and rendering run locally in WGSL.
 
 Drag across the surface to disturb it. Shift-drag, right-drag or use the arrow keys to orbit. Scroll to zoom. Pick **Basin**, **Tiles** or **Underwater** to pause on the same wave state each time. Open **Controls** and select **Play waves** to animate it. A reference preset restores its recorded sun, water and camera on entry and allows orbiting. Its sliders are locked. Return to neural or classic mode to edit them.
 
 The pool fills the window. Until the first interaction the camera sways slowly around the opening view, and any view button, slider or drag stops it at the exact preset. `prefers-reduced-motion` turns the sway off. A window narrower than 1.3:1 steps the Basin camera back so the pool still fits. The close views keep their recorded radii so the camera stays underwater on phones. Keys: `1`–`3` lighting, `[` and `]` view, `Space` waves, `R` reset, `C` controls, `H` hide the interface.
+
+In **Tiles**, open **Controls** and check **Move sun with waves**.
+The sun turns 0.6° per simulation tick. Pause freezes both the light and
+waves. Moving the azimuth slider takes over from automatic motion.
+A tap aimed at the floor stirs the water column above that tile.
 
 ## What runs live
 
@@ -18,7 +23,34 @@ A second-order finite difference solver advances a periodic 160 × 160 heightfie
 
 The reference is photon-traced lighting with a shared camera and material shader. It does not provide an independent multi-bounce camera render. Shadows use the mean refracted sun direction, the bounce model approximates the nearest wall as an infinite plane cut at the waterline, and the volume uses single scattering. High slopes are clipped to the training domain. The display camera intersects the mean plane, so silhouettes do not rise with the wave crests.
 
-## Held-out measurements
+## Moving light comparison
+
+The [shared filter](../../web/caustics.wgsl) uses four bilinear samples
+of a periodic light atlas. The effective weights on each axis changed
+from [.1925, .615, .1925] to [.24, .52, .24]. No previous frame is read.
+Serve the repository root so this shader is available.
+
+A local Chrome WebGPU replay at 1120 × 760 used the Tiles preset for 48
+ticks. At tick i starting from zero, azimuth was 107 + 0.6i degrees and
+elevation was 66 + 4 sin(0.13i) degrees. Two −0.042 impulses hit (0.32,
+0.47) and (0.61, 0.47) metres at ticks 4 and 11. For each tick the
+numerical control refracted a regular 2304² grid through the same wave
+heights and interpolated slopes at green IOR 1.335, accumulated power on
+the 384² floor map and applied a periodic Gaussian with sigma 0.65 texel.
+
+- RMS change in the error between successive floor maps fell from 0.4240
+  to 0.4119. Per-frame flux RMSE fell from 0.3257 to 0.3235.
+- Maximum relative total power error stayed at 3.41%. Raising the fold
+  cap to 24 worsened temporal error to 0.4261, so it stays at 17.
+- Frame p95 through queue completion was 7.6 versus 5.7 ms after four
+  warmups, excluding the control and readback. One replay cannot establish
+  a speedup. Requested buffers and textures stayed at 24,509,824 bytes,
+  excluding presentation, driver overhead and measurement resources.
+- On paused Tiles, 90° → 148° → 90° reproduced identical canvas pixels.
+  This check covers one angle reversal. The numerical comparison covers
+  green floor flux, not all depths or the final composite.
+
+## Original preset measurements before the filter change
 
 Chrome 159.0.8154.113, headless with Apple Metal on an M1 Max, 1120 × 760 canvas, which is now a 1120 × 760 window. Both networks were frozen before tracing the presets. Training elevations run from 24° to 88° at 4° increments. Local coordinates remove azimuth and the networks never see cameras or reference images. These are three interpolated sun settings at one wave phase, with distinct cameras and amplitudes. The screenshots include shared geometry, sky, optics and tone mapping. They do not measure accuracy on arbitrary interactive waves.
 

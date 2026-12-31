@@ -157,15 +157,9 @@ fn normal(q:vec2f)->vec3f{
 // A four-tap bilinear reconstruction approximates the photon map filter.
 @group(0) @binding(11) var filtered:texture_storage_2d_array<rgba16float,write>;
 @compute @workgroup_size(8,8) fn smoothFlux(@builtin(global_invocation_id) id:vec3u){
-    let uv=(vec2f(id.xy)+.5)/384.;
     let k=i32(id.z);
-    let a=vec2f(.385,.385)/384.;
-    let b=vec2f(.385,-.385)/384.;
-    let value=textureSampleLevel(light,periodic,uv+a,k,0.)+
-        textureSampleLevel(light,periodic,uv-a,k,0.)+
-        textureSampleLevel(light,periodic,uv+b,k,0.)+
-        textureSampleLevel(light,periodic,uv-b,k,0.);
-    textureStore(filtered,id.xy,k,value*.25);
+    let value=filterCaustics(light,periodic,id.xy,k);
+    textureStore(filtered,id.xy,k,vec4f(value,0.));
 }
 fn focused(p:vec3f)->vec3f {
     let z=max(0.,-p.y);
