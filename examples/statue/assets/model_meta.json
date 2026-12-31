@@ -1,0 +1,100 @@
+{
+  "n_train_samples": 1120000,
+  "concat": {
+    "name": "concat",
+    "floats": 8908,
+    "bytes": 35632,
+    "kib": 34.797,
+    "train_s": 57.25,
+    "indirect_eval": {
+      "mean_psnr_db": 30.059,
+      "mean_l1": 0.01973,
+      "per_preset": {
+        "oak": {
+          "psnr_db": 30.576,
+          "l1": 0.01714,
+          "mse": 0.000876
+        },
+        "crimson": {
+          "psnr_db": 30.206,
+          "l1": 0.01811,
+          "mse": 0.000954
+        },
+        "emerald": {
+          "psnr_db": 31.124,
+          "l1": 0.01774,
+          "mse": 0.000772
+        },
+        "gold": {
+          "psnr_db": 26.676,
+          "l1": 0.02722,
+          "mse": 0.00215
+        },
+        "cobalt": {
+          "psnr_db": 28.555,
+          "l1": 0.02227,
+          "mse": 0.001395
+        },
+        "crimson_cobalt": {
+          "psnr_db": 29.836,
+          "l1": 0.02195,
+          "mse": 0.001038
+        },
+        "emerald_sun": {
+          "psnr_db": 33.437,
+          "l1": 0.01371,
+          "mse": 0.000453
+        }
+      }
+    }
+  },
+  "film": {
+    "name": "film",
+    "floats": 9076,
+    "bytes": 36304,
+    "kib": 35.453,
+    "train_s": 28.98,
+    "indirect_eval": {
+      "mean_psnr_db": 32.215,
+      "mean_l1": 0.01714,
+      "per_preset": {
+        "oak": {
+          "psnr_db": 33.33,
+          "l1": 0.01528,
+          "mse": 0.000464
+        },
+        "crimson": {
+          "psnr_db": 32.61,
+          "l1": 0.0166,
+          "mse": 0.000548
+        },
+        "emerald": {
+          "psnr_db": 32.643,
+          "l1": 0.01601,
+          "mse": 0.000544
+        },
+        "gold": {
+          "psnr_db": 30.403,
+          "l1": 0.02115,
+          "mse": 0.000911
+        },
+        "cobalt": {
+          "psnr_db": 31.579,
+          "l1": 0.0186,
+          "mse": 0.000695
+        },
+        "crimson_cobalt": {
+          "psnr_db": 30.689,
+          "l1": 0.01967,
+          "mse": 0.000853
+        },
+        "emerald_sun": {
+          "psnr_db": 34.253,
+          "l1": 0.01268,
+          "mse": 0.000376
+        }
+      }
+    }
+  },
+  "winner": "film"
+}

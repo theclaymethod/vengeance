@@ -18,11 +18,25 @@ python3 -m http.server 8080 --bind 127.0.0.1
 
 Open [the starter](http://127.0.0.1:8080/). Run `vengeance watch` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `vengeance verify` to attach fresh Chrome measurements. The CLI bake command already does both.
 
+## Explore the WebGPU examples
+
+Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1`.
+Open an example in a WebGPU browser. The trained models and controls are included.
+
+- [Tide and Cloud](http://127.0.0.1:17907/examples/tide/) · Stir a glowing shoreline or move a light through a cloud. [Source](examples/tide/)
+- [Pool](http://127.0.0.1:17907/examples/pool/) · Make ripples, go underwater and compare the light patterns with a traced reference. [Source and training](examples/pool/)
+- [Statue](http://127.0.0.1:17907/examples/statue/) · Change the floor from crimson to emerald and watch light bounce onto the sculpture. [Source and training](examples/statue/)
+- [Wet asphalt](http://127.0.0.1:17907/examples/asphalt/) · Steer through the rain, switch cars and pause to inspect the tire wakes. [Source](examples/asphalt/)
+
+Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud and Wet asphalt demonstrate reusable Vengeance passes and baked fields.
+
 ## Run water and volume lighting
 
 [Tide and Cloud](examples/tide/README.md) show how to encode a moving shoreline with luminous tracers and a density-to-light pass. Both use your WebGPU device and command encoder. Drag the water, switch to Cloud and compare lighting on a paused frame.
 
 ## Relight a learned surface
+
+[Wet asphalt](examples/asphalt/README.md) uses the relief field as a roadbed for rain, tire wakes and reflected traffic. Pause a pass to inspect the depth and flow underneath each car.
 
 [Try Tidal glaze](examples/relief/README.md) from this checkout. Drag the light across a Blood reference and a typed neural shader, inspect the predicted normal, height and roughness maps, then adapt the WGSL or Pulse recipe. The example reports angular error and shows where the repeating tile breaks down.
 

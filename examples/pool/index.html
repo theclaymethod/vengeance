@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a1d24">
+<title>Neural Water + Light</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="pool.css">
+</head><body>
+<main>
+<canvas tabindex="0" aria-label="Pool. Drag to ripple, shift-drag or arrow keys to orbit, scroll to zoom."></canvas>
+<p id="message" role="status">Preparing water…</p>
+</main>
+<header>
+<h1>Neural Water + Light</h1>
+<p id="caption"></p>
+</header>
+<ui-collapsible class="dock">
+<ui-collapsible-panel class="drawer" keep-mounted hidden>
+<section></section>
+<div><button id="play">Pause waves</button><button id="reset">Reset view</button></div>
+<p id="help"></p>
+<p><kbd>1</kbd>–<kbd>3</kbd> lighting · <kbd>[</kbd> <kbd>]</kbd> view · <kbd>Space</kbd> waves · <kbd>R</kbd> reset · <kbd>C</kbd> controls · <kbd>H</kbd> hide interface</p>
+</ui-collapsible-panel>
+<div class="bar">
+<ui-radio-group aria-label="Lighting" default-value="1">
+<ui-radio value="0">Classic</ui-radio>
+<ui-radio value="1">Neural</ui-radio>
+<ui-radio value="2">Path traced</ui-radio>
+</ui-radio-group>
+<span class="rule"></span>
+<div class="tools">
+<nav aria-label="Reference views"><button>Basin</button><button>Tiles</button><button>Underwater</button></nav>
+<span class="rule"></span>
+<ui-collapsible-trigger><button type="button">Controls</button></ui-collapsible-trigger>
+</div>
+</div>
+</ui-collapsible>
+<script type="module" src="app.js"></script>
+</body></html>

@@ -1,0 +1,50 @@
+[
+  {
+    "name": "Basin",
+    "az": 32,
+    "el": 61,
+    "depth": 2.65,
+    "clarity": 1,
+    "amp": 0.78,
+    "yaw": 24,
+    "pitch": 49,
+    "radius": 6.65,
+    "target": [
+      0,
+      -1.2,
+      0
+    ]
+  },
+  {
+    "name": "Tiles",
+    "az": 119,
+    "el": 73,
+    "depth": 2.85,
+    "clarity": 1.4,
+    "amp": 1.04,
+    "yaw": -34,
+    "pitch": 39,
+    "radius": 2.35,
+    "target": [
+      0.65,
+      -2.65,
+      0.49
+    ]
+  },
+  {
+    "name": "Below",
+    "az": 158,
+    "el": 53,
+    "depth": 3.1,
+    "clarity": 0.69,
+    "amp": 0.94,
+    "yaw": 11,
+    "pitch": -43,
+    "radius": 2.55,
+    "target": [
+      0,
+      -0.64,
+      -0.35
+    ]
+  }
+]

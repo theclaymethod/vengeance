@@ -32,9 +32,9 @@ async function main(){
   const draw=(module,vertex,fragment)=>device.createRenderPipelineAsync({layout:'auto',
     vertex:{module,entryPoint:vertex},fragment:{module,entryPoint:fragment,targets:[{format}]}})
   const coast=await module('shade.wgsl',tide.common+'\nstruct Frame {size:vec2f,time:f32,drive:f32}\n')
-  const cloud=await module('cloud.wgsl')
-  const [shore,sky,fill]=await Promise.all([draw(coast,'quad','shade'),draw(cloud,'full','cloud'),
-    device.createComputePipelineAsync({layout:'auto',compute:{module:cloud,entryPoint:'fill'}})])
+  const cloudShader=await module('cloud.wgsl')
+  const [shore,sky,fill]=await Promise.all([draw(coast,'quad','shade'),draw(cloudShader,'full','cloud'),
+    device.createComputePipelineAsync({layout:'auto',compute:{module:cloudShader,entryPoint:'fill'}})])
   const bind=(pipeline,start,...items)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
     entries:items.map((resource,i)=>({binding:i+start,resource}))})
   const frame={buffer:device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
@@ -44,7 +44,9 @@ async function main(){
     entries:[tide.lattice,tide.repeat,null,frame,volume.cache.createView(),tide.sampler,density.createView()]
       .flatMap((resource,binding)=>resource?[{binding,resource}]:[])})
   let paused=matchMedia('(prefers-reduced-motion: reduce)').matches
-  let point=null,stroke=0,tap=null,pointer=null,lamp=[-.34,.13,.1]
+  const cloud=$('[value=cloud]')
+  const contacts=[null,null]
+  let stroke=0,lamp=[-.34,.13,.1]
   let last=0,time=0,cloudTime=0,raf=0
   let lastDensityTime=-1
   const choices=[0,1] // Learned water, numerical lighting. Remember overrides per scene.
@@ -63,7 +65,7 @@ async function main(){
     if(failed||document.hidden)return
     const dt=paused||!last?0:Math.min((now-last)/1000,.05)
     last=now
-    const clouds=scene.selectedIndex===1
+    const clouds=cloud.checked
     const learned=solver.selectedIndex===0
     const scale=Math.min(devicePixelRatio,1.5,1650/Math.max(innerWidth,innerHeight))
     const w=Math.max(1,Math.round(innerWidth*scale)),h=Math.max(1,Math.round(innerHeight*scale))
@@ -71,8 +73,11 @@ async function main(){
     const encoder=device.createCommandEncoder()
     if(clouds)cloudTime+=dt
     else {
-      const next=tide.advance(encoder,dt,{point:point??tap,stroke,drive,learned})
-      if(next!==time)tap=null
+      const next=tide.advance(encoder,dt,{strokes:contacts,drive,learned})
+      // Even a swipe completed between frames gets one simulation tick.
+      if(next!==time)for(let i=0;i<contacts.length;i++){
+        if(contacts[i]?.released)contacts[i]=null
+      }
       time=next
     }
     device.queue.writeBuffer(frame.buffer,0,new Float32Array([w,h,clouds?cloudTime:time,drive]))
@@ -94,47 +99,78 @@ async function main(){
     if(!paused)schedule()
   }
   function move(e){
-    if(e.pointerId!==pointer)return
+    const touch=contacts.find(c=>c?.id===e.pointerId)
+    if(!touch)return
     const x=e.clientX/innerWidth,y=e.clientY/innerHeight
-    if(scene.selectedIndex){
+    if(cloud.checked){
+      // Match the cloud projection, keeping the lamp inside the volume.
       const scale=(innerWidth<=innerHeight?2.16:1.76)/Math.min(innerWidth,innerHeight)
-      lamp=[(x-.5)*scale*innerWidth,(.5-y)*scale*innerHeight,.1]
+      const bound=v=>Math.max(-.9,Math.min(.9,v*scale))
+      lamp=[bound((x-.5)*innerWidth),bound((.5-y)*innerHeight),.1]
       schedule()
-    }else if(!paused){
+    }else{
       const z=1/Math.max(.14,y-.238)
-      point=y>.38?[(x-.5)*Math.max(.84,innerWidth/innerHeight)*z,z]:null
-      tap=point
+      const lateral=(x-.5)*Math.max(.84,innerWidth/innerHeight)*z
+      if(y<=.38||y>1||x<0||x>1||Math.abs(lateral)>6){
+        touch.point=touch.start=null
+        return
+      }
+      touch.point=[lateral,z]
+      if(!touch.start){
+        touch.start=touch.point
+        touch.stroke=++stroke
+      }
     }
   }
   canvas.onpointerdown=e=>{
-    if(!e.isPrimary||e.button!==0)return
-    pointer=e.pointerId
-    canvas.setPointerCapture(pointer)
-    stroke++
+    if(e.button!==0||(!cloud.checked&&paused))return
+    let i=contacts.indexOf(null)
+    if(i<0)i=contacts.findIndex(c=>c.released)
+    if(i<0||(cloud.checked&&i!==0))return
+    canvas.setPointerCapture(e.pointerId)
+    contacts[i]={id:e.pointerId}
+    canvas.classList.add('active')
     move(e)
   }
   canvas.onpointermove=move
-  canvas.onlostpointercapture=e=>{if(e.pointerId===pointer){point=null;pointer=null}}
+  function release(e){
+    const i=contacts.findIndex(c=>c?.id===e.pointerId)
+    if(i<0)return
+    if(e.type==='pointerup')move(e)
+    if(e.type==='pointerup'&&!cloud.checked&&contacts[i].point){
+      contacts[i].id=null
+      contacts[i].released=true
+    }else contacts[i]=null
+    if(!contacts.some(c=>c?.id!=null))canvas.classList.remove('active')
+  }
+  canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=release
+  function clearContacts(){
+    for(const c of contacts)if(c?.id!=null&&canvas.hasPointerCapture(c.id))canvas.releasePointerCapture(c.id)
+    contacts.fill(null)
+    canvas.classList.remove('active')
+  }
   function update(){
     last=0
-    point=tap=null
+    clearContacts()
     button.textContent=paused?'Resume':'Pause'
-    $('p').textContent=scene.selectedIndex?'Drag to move the light through the cloud.':
-      paused?'Resume to stir the water.':'Drag through the water to stir the plankton.'
+    const touch=matchMedia('(any-pointer: coarse)').matches
+    $('p').textContent=cloud.checked?'Tap or drag to move the light.':
+      paused?'Resume to stir the water.':touch?'Stir the water with one or two fingers.':'Click or drag to stir the water.'
     canvas.setAttribute('aria-label',$('p').textContent)
     schedule()
   }
   button.onclick=()=>{paused=!paused;update()}
   scene.onchange=()=>{
-    solver.selectedIndex=choices[scene.selectedIndex]
+    solver.selectedIndex=choices[+cloud.checked]
     update()
   }
   solver.onchange=()=>{
-    choices[scene.selectedIndex]=solver.selectedIndex
+    choices[+cloud.checked]=solver.selectedIndex
     update()
   }
-  window.onresize=schedule
-  document.onvisibilitychange=()=>{last=0;schedule()}
+  window.onresize=()=>{clearContacts();schedule()}
+  window.onblur=clearContacts
+  document.onvisibilitychange=()=>{clearContacts();last=0;schedule()}
   if(failed)return
   $('output').hidden=true
   $('main').hidden=false

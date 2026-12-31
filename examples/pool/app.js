@@ -1,0 +1,363 @@
+import './controls.bundle.js'
+const $=s=>document.querySelector(s)
+const canvas=$('canvas'), message=$('#message'), radio=$('ui-radio-group')
+const dock=$('.dock'), root=document.documentElement
+const rad=Math.PI/180, clamp=(x,a,b)=>Math.max(a,Math.min(b,x))
+const get=async path=>{
+  const r=await fetch(path)
+  if (!r.ok) throw Error(path+' '+r.status)
+  return r
+}
+const binary=async name=>(await get('assets/'+name+'.bin')).arrayBuffer()
+let views
+const props=[
+  ['az','Sun azimuth',0,359,1,'°'],['el','Sun elevation',24,88,1,'°'],
+  ['clarity','Water clarity',.5,2,.01,'×'],['depth','Water depth',1.85,3.8,.01,' m'],
+  ['amp','Wave amplitude',0,1.6,.01,'×']
+]
+let view=0, mode=1, live=true, state, tick=0, impulse=[0,0,0], reset=true
+let dirty=true, relight=true, caustics=true, drag, frame=0, failed=false
+let schedule=()=>{}
+const coarse=matchMedia('(hover:none) and (pointer:coarse)')
+// Until the first interaction the camera sways around its opening view.
+let drifting=false, driftStart=0
+function sway(){
+  if(!drifting)return [0,0]
+  const t=(performance.now()-driftStart)/1000
+  return [9*Math.sin(t*.26),1.6*Math.sin(t*.19)]
+}
+function settle(){
+  const [yaw,pitch]=sway()
+  drifting=false
+  state.yaw+=yaw;state.pitch=clamp(state.pitch+pitch,-84,89)
+}
+function restore(){
+  drifting=false
+  state=structuredClone(views[view])
+  impulse=[0,0,0]; tick=0
+  reset=caustics=relight=dirty=true
+  refresh()
+  schedule()
+}
+function refresh(){
+  for(const [id,,,,step,unit] of props){
+    const el=$('#'+id)
+    el.value=state[id]; el.disabled=mode===2
+    el.previousElementSibling.textContent=state[id].toFixed(step===1?0:2)+unit
+  }
+  document.querySelectorAll('nav button').forEach((b,i)=>b.setAttribute('aria-pressed',i===view))
+  $('#play').textContent=live?'Pause waves':'Play waves'
+  $('#play').disabled=mode===2
+  $('#help').textContent=mode===2
+    ? 'Recorded light and waves. Orbit freely or select a view to reset the camera.'
+    : coarse.matches
+      ? 'Drag to ripple. Use two fingers to orbit and pinch to zoom.'
+      : 'Drag to ripple. Shift-drag or use arrow keys to orbit. Scroll to zoom.'
+  $('#caption').textContent=mode===2
+    ? 'The photon-traced reference. Its light and waves are recorded. Drag to orbit.'
+    : coarse.matches
+      ? 'Drag to make ripples. Use two fingers to look around.'
+      : 'Drag to make ripples. Go underwater to see how the waves bend light.'
+}
+function camera(){
+  const [yaw,pitch]=sway()
+  const a=(state.yaw+yaw)*rad,b=(state.pitch+pitch)*rad
+  const c=Math.cos(a),s=Math.sin(a),h=Math.cos(b),v=Math.sin(b)
+  const forward=[-s*h,-v,-c*h],right=[c,0,-s],up=[-s*v,h,-c*v]
+  // Only the overview needs fitting. Pulling back the submerged cameras
+  // on a phone can move them through the water surface or a wall.
+  const reach=view===0 ? state.radius*Math.max(1,Math.sqrt(1.3*canvas.clientHeight/canvas.clientWidth)) : state.radius
+  const eye=state.target.map((x,i)=>x-reach*forward[i])
+  eye[1]=Math.max(-state.depth+.12,eye[1])
+  if(eye[1]<0) for(const i of [0,2])eye[i]=clamp(eye[i],-2.91,2.91)
+  if(Math.abs(eye[1])<.025)eye[1]=eye[1]<0?-.025:.025
+  return {eye,forward,right,up}
+}
+function orbit(x,y){
+  state.yaw+=x;state.pitch=clamp(state.pitch+y,-84,89)
+  dirty=true;schedule()
+}
+function drop(e){
+  const {eye,forward,right,up}=camera()
+  const box=canvas.getBoundingClientRect()
+  if(!box.width||!box.height)return
+  const u=(2*(e.clientX-box.left)-box.width)/box.height*.49
+  const v=(1-2*(e.clientY-box.top)/box.height)*.49
+  const dir=forward.map((x,i)=>x+right[i]*u+up[i]*v)
+  if(Math.abs(dir[1])<1e-4)return
+  const t=-eye[1]/dir[1]
+  const x=eye[0]+t*dir[0], z=eye[2]+t*dir[2]
+  if(t>0&&Math.max(Math.abs(x),Math.abs(z))<3){
+    impulse=[x,z,e.type==='pointerdown'?-.042:-.012]
+    if(!live){live=true;refresh()}
+    dirty=true;schedule()
+  }
+}
+function fail(e){
+  if(failed)return
+  failed=true
+  root.toggleAttribute('data-unsupported',true)
+  message.hidden=false
+  const text=e.message || e
+  message.textContent=text
+  if(text==='WebGPU required'){
+    const note=document.createElement('small')
+    note.textContent='Open this page in a recent Chrome, Edge, or Safari with WebGPU enabled.'
+    message.append(note)
+  }else{
+    const retry=document.createElement('button')
+    retry.textContent='Reload'
+    retry.onclick=()=>location.reload()
+    message.append(retry)
+    if(typeof e!=='string')console.error(e)
+  }
+}
+async function start(){
+  const adapter=await navigator.gpu?.requestAdapter()
+  if(!adapter)return fail('WebGPU required')
+  views=await (await get('assets/views.json')).json()
+  for(const [id,title,min,max,step] of props){
+    const label=document.createElement('label')
+    label.innerHTML=title+'<output for="'+id+'"></output><input aria-label="'+title+'" id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'">'
+    $('section').append(label)
+    $('#'+id).oninput=e=>{
+      settle()
+      state[id]=+e.target.value
+      if(id==='clarity'||id==='el')relight=true
+      if(id!=='clarity')caustics=true
+      dirty=true;refresh();schedule()
+    }
+  }
+  radio.addEventListener('valuechange',e=>{
+    settle()
+    mode=+e.detail.value
+    if(mode===2){live=false;return restore()}
+    caustics=relight=dirty=true; refresh(); schedule()
+  })
+  const show=i=>{view=i;live=false;restore()}
+  const play=()=>{if(mode!==2){settle();live=!live;refresh();schedule()}}
+  document.querySelectorAll('nav button').forEach((b,i)=>b.onclick=()=>show(i))
+  $('#reset').onclick=restore
+  $('#play').onclick=play
+
+  const pointers=new Map()
+  let pinch=null
+  function twoFinger(){
+    const [a,b]=[...pointers.values()]
+    return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)}
+  }
+  canvas.oncontextmenu=e=>e.preventDefault()
+  canvas.onpointerdown=e=>{
+    settle()
+    canvas.setPointerCapture(e.pointerId)
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+    if(pointers.size===2){
+      drag=null
+      pinch=twoFinger()
+      return
+    }
+    if(!e.isPrimary)return
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY,orbit:e.shiftKey||e.button!==0||mode===2||e.altKey}
+    if(!drag.orbit)drop(e)
+  }
+  canvas.onpointermove=e=>{
+    if(!pointers.has(e.pointerId))return
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+    if(pointers.size===2&&pinch){
+      const next=twoFinger()
+      orbit((pinch.x-next.x)*.32,(next.y-pinch.y)*.28)
+      if(next.d>10&&pinch.d>10){
+        state.radius=clamp(state.radius*(pinch.d/next.d),.5,12)
+        dirty=true;schedule()
+      }
+      pinch=next
+      return
+    }
+    if(!drag||e.pointerId!==drag.id||!canvas.hasPointerCapture(e.pointerId))return
+    if(drag.orbit)orbit((drag.x-e.clientX)*.32,(e.clientY-drag.y)*.28)
+    else drop(e)
+    drag.x=e.clientX;drag.y=e.clientY
+  }
+  canvas.onlostpointercapture=e=>{
+    pointers.delete(e.pointerId)
+    if(pointers.size<2)pinch=null
+    if(drag&&e.pointerId===drag.id){
+      if(root.hasAttribute('data-bare')&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)<6)root.removeAttribute('data-bare')
+      drag=null
+    }
+  }
+  canvas.onwheel=e=>{e.preventDefault();settle();state.radius=clamp(state.radius*Math.exp(e.deltaY*.001),.5,12);dirty=true;schedule()}
+  canvas.onkeydown=e=>{
+    const deltas={ArrowRight:[5,0],ArrowLeft:[-5,0],ArrowUp:[0,5],ArrowDown:[0,-5]}
+    if(deltas[e.key]){e.preventDefault();settle();orbit(...deltas[e.key])}
+  }
+  window.onkeydown=e=>{
+    if(e.metaKey||e.ctrlKey||e.altKey||e.target.matches('select'))return
+    const key=e.key.toLowerCase()
+    if(/^[1-3]$/.test(key))radio.api.setValue(String(key-1))
+    else if(key==='['||key===']')show((view+(key===']'?1:views.length-1))%views.length)
+    else if(key===' '&&!e.repeat&&!e.target.closest('button,ui-radio')){e.preventDefault();play()}
+    else if(key==='r')restore()
+    else if(key==='c')dock.api.toggle()
+    else if(key==='escape'){root.removeAttribute('data-bare');dock.api.close()}
+    else if(key==='h')root.toggleAttribute('data-bare')
+  }
+  restore()
+  drifting=!matchMedia('(prefers-reduced-motion: reduce)').matches
+  driftStart=performance.now()
+  const gpu=await adapter.requestDevice(), queue=gpu.queue
+  gpu.onuncapturederror=e=>fail(e.error)
+  gpu.lost.then(()=>fail('GPU connection lost. Reload to resume.'))
+  const ctx=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat()
+  if(!ctx)return fail('WebGPU required')
+  ctx.configure({device:gpu,format,alphaMode:'opaque'})
+  const code=await (await get('water.wgsl')).text()
+  const module=gpu.createShaderModule({code})
+  const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
+  if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
+  const storage=GPUBufferUsage.STORAGE
+  function buf(data,usage=storage){
+    const buffer=gpu.createBuffer({size:data.byteLength||data,usage:usage|GPUBufferUsage.COPY_DST})
+    if(data.byteLength)queue.writeBuffer(buffer,0,data)
+    return {buffer}
+  }
+  const [initial,beamData,mediumData]=await Promise.all(['initial','beam','medium'].map(binary))
+  const waves=[buf(initial.byteLength),buf(initial.byteLength)]
+  const uniforms=buf(112,GPUBufferUsage.UNIFORM)
+  const beam=buf(beamData),medium=buf(mediumData),mesh=buf(160*160*32)
+  function tex(width,layers,extra){
+    return gpu.createTexture({size:[width,width,layers],format:'rgba16float',
+      usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|extra})
+  }
+  const rawFlux=tex(384,5,GPUTextureUsage.RENDER_ATTACHMENT)
+  const samples=gpu.createTexture({size:[384,384],format:'rgba16float',sampleCount:4,
+    usage:GPUTextureUsage.RENDER_ATTACHMENT}).createView()
+  const field=tex(384,10,GPUTextureUsage.STORAGE_BINDING)
+  const volume=tex(128,3,GPUTextureUsage.STORAGE_BINDING)
+  const lut=volume.createView(),light=field.createView()
+  const layers=Array.from({length:5},(_,i)=>rawFlux.createView({dimension:'2d',baseArrayLayer:i,arrayLayerCount:1}))
+  const sampler=addressModeU=>gpu.createSampler({minFilter:'linear',magFilter:'linear',addressModeU,addressModeV:addressModeU})
+  const linear=sampler('clamp-to-edge'),periodic=sampler('repeat')
+  const compute=entryPoint=>gpu.createComputePipeline({layout:'auto',compute:{module,entryPoint}})
+  const smooth=compute('smoothFlux')
+  const step=compute('stepWave'), displace=compute('beam'), scatter=compute('medium')
+  const add={srcFactor:'one',dstFactor:'one',operation:'add'}
+  const project=gpu.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'project'},multisample:{count:4},
+    fragment:{module,entryPoint:'density',targets:[{format:'rgba16float',blend:{color:add,alpha:add}}]}})
+  const screen=gpu.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'screen'},
+    fragment:{module,entryPoint:'shade',targets:[{format}]}})
+  function bind(p,resources){
+    const entries=Object.entries(p===smooth?resources:{0:uniforms,...resources})
+    return gpu.createBindGroup({layout:p.getBindGroupLayout(0),entries:entries.map(([binding,resource])=>({binding:+binding,resource}))})
+  }
+  const smoothGroup=bind(smooth,{7:rawFlux.createView(),10:periodic,11:light})
+  const waveGroups=waves.map((src,i)=>bind(step,{1:src,2:waves[1-i]}))
+  const beamGroups=waves.map(src=>bind(displace,{1:src,3:beam,5:mesh}))
+  const pathGroup=bind(scatter,{3:medium,4:lut})
+  const meshGroup=bind(project,{6:mesh})
+  const sceneGroups=waves.map(src=>bind(screen,{1:src,7:light,8:lut,9:linear,10:periodic}))
+  const ids=[]
+  for(let y=0;y<196;y++)for(let x=0;x<196;x++){
+    const i=y*197+x
+    ids.push(i,i+1,i+197,i+197,i+1,i+198)
+  }
+  const grid=buf(new Uint16Array(ids),GPUBufferUsage.INDEX)
+  let phase=0, loaded=-1
+  async function reference(i){
+    const [photons,paths]=await Promise.all([binary('photons'+i),binary('paths'+i)])
+    if(failed||mode!==2||view!==i)return
+    const raw=new Uint8Array(photons),path=new Float32Array(paths)
+    const map=new Float16Array(384*384*10*4)
+    for(let j=0;j<raw.length;j+=3){
+      for(let k=0;k<3;k++)map[j/3*4+k]=Math.expm1(raw[j+k]/83)
+    }
+    queue.writeTexture({texture:field},map,{bytesPerRow:384*8,rowsPerImage:384},[384,384,10])
+    const pathsTexture=new Float16Array(128*128*3*4)
+    for(let j=0;j<128*128;j++)for(let l=0;l<3;l++)for(let k=0;k<3;k++)
+      pathsTexture[(l*128*128+j)*4+k]=path[j*12+l*3+k]
+    queue.writeTexture({texture:volume},pathsTexture,{bytesPerRow:128*8,rowsPerImage:128},[128,128,3])
+    loaded=i
+  }
+  const values=new Float32Array(28)
+  let lastStep=0, raf=0, drawing=false, queued=false
+  schedule=()=>{
+    if(failed||document.hidden)return
+    if(drawing){queued=true;return}
+    if(!raf)raf=requestAnimationFrame(run)
+  }
+  function run(now){
+    raf=0
+    if(failed||document.hidden)return
+    drawing=true
+    draw(now).then(()=>{
+      drawing=false
+      if(queued||live||drifting||dirty){queued=false;schedule()}
+    },fail)
+  }
+  document.addEventListener('visibilitychange',()=>{
+    cancelAnimationFrame(raf);raf=0
+    pointers.clear();pinch=drag=null
+    if(!document.hidden){dirty=true;schedule()}
+  })
+  new ResizeObserver(()=>{dirty=true;schedule()}).observe(canvas)
+  async function draw(now){
+    const w=canvas.clientWidth,h=canvas.clientHeight
+    if(failed||document.hidden||!w||!h)return
+    const scale=Math.min(devicePixelRatio,1600/w,1100/h)
+    const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale))
+    if(canvas.width!==width||canvas.height!==height){
+      canvas.width=width;canvas.height=height
+      dirty=true
+    }
+    if(mode===2&&loaded!==view){
+      await reference(view)
+      if(failed||document.hidden||mode!==2||loaded!==view)return
+      dirty=true
+    }
+    if(drifting)dirty=true
+    const advance=live && now-lastStep>=1000/65
+    if(!dirty&&!advance)return
+    if(reset){phase=0;queue.writeBuffer(waves[0].buffer,0,initial);reset=false}
+    if(mode!==2)loaded=-1
+    const {eye,forward,right,up}=camera()
+    const a=state.az*rad,b=state.el*rad,c=Math.cos(b)
+    const sun=[Math.sin(a)*c,Math.sin(b),Math.cos(a)*c,c/Math.sqrt(1.335**2-c*c)]
+    values.set([...eye,.49,...forward,0,...right,canvas.width,...up,canvas.height,
+      ...sun,state.depth,state.amp,1/state.clarity,mode,...impulse,tick])
+    queue.writeBuffer(uniforms.buffer,0,values)
+    const enc=gpu.createCommandEncoder()
+    function dispatch(pipe,group,n,z=1){
+      const pass=enc.beginComputePass()
+      pass.setPipeline(pipe);pass.setBindGroup(0,group);pass.dispatchWorkgroups(n,n,z);pass.end()
+    }
+    if(advance){
+      dispatch(step,waveGroups[phase],20);phase=1-phase
+      tick++;impulse=[0,0,0];lastStep=now
+    }
+    const render=(view,pipe,group,resolveTarget)=>{
+      const pass=enc.beginRenderPass({colorAttachments:[{view,resolveTarget,loadOp:'clear',storeOp:resolveTarget?'discard':'store',clearValue:[0,0,0,0]}]})
+      pass.setPipeline(pipe);pass.setBindGroup(0,group);return pass
+    }
+    if(mode===1&&relight)dispatch(scatter,pathGroup,16)
+    if(mode===1&&(advance||caustics)){
+      dispatch(displace,beamGroups[phase],20)
+      for(let i=0;i<5;i++){
+        const p=render(samples,project,meshGroup,layers[i])
+        p.setIndexBuffer(grid.buffer,'uint16');p.drawIndexed(ids.length,3,0,0,i*3);p.end()
+      }
+      dispatch(smooth,smoothGroup,48,5)
+    }
+    caustics=relight=dirty=false
+    const pass=render(ctx.getCurrentTexture().createView(),screen,sceneGroups[phase])
+    pass.draw(3);pass.end()
+    const submittedMode=mode
+    queue.submit([enc.finish()])
+    await queue.onSubmittedWorkDone()
+    if(failed)return
+    message.hidden=true
+    canvas.dataset.frame=String(++frame)
+    canvas.dataset.mode=String(submittedMode)
+  }
+  schedule()
+}
+start().catch(fail)

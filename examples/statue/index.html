@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <link rel="icon" href="data:,">
+  <title>Statue · Vengeance</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <section class="viewport" id="viewport">
+      <canvas id="canvas" width="960" height="720" tabindex="0" aria-label="Live WebGPU studio viewport. Drag or use arrow keys to orbit, scroll or +/- to zoom, R to reset."></canvas>
+      <img id="gt" alt="Path-traced Cycles ground truth" hidden>
+      <div class="hud-bottom">
+        <span id="status">Loading…</span>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <h1>Bounced light</h1>
+
+      <div class="group">
+        <label class="label">View</label>
+        <div class="seg" id="modes">
+          <button data-mode="0">Direct only</button>
+          <button data-mode="2" class="active">Neural · FiLM</button>
+          <button data-mode="1">Neural · Concat</button>
+          <button data-mode="gt">Reference</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <label class="label">Room finish</label>
+        <div class="presets" id="presets">
+          <button data-preset="oak" class="active">Oak</button>
+          <button data-preset="crimson">Crimson</button>
+          <button data-preset="emerald">Emerald</button>
+          <button data-preset="gold">Gold</button>
+          <button data-preset="cobalt">Cobalt</button>
+        </div>
+      </div>
+
+      <div class="colors">
+        <div class="group">
+          <label class="row-label" for="floorColor">Floor Color <span id="floorHex"></span></label>
+          <input type="color" id="floorColor">
+        </div>
+
+        <div class="group">
+          <label class="row-label" for="wallColor">Wall Color <span id="wallHex"></span></label>
+          <input type="color" id="wallColor">
+        </div>
+      </div>
+
+      <div class="group">
+        <label class="row-label" for="roughness">Floor Roughness <span id="roughVal">0.55</span></label>
+        <input type="range" id="roughness" min="0.08" max="0.96" step="0.01" value="0.55">
+      </div>
+
+      <div class="group">
+        <label class="row-label" for="sunAz">Sun direction <span id="sunAzVal">-6°</span></label>
+        <input type="range" id="sunAz" min="-28" max="28" step="1" value="-6">
+      </div>
+
+      <div class="group">
+        <label class="row-label" for="sunEl">Sun height <span id="sunElVal">36°</span></label>
+        <input type="range" id="sunEl" min="20" max="48" step="1" value="36">
+      </div>
+
+      <button class="reset" id="resetCam">Reset camera</button>
+    </aside>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

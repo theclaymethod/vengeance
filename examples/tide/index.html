@@ -1,21 +1,47 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Tide · Vengeance</title>
+<link rel="icon" href="data:,">
 <style>
-*{box-sizing:border-box}body{margin:0;background:#030b17;color:#fff;font:16px system-ui}
-canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
-main{position:fixed;bottom:0;width:100%;padding:80px 18px max(24px,env(safe-area-inset-bottom));background:linear-gradient(transparent,#020916dc);pointer-events:none;text-align:center}
-nav{display:flex;justify-content:center;gap:8px}select,button{font:inherit;font-weight:500;color:inherit;background:#0a172aeb;border:1px solid #ffffff52;border-radius:12px;padding:11px 14px;min-height:44px;pointer-events:auto;cursor:pointer}
-button{min-width:86px}p{margin:0 0 16px;text-shadow:0 1px 5px #000}
+*{box-sizing:border-box}
+body{margin:0;background:#030b17;color:#fff;font:16px system-ui;color-scheme:dark}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;user-select:none;-webkit-touch-callout:none}
+main{position:fixed;bottom:0;width:100%;padding:72px max(8px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));background:linear-gradient(transparent,#020916dc);pointer-events:none;text-align:center}
+nav,#scene{display:flex;justify-content:center;gap:8px}
+#scene,select,button{font:inherit;font-weight:500;color:inherit;background:#091527ed;border:1px solid #ffffff52;border-radius:14px}
+#scene{gap:0;padding:2px}
+select,button,label{min-height:44px;pointer-events:auto;touch-action:manipulation;cursor:pointer;user-select:none}
+label{min-width:44px;position:relative;display:grid;place-items:center;padding:0 16px;border-radius:11px}
+input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+label:has(:checked){background:#d9f5ff;color:#062139}
+label:has(:focus-visible),button:focus-visible,select:focus-visible{outline:3px solid #87dbff;outline-offset:2px}
+select,button{padding:0 12px}
+button{min-width:92px}
+button:active,label:active:not(:has(:checked)){background:#24425b;color:white}
+p{margin:0 0 15px;text-shadow:0 1px 5px #000}
+canvas.active ~ main p{visibility:hidden}
 output{position:fixed;inset:45% 20px auto;text-align:center}
-@media(max-width:480px){body{font-size:14px}main{padding-inline:6px}select,button{padding:10px 6px;min-width:0}nav{gap:5px}button{width:68px}}
+@media(max-width:420px){
+  nav{gap:6px}label{padding:0 10px}select,button{padding:0 6px}button{min-width:76px}
+}
+@media(max-width:359px){
+  nav{gap:4px}label{padding:0 6px}select,button{padding:0 3px}button{min-width:68px}label,button,p{font-size:14px}
+}
+@media(max-height:480px){
+  main{padding-block:max(20px,env(safe-area-inset-top)) max(6px,env(safe-area-inset-bottom))}
+  p{position:fixed;top:max(8px,env(safe-area-inset-top));left:0;width:100%;font-size:14px}
+}
 </style>
 <canvas aria-label="Animated shoreline. Drag to disturb the water."></canvas>
 <output>Preparing the water…</output>
 <main hidden>
-<p>Drag through the water to stir the plankton.</p>
-<nav><select aria-label="Scene" id="scene"><option>Tide</option><option>Cloud</option></select>
+<p></p>
+<nav>
+<div id="scene" role="group" aria-label="Scene">
+<label><input type="radio" name="scene" value="tide" checked>Tide</label>
+<label><input type="radio" name="scene" value="cloud">Cloud</label>
+</div>
 <select aria-label="Solver" id="solver"><option>Learned</option><option>Numerical</option></select>
 <button>Pause</button></nav>
 </main>

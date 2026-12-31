@@ -1,4 +1,4 @@
-struct Step { origin:vec2f, dest:vec2f, time:f32, force:f32, drive:f32, learned:f32 }
+struct Step { path:array<vec4f,2>, force:vec2f, time:f32, drive:f32, learned:f32 }
 @group(0) @binding(2) var coast:texture_2d<f32>;
 @group(0) @binding(3) var linear:sampler;
 @group(0) @binding(4) var<uniform> step:Step;
@@ -36,6 +36,14 @@ fn momentum(@builtin(global_invocation_id) id:vec3u) {
     let z=flux(a.z,read(i+vec2i(0,1)).x-a.x,min(d,depth(st+vec2f(0,1)/grid)));
     textureStore(dst,i,vec4f(a.x,x,z,a.w));
 }
+// Luminous wake and signed displacement from a swept contact.
+fn contact(p:vec2f, path:vec4f, force:f32)->vec2f {
+    let ab=path.zw-path.xy;
+    let delta=p-path.xy-clamp(dot(p-path.xy,ab)/max(.000001,dot(ab,ab)),0.,1.)*ab;
+    let r2=dot(delta,delta);
+    let wake=force*exp(-r2*154.);
+    return vec2f(wake,wake*.007*(1.-r2*225.));
+}
 @compute @workgroup_size(8,8)
 fn transport(@builtin(global_invocation_id) id:vec3u) {
     let i=vec2i(id.xy);
@@ -53,15 +61,14 @@ fn transport(@builtin(global_invocation_id) id:vec3u) {
     let div=a.y-l.y+a.z-b.z;
     let t=step.time;
     let stir=n(p*7.+vec2f(.25,.5)*t);
-    let ab=step.dest-step.origin;
-    let delta=p-step.origin-clamp(dot(p-step.origin,ab)/max(.000001,dot(ab,ab)),0.,1.)*ab;
-    let r2=dot(delta,delta);
-    let wake=step.force*exp(-r2*154.);
+    var stirForce=vec2f(0.);
+    if(step.force.x>0.) { stirForce=contact(p,step.path[0],step.force.x); }
+    if(step.force.y>0.) { stirForce+=contact(p,step.path[1],step.force.y); }
     let edge=min(st,1.-st)*grid;
     let absorb=.998-.18*(1.-smoothstep(1.,28.,min(edge.x,edge.y)));
     let swell=(sin(t*4.1+p.x*1.8)+.63*sin(t*5.7-p.x*3.4))*(.00036+.0011*step.drive);
     let tide=select(0.,swell,step.drive>0.)*exp(-sq((p.y-6.65+.24*sin(p.x*2.1))*7.));
-    let h=(a.x-div+tide+wake*.007*(1.-r2*225.))*absorb;
+    let h=(a.x-div+tide+stirForce.y)*absorb;
     let velocity=(a.yz+vec2f(l.y,b.z))*.5/max(.03,d);
     // Semi-Lagrangian transport, lateral mixing and finite emission lifetime.
     let current=vec2f(.022,-.035)+stir.xy*(.061+.17*a.w);
@@ -71,7 +78,7 @@ fn transport(@builtin(global_invocation_id) id:vec3u) {
     let agitation=abs(div)+.16*length(a.yz);
     let flash=smoothstep(.00048,.0048,agitation)*.038*(1.-smoothstep(4.98,5.98,p.y));
     let fleck=clamp(.68+stir.z*.88+n(p*26.+t*.23).w*.87,.06,1.4);
-    let bloom=mix(advected,spread,.115)*.986+fleck*(flash+wake*.235);
+    let bloom=mix(advected,spread,.115)*.986+fleck*(flash+stirForce.x*.235);
     // Trapped air forms on the compressing side of a crest and in shallow
     // run-up. Backtrace with the local discharge, then let the bubbles burst.
     let dx=vec2f(1.,0.)/grid;

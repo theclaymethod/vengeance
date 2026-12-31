@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Wet asphalt · Vengeance</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#070e17;color:#fff;font:16px system-ui;color-scheme:dark}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:ew-resize;-webkit-touch-callout:none}
+main{position:fixed;inset:auto 0 0;text-align:center;padding:48px 10px max(16px,env(safe-area-inset-bottom));background:linear-gradient(transparent,#050912ed);pointer-events:none}
+p{margin:0 0 6px;text-shadow:0 1px 4px black;font-weight:500}
+nav{display:flex;align-items:center;justify-content:center;gap:12px}
+button,select,input{pointer-events:auto;touch-action:manipulation;min-height:46px;font:inherit;cursor:pointer}
+button,select{min-width:78px;padding:0 10px;border-radius:12px;border:1px solid #ffffff65;background:#0e1622ef;color:inherit}
+#replay{display:grid;place-items:center;min-width:46px;padding:0}
+:focus-visible{outline:2px solid #ffd094;outline-offset:3px}
+button:active{background:#253449}
+nav span{display:flex;align-items:center;gap:10px}input{accent-color:#ffd094;margin:0;width:min(22vw,200px)}
+output{position:fixed;inset:45% 8px auto;text-align:center}
+#slow{min-width:52px}#slow[aria-pressed=true]{background:#ffd094;color:#181108}
+@media(max-width:780px){nav{gap:7px;flex-wrap:wrap}button,select{min-width:72px;padding:0 6px}p{font-size:14px}input{width:min(43vw,200px)}nav span{display:flex;flex-basis:100%;justify-content:center;align-items:center;gap:12px}main{padding-top:20px}}
+@media(max-width:359px){main{padding-inline:4px}nav{gap:4px}button,select{padding:0 3px;min-width:66px}#slow,#replay{min-width:44px}}
+@media(max-height:460px){main{padding-block:16px max(4px,env(safe-area-inset-bottom))}p{display:none}nav span{flex-basis:auto}input{width:14vw}}
+</style>
+<canvas tabindex="0" aria-label="Drag near the horizon or use arrow keys to steer. Touch the road to move water."></canvas>
+<output>Preparing the road…</output>
+<main hidden>
+<p></p>
+<nav><span><select id="car" aria-label="Approaching car"><option value="fastback">Fastback</option><option value="saloon">Saloon</option><option value="hatch">Hatch</option><option value="touring">Touring</option></select> Rain <input type="range" aria-label="Rain intensity" min="0" max="100" value="81"></span>
+<select id="view" aria-label="View"><option>Street</option><option>Water depth</option><option>Flow</option><option>Road relief</option></select>
+<button id="slow" aria-label="Slow motion" aria-pressed="false">1×</button>
+<button id="pause">Pause</button>
+<button id="replay" aria-label="Replay from the start" title="Replay from the start">
+<svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg></button></nav>
+</main>
+<script type="module" src="road.js"></script>
+</html>

@@ -4,8 +4,9 @@ From the Vengeance root, run `python3 -m http.server 17907 --bind 127.0.0.1`.
 Open [Tide](http://127.0.0.1:17907/examples/tide/) in a WebGPU browser.
 Everything loads locally. If reduced motion is on, press **Resume** first.
 
-Drag across the near water and let go. The glow travels with the current
-and fades. Select **Cloud** and drag the light. Pause the cloud to compare
+Tap the near water or drag with one or two fingers. Lift either finger to
+let its trail drift and fade while the other keeps stirring. Tap **Cloud**
+and tap or drag to place the light, even while paused. Pause the cloud to compare
 **Learned** and **Numerical** on the same density field. Switching Tide
 changes future steps and keeps the current water state. For a controlled
 comparison start two instances from rest with identical input.
@@ -45,7 +46,12 @@ so only the visible scene advances.
   Use `drive` from 0 (no incoming waves) to 1. The default is 0.7.
 - Pass a fresh `[x,z]` in metres, x from −6 to 6 and z from 0 to 8.
   Use null on release and change the stroke ID on each press.
-  A tap must span at least one simulation tick.
+  Keep a tap pending until at least one simulation tick has elapsed.
+- For two contacts pass `strokes: [first, second]` instead of `point` and
+  `stroke`. Each slot is null or `{point, stroke, start}`. The optional
+  `start` is where the contact first landed, so a fast swipe can be drawn
+  even if it ends before the first tick. Keep slot indices stable until
+  release, including when the other slot is empty.
 - `state` is a 576 × 384 RGBA16Float texture. R is surface displacement,
   GB are face discharges per tick, A is emission strength (can exceed 1).
   UV is `[x/12 + 0.5, z/8]`. Foam is separate at `foam[layer]`.
