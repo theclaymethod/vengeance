@@ -32,6 +32,8 @@ Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and ope
 - [Deformation](http://127.0.0.1:17907/examples/deformation/) · Pull and bend paper and titanium sheets with shared offsets. [Source](examples/deformation/)
 - [Tidal glaze](http://127.0.0.1:17907/examples/relief/) · Compare a Blood reference and typed neural shader under moving light. [Source](examples/relief/)
 - [Changing the glaze](http://127.0.0.1:17907/examples/metal-fit/) · Refit 80 roughness coefficients on Apple Silicon and compare Metal vs. Core ML. [Source](examples/metal-fit/)
+- [SDF Singularity](http://127.0.0.1:17907/examples/sdf-singularity/) · Race five rivals through five worlds joined by spherical gates. [Source](examples/sdf-singularity/)
+- [Wormhole Tokyo](http://127.0.0.1:17907/examples/wormhole-tokyo/) · Light two beacons in Kyoto, then fly through the sphere into Tokyo. [Source](examples/wormhole-tokyo/)
 
 Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud, Wet asphalt, Paper Alchemy, Deformation, Tidal glaze, and Changing the glaze demonstrate reusable Relic passes and baked fields. Sibling and hosted showcase demos (Arrow over Black Sand, Pocket Tokyo, Pillars of Creation, Sunspire Citadel, and Metropolis) are linked from [`examples/catalog.json`](examples/catalog.json) and [`examples/README.md`](examples/README.md) without copying their engines into this repository.
 

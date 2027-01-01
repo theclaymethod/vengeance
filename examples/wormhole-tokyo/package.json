@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ui-sdk/core": "0.1.0-beta.26",
+    "@ui-sdk/web": "0.1.0-beta.26"
+  },
+  "scripts": {
+    "build": "bun build controls.js --minify --outfile=controls.bundle.js",
+    "dev": "bun run build && python3 -m http.server 8974 --bind 127.0.0.1"
+  }
+}

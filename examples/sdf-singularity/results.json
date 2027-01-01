@@ -1,0 +1,265 @@
+{
+  "bundleBytes": {
+    "index.html": {
+      "raw": 2085,
+      "gzip": 871
+    },
+    "lighting.bin": {
+      "raw": 1088,
+      "gzip": 1027
+    },
+    "race.js": {
+      "raw": 10376,
+      "gzip": 5341
+    },
+    "scene.wgsl": {
+      "raw": 31643,
+      "gzip": 12331
+    },
+    "style.css": {
+      "raw": 3475,
+      "gzip": 1378
+    },
+    "total": {
+      "raw": 48667,
+      "gzip": 20948
+    }
+  },
+  "compression": "gzip -n -9 per file",
+  "runs": [
+    {
+      "contexts": [
+        "webgpu"
+      ],
+      "raster": 0,
+      "adapter": "apple",
+      "mode": 1,
+      "canvas": [
+        1920,
+        1080
+      ],
+      "crossings": [
+        379,
+        803,
+        1226,
+        1649,
+        2074
+      ],
+      "browser": "159.0.8154.113",
+      "hardware": "Apple M1 Max",
+      "errors": [],
+      "frames": 2119,
+      "fps": 60.00232,
+      "maxMs": 16.8,
+      "over25": 0,
+      "gpuSamples": 2119,
+      "meanGpuMs": 6.279,
+      "medianGpuMs": [
+        6.029,
+        3.342,
+        0.328,
+        1.18,
+        0.655
+      ],
+      "p95GpuMs": 8.782,
+      "gateMaxMs": [
+        16.7,
+        16.7,
+        16.7,
+        16.8,
+        16.8
+      ],
+      "boundaryPairs": [
+        {
+          "differentBytes": 0,
+          "peak": 0
+        },
+        {
+          "differentBytes": 0,
+          "peak": 0
+        },
+        {
+          "differentBytes": 0,
+          "peak": 0
+        },
+        {
+          "differentBytes": 0,
+          "peak": 0
+        },
+        {
+          "differentBytes": 0,
+          "peak": 0
+        }
+      ]
+    },
+    {
+      "contexts": [
+        "webgpu"
+      ],
+      "raster": 0,
+      "adapter": "apple",
+      "mode": 1,
+      "canvas": [
+        1080,
+        1920
+      ],
+      "crossings": [
+        380,
+        804,
+        1227,
+        1650,
+        2075
+      ],
+      "browser": "159.0.8154.113",
+      "hardware": "Apple M1 Max",
+      "errors": [],
+      "frames": 2119,
+      "fps": 60.00249,
+      "maxMs": 16.8,
+      "over25": 0,
+      "gpuSamples": 2119,
+      "meanGpuMs": 7.816,
+      "medianGpuMs": [
+        7.406,
+        3.932,
+        0.459,
+        1.573,
+        1.114
+      ],
+      "p95GpuMs": 11.862,
+      "gateMaxMs": [
+        16.8,
+        16.8,
+        16.8,
+        16.8,
+        16.7
+      ],
+      "boundaryPairs": [
+        {
+          "differentBytes": 0,
+          "peak": 0
+        },
+        {
+          "differentBytes": 0,
+          "peak": 0
+        },
+        {
+          "differentBytes": 0,
+          "peak": 0
+        },
+        {
+          "differentBytes": 0,
+          "peak": 0
+        },
+        {
+          "differentBytes": 0,
+          "peak": 0
+        }
+      ]
+    },
+    {
+      "contexts": [
+        "webgpu"
+      ],
+      "raster": 0,
+      "adapter": "apple",
+      "mode": 0,
+      "canvas": [
+        1920,
+        1080
+      ],
+      "crossings": [
+        380,
+        804,
+        1227,
+        1650,
+        2075
+      ],
+      "browser": "159.0.8154.113",
+      "hardware": "Apple M1 Max",
+      "errors": [],
+      "frames": 2119,
+      "fps": 60.00249,
+      "maxMs": 16.8,
+      "over25": 0,
+      "gpuSamples": 2119,
+      "meanGpuMs": 6.473,
+      "medianGpuMs": [
+        6.357,
+        3.736,
+        0.0,
+        1.376,
+        1.049
+      ],
+      "p95GpuMs": 8.723,
+      "gateMaxMs": [
+        16.7,
+        16.7,
+        16.8,
+        16.8,
+        16.7
+      ]
+    }
+  ],
+  "showcase": {
+    "frames": 2100,
+    "crossings": [
+      369,
+      793,
+      1216,
+      1640,
+      2064
+    ],
+    "start": 57.69087194118178,
+    "end": 2195.977171134406,
+    "time": 35.983333333332574,
+    "fps": 60,
+    "size": [
+      1080,
+      1920
+    ],
+    "audio": false,
+    "sha256": "6e12dbe86c1321b3a424c2b6090bd61a725f4018814bd7e4d95b3c65742f319a",
+    "minLuma": 60.4528,
+    "maxLuma": 150.505,
+    "blackFrames": 0,
+    "faststart": true,
+    "gateLuma": [
+      [
+        81.4204,
+        83.7068,
+        86.859,
+        89.6572,
+        93.3276
+      ],
+      [
+        113.548,
+        118.454,
+        123.017,
+        123.813,
+        103.773
+      ],
+      [
+        75.8153,
+        77.4637,
+        78.516,
+        77.9406,
+        76.0769
+      ],
+      [
+        110.208,
+        109.482,
+        108.815,
+        108.142,
+        107.434
+      ],
+      [
+        84.7926,
+        85.0442,
+        85.5896,
+        85.9968,
+        86.4763
+      ]
+    ]
+  }
+}

@@ -178,6 +178,24 @@
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/metal-fit",
       "requires": "./.scratch/metal-fit/result.json",
       "setup": "Fit this one on your Mac first. The steps are in its source."
+    },
+    {
+      "id": "sdf-singularity",
+      "title": "SDF Singularity",
+      "summary": "Race five rivals for three laps, diving through spherical gates from one world into the next.",
+      "alt": "A white hover racer chases rivals under red torii gates on a rain-soaked canyon road.",
+      "thumb": "./examples/thumbs/sdf-singularity.webp",
+      "embed": "./examples/sdf-singularity/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/sdf-singularity"
+    },
+    {
+      "id": "wormhole-tokyo",
+      "title": "Wormhole Tokyo",
+      "summary": "Light two beacons in Kyoto, then fly through the sphere into Tokyo.",
+      "alt": "A glass sphere in a lantern-lit Kyoto shrine path holds a neon Tokyo street.",
+      "thumb": "./examples/thumbs/wormhole-tokyo.webp",
+      "embed": "./examples/wormhole-tokyo/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/wormhole-tokyo"
     }
   ],
   "hero": [

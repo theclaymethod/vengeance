@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="description" content="Race through five procedurally generated worlds. Zero imported 3D models." />
+  <title>SDF Singularity</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="style.css" />
+  <canvas tabindex="-1" aria-label="Hover racer. Steer with A and D. Airbrake with Q and E. Hold Space to boost. R restarts."></canvas>
+  <main hidden>
+    <div id="steer"><span>Drag to steer, flick to drift</span></div>
+    <header>
+      <strong id="place"></strong>
+      <button id="recenter" hidden>Recenter</button>
+      <button id="restart">Restart</button>
+      <button id="settings" aria-expanded="false">Settings</button>
+    </header>
+    <div class="camera"><span id="fps"></span>
+      <div class="sun">
+        Noon<input type="range" id="sun" value="0" aria-label="Time of day" title="Time of day ([ and ])" />Lanterns
+      </div>
+      <button id="shutter" popovertarget="exposure">Shutter</button>
+    </div>
+    <div id="exposure" popover role="group" aria-label="Camera effects">
+      <label for="shutterPreset">Motion blur</label>
+      <select id="shutterPreset">
+        <option value="">Original</option>
+        <option value="0">Off · 0°</option>
+        <option value="90">Crisp · 90°</option>
+        <option value="180">Cinematic · 180°</option>
+        <option value="270">Smooth · 270°</option>
+        <option value="360">Full · 360°</option>
+        <option value="custom">Custom</option>
+      </select>
+      <input type="range" id="shutterSlider" min="0" max="360" value="180" aria-label="Shutter angle" />
+      <div class="angle">
+        <input type="number" id="shutterDegrees" min="0" max="360" step="any" placeholder="Auto" inputmode="decimal" aria-label="Shutter angle in degrees" />°
+      </div>
+      <p hidden>Reduced motion is on. Motion blur is off.</p>
+      <label for="bloom">Bloom <output id="bloomValue" for="bloom">100%</output></label>
+      <input type="range" id="bloom" min="0" max="200" value="100" />
+    </div>
+    <div class="times">
+      <span id="world"></span>
+      <span id="lap"></span>
+      <span id="best"></span>
+      <span id="split" role="status"></span>
+    </div>
+    <div id="power"></div>
+    <div class="speed"><span id="speed"></span> KM/H</div>
+    <nav aria-label="Race controls">
+      <div role="group" aria-label="Lighting">
+        <label><input type="radio" name="lighting" id="neural" checked />Neural lighting</label>
+        <label><input type="radio" name="lighting" id="direct" />Direct</label>
+      </div>
+      <div role="group" aria-label="Steering">
+        <label><input type="radio" name="steering" id="pilot" checked />Auto-pilot</label>
+        <label><input type="radio" name="steering" id="drive" />Drive</label>
+      </div>
+      <button id="seed">New track</button>
+      <button id="sound" aria-pressed="false">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 9h4l5-4v14l-5-4H3Z"/>
+          <path id="mute" d="m16 10 5 5m0-5-5 5"/>
+          <path id="waves" d="M16 9q3 3 0 6m3-9q6 6 0 12"/>
+        </svg>
+        Sound
+      </button>
+      <button id="tilt" aria-pressed="false" hidden>Tilt steer</button>
+    </nav>
+    <aside>
+      <button id="drift">Drift</button>
+      <button id="boost">Boost</button>
+    </aside>
+    <footer>
+      <span id="takeover">Press ← or → to take over &nbsp; · &nbsp; Hold Space to boost</span>
+      <span id="keys">A/D steer · Q/E carve · Space boost · R restart</span>
+    </footer>
+  </main>
+  <div id="message" role="alert">Starting engines…</div>
+  <script type="module" src="race.js"></script>
+</html>

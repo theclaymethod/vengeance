@@ -1,0 +1,10 @@
+{
+  "name": "sdf-singularity",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "bun build.js",
+    "dev": "python3 -m http.server 8947 --bind 127.0.0.1"
+  }
+}

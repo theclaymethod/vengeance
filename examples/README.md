@@ -21,6 +21,8 @@ The machine-readable directory lives in [`catalog.json`](catalog.json).
 | [Deformation](deformation/) | Pull and bend paper and titanium sheets with shared offsets and live light inspection. | [README](deformation/README.md) |
 | [Tidal glaze](relief/) | Drag light across a Blood reference and a typed neural shader, inspecting normal, height, and roughness maps. | [README](relief/README.md) |
 | [Changing the glaze](metal-fit/) | Refit 80 roughness coefficients in Tidal Glaze on Apple Silicon and compare Metal against Core ML. | [README](metal-fit/README.md) · run `examples/metal-fit/run.sh` first |
+| [SDF Singularity](sdf-singularity/) | Race five rivals through five worlds joined by spherical gates. | [README](sdf-singularity/README.md) |
+| [Wormhole Tokyo](wormhole-tokyo/) | Light two beacons in Kyoto, then fly through the sphere into Tokyo. | [README](wormhole-tokyo/README.md) |
 
 ## Sibling and hosted showcase demos
 

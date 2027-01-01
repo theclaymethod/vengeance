@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>Singularity</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #0b1019;
+        color: #fff;
+        font:
+          16px -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100dvh;
+        touch-action: none;
+        cursor: crosshair;
+      }
+      main {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        background: linear-gradient(#02081588, transparent 20%, transparent 80%, #02081586);
+        padding: clamp(17px, 3.5vw, 48px);
+        text-shadow: 0 1px 5px #0007;
+      }
+      h1 {
+        font:
+          500 clamp(21px, 2.4vw, 38px)/1.2 Georgia,
+          serif;
+        margin: 0 0 9px;
+        letter-spacing: -0.035em;
+      }
+      p {
+        font-size: 14px;
+        line-height: 1.5;
+        margin: 0;
+      }
+      nav {
+        position: absolute;
+        bottom: 5%;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        white-space: nowrap;
+        pointer-events: auto;
+      }
+      button {
+        border: 1px solid #fff5;
+        border-radius: 24px;
+        padding: 13px 21px;
+        background: #0b1019b0;
+
+        color: white;
+        font:
+          550 15px -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+        cursor: pointer;
+        touch-action: manipulation;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+        min-height: 46px;
+      }
+      @media (hover: hover) {
+        button:hover {
+          background: #ffffff36;
+        }
+      }
+      button:active,
+      #lamp[aria-pressed='true'],
+      button:focus-visible {
+        background: #fff;
+        color: #111;
+      }
+      #dive {
+        background: #fff5df;
+        color: #201908;
+        border-color: transparent;
+      }
+      #dive:hover {
+        background: white;
+      }
+      output {
+        position: absolute;
+        bottom: calc(5% + 58px);
+        left: 5%;
+        width: 90%;
+        text-align: center;
+        font-size: 15px;
+        text-shadow: 0 1px 4px black;
+      }
+      aside {
+        position: absolute;
+        top: clamp(17px, 3.5vw, 48px);
+        right: clamp(17px, 3.5vw, 48px);
+        text-align: right;
+        pointer-events: auto;
+      }
+      aside button {
+        padding: 9px 15px;
+        font-size: 14px;
+      }
+      aside div {
+        margin-top: 7px;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      #lamp svg,
+      #forward svg {
+        vertical-align: -4px;
+        margin-right: 5px;
+      }
+      #lamp[aria-pressed='true'] {
+        background: #ffdc97;
+        color: #311807;
+      }
+      #forward {
+        display: none;
+        touch-action: none;
+      }
+      @media (pointer: coarse), (max-width: 680px) {
+        main {
+          padding: max(22px, env(safe-area-inset-top)) 18px 0;
+          background: linear-gradient(#020815b8, transparent 28%, transparent 72%, #020815b8);
+        }
+        h1 {
+          font-size: clamp(21px, 6.3vw, 30px);
+          margin-bottom: 4px;
+        }
+        aside {
+          position: static;
+          margin-top: 12px;
+          text-align: left;
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          width: fit-content;
+        }
+        aside div {
+          margin: 0;
+          font-size: 12px;
+        }
+        aside button {
+          padding: 8px 13px;
+        }
+        nav {
+          width: min(94%, 436px);
+          bottom: max(22px, calc(env(safe-area-inset-bottom) + 12px));
+          justify-content: center;
+          gap: 6px;
+        }
+        button {
+          padding: 12px clamp(9px, 3vw, 16px);
+          font-size: 14px;
+          min-height: 48px;
+        }
+        #forward {
+          display: inline-block;
+          min-width: 74px;
+          background: #fff5df;
+          color: #201908;
+        }
+        #forward:active {
+          background: #ffdc97;
+        }
+        #dive {
+          background: #0b1019b0;
+          color: #fff;
+          border-color: #fff5;
+        }
+        output {
+          bottom: max(86px, calc(env(safe-area-inset-bottom) + 76px));
+          font-size: 14px;
+        }
+      }
+      @media (max-width: 365px) {
+        #lamp svg,
+        #forward svg {
+          display: none;
+        }
+        #forward {
+          min-width: 52px;
+        }
+        button {
+          padding-inline: 9px;
+          font-size: 13px;
+        }
+      }
+      @media (max-height: 495px) {
+        main {
+          padding-top: 10px;
+        }
+        aside {
+          position: absolute;
+          top: 10px;
+          right: 16px;
+          margin: 0;
+        }
+        nav {
+          bottom: 10px;
+        }
+        output {
+          bottom: 66px;
+        }
+      }
+      #error {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        width: min(90%, 480px);
+        text-align: center;
+        white-space: pre-wrap;
+        line-height: 1.5;
+        font-size: clamp(18px, 3.5vw, 22px);
+      }
+      #error[hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas
+      aria-label="Singularity. Move with WASD. Drag to look. Approach or click both beacons."
+    ></canvas>
+    <main hidden>
+      <h1></h1>
+      <p></p>
+      <aside>
+        <ui-button
+          ><button id="path" title="Switch rendering path">Neural Portal</button></ui-button
+        >
+        <div id="stats"></div>
+      </aside>
+      <output></output>
+      <nav>
+        <ui-button
+          ><button id="lamp" title="Toggle lantern (L)" aria-pressed="false">
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M9 6V4a3 3 0 0 1 6 0v2M5 9l3-3h8l3 3H5Zm2 0-1 10h12L17 9M5 22h14M12 12v4"
+              /></svg
+            >Lantern
+          </button></ui-button
+        >
+        <ui-button id="fly"><button>Auto-Fly</button></ui-button>
+        <ui-button><button id="dive">Dive Wormhole</button></ui-button>
+        <ui-button
+          ><button id="forward">
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linejoin="round"
+            >
+              <path d="M12 3 3 21l9-5 9 5Z" /></svg
+            >Fly
+          </button></ui-button
+        >
+      </nav>
+    </main>
+    <div id="error" role="status">Preparing Singularity…</div>
+    <script type="module" src="controls.bundle.js"></script>
+    <script type="module" src="game.js"></script>
+  </body>
+</html>
