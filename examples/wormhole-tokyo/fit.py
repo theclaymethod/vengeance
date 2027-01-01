@@ -9,6 +9,7 @@ from mlx import nn
 from mlx import optimizers as optim
 
 root = Path("assets")
+FACE = 2048  # Matches faceSize in renderer.js.
 rng = np.random.default_rng(817)
 mx.random.seed(817)
 
@@ -116,7 +117,7 @@ class Lens(nn.Module):
 
 
 def lens(i):
-    cube = np.fromfile(f".scratch/cube{i}.rgba", "u1").reshape(6, 1024, 1024, 4)
+    cube = np.fromfile(f".scratch/cube{i}.rgba", "u1").reshape(6, FACE, FACE, 4)
     size = 768
     y, x = np.mgrid[:size, :size]
     disk = (np.column_stack([x.ravel(), y.ravel()]) + 0.5) * 2 / size - 1
@@ -125,8 +126,8 @@ def lens(i):
     r = radius.clip(0, 1)
     # Same lens as direction() in scene.wgsl. Magnify the axial cone so
     # the sphere at the far end of the street stays legible at a distance.
-    t = np.clip((r - 0.12) / 0.38, 0, 1)
-    theta = (0.62 + 0.32 * t * t * (3 - 2 * t)) * r - 0.44 * np.log(1 - 0.993 * r**2)
+    t = np.clip((r - 0.2) / 0.5, 0, 1)
+    theta = (0.3 + 0.64 * t * t * (3 - 2 * t)) * r - 0.44 * np.log(1 - 0.993 * r**2)
     d = np.column_stack([az * np.sin(theta[:, None]), np.cos(theta)])
     x, y, z = d.T
     face = np.argmax(abs(d), axis=1)
@@ -134,7 +135,9 @@ def lens(i):
     major = d[k, face]
     f = face * 2 + (major < 0)
     uv = np.stack([[-z, -y], [z, -y], [x, z], [x, -z], [x, -y], [-x, -y]])[f, :, k]
-    u, v = np.clip(512 * (1 + uv / abs(major[:, None])) - 0.5, 0, 1022.999).T
+    u, v = np.clip(
+        FACE / 2 * (1 + uv / abs(major[:, None])) - 0.5, 0, FACE - 1.001
+    ).T
     a, b = u.astype(int), v.astype(int)
     dx, dy = (u - a)[:, None], (v - b)[:, None]
 

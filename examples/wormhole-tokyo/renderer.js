@@ -78,7 +78,7 @@ export async function engine(canvas, mode, onLost) {
   }
   const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
   const baking = mode === 'bake'
-  const faceSize = 1024
+  const faceSize = 2048
   let path = baking || mode === 'dual' ? 'dual' : 'neural'
   const repeat = device.createSampler({
     minFilter: 'linear',

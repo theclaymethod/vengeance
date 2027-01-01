@@ -216,6 +216,12 @@ fn line(q:vec2f,width:f32)->f32{
    color+=vec3f(.12,.21,.33)*specular(n,normalize(vec3f(-.38,.94,.45)),eye,rough);
    if ground{color*=1.-.67*smoothstep(2.89,4.29,abs(p.x));}
    if i==1{
+     // Shopfront spill across the junction. Only the wet road gets a highlight.
+     for(var j=0;j<2;j++){
+       let spill=select(vec3f(-1.7,2.1,30.6),vec3f(5.3,2.,30.6),j==1)-p;
+       let s=normalize(spill);
+       color+=vec3f(1.,.66,.33)*(9./(3.+dot(spill,spill)))*(base*max(0.,dot(n,s))+select(0.,specular(n,s,eye,rough),ground));
+     }
      let t=clamp((4.33-c.eye.z)/max(.001,-eye.z),0.,dist);
      let pos=c.eye-eye*t;
      let steam=beam(-eye,dist,vec3f(2.97,0,4.33),normalize(vec3f(-.15,1,.035)),.74)
@@ -269,11 +275,26 @@ fn line(q:vec2f,width:f32)->f32{
    }
    if i<2 && p.y>1.8 {color*=.62+.38*smoothstep(.12,.24,fract(p.y*42.));}
  }else if v.mat==5.{
-   let glyph=textureSampleLevel(glyphs,linearFilter,vec2f((v.base.x+round(v.base.z))/6.,v.base.y),0);
+   let glyph=textureSampleLevel(glyphs,linearFilter,vec2f((v.base.x+round(v.base.z))/7.,v.base.y),0);
    color=pow(glyph.rgb,vec3f(2.2))*2.61;
  }else if v.mat==10.{
    let grid=line(p.zy*select(vec2f(3.,5.),vec2f(1.64,1.21),i==1),.042);
    color=v.base*(.21+.31*height)*(.11+.89*noise(p.zy*vec2f(.71,.64)))*(1.-.97*grid);
+ }else if v.mat==12.{
+   // One box per building. Hash each pane for occupancy, hue and blinds.
+   let wall=select(p.xy,p.zy,abs(normal.x)>.5)/vec2f(1.24,1.62);
+   let block=floor(p.z*.1)*17.+floor(v.base.x*900.);
+   let room=floor(wall)+block;
+   let pane=abs(fract(wall)-vec2f(.5,.54))-vec2f(.35,.29);
+   let soft=.0016*dist;
+   let glass=(1.-smoothstep(-soft,soft,max(pane.x,pane.y)))*step(abs(normal.y),.5);
+   let lit=step(.36,hash(room))*(.35+.65*hash(room+5.3));
+   let blind=.55+.45*smoothstep(.2,.75,fract(wall.y)+.5*hash(room+2.7)-.25);
+   let mullion=smoothstep(.012,.03,abs(fract(wall.x)-.5));
+   let hue=mix(vec3f(1.,.53,.19),select(vec3f(.25,.62,1.),vec3f(1.,.2,.42),hash(room+8.8)>.6),step(.68,hash(room+3.1)));
+   color=mix(color+v.base*vec3f(.16,.2,.34),hue*1.9*lit*blind*mullion+vec3f(.008,.014,.027),glass);
+ }else if v.mat==13.{
+   color=v.base*(1.45+.35*height);
  }
  for(var j=0;j<2;j++){
    let b=vec3f(5.24*f32(j)-2.62,1.44,1.15);
@@ -305,7 +326,7 @@ fn fitted(d:vec3f)->vec3f{
  var hi=1.;
  for(var i=0;i<12;i++){
    let r=.5*(lo+hi);
-   let angle=mix(.62,.94,smoothstep(.12,.5,r))*r-.44*log(1.-.993*r*r);
+   let angle=mix(.3,.94,smoothstep(.2,.7,r))*r-.44*log(1.-.993*r*r);
    if angle<theta {lo=r;} else {hi=r;}
  }
  return radiance(d.xy*(.5*(lo+hi)/max(.00001,length(d.xy))));

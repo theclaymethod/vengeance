@@ -43,7 +43,9 @@ export function build(id) {
     tiles = 8,
     metal = 9,
     shoji = 10,
-    canopy = 11
+    canopy = 11,
+    facade = 12,
+    display = 13
   function tri(a, b, c, col, mat = 0) {
     let n = unit(cross(sub(b, a), sub(c, a)))
     for (let p of [a, b, c]) verts.push(...p, ...n, ...col, mat)
@@ -246,6 +248,28 @@ export function build(id) {
       }
     }
   }
+  // The last atlas column holds a horizontal label turned on its side.
+  function placard(x, y, z, w, h, side, index, turned = false) {
+    for (const [u, v] of [
+      [0, 0],
+      [0, 1],
+      [1, 0],
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ])
+      verts.push(
+        x - side * (u - 0.5) * w,
+        y + (0.5 - v) * h,
+        z,
+        0,
+        0,
+        side,
+        ...(turned ? [v, 1 - u] : [u, v]),
+        index,
+        sign,
+      )
+  }
   function alley() {
     for (const s of sides) {
       const neon = s > 0 ? red : blue
@@ -323,29 +347,7 @@ export function build(id) {
           y = 4.95 + rand() * 1.1
         box(x, y, z + 0.68, 1.04, 3.23, 0.23, black, metal)
         const index = ((j + 6 + (s > 0 ? 1 : 0)) % 3) + (s > 0 ? 3 : 0)
-        for (const side of sides) {
-          for (const [u, v] of [
-            [0, 0],
-            [0, 1],
-            [1, 0],
-            [1, 0],
-            [0, 1],
-            [1, 1],
-          ]) {
-            verts.push(
-              x - side * (u - 0.5),
-              y + (0.5 - v) * 3.19,
-              z + 0.68 + side * 0.13,
-              0,
-              0,
-              side,
-              u,
-              v,
-              index,
-              sign,
-            )
-          }
-        }
+        for (const side of sides) placard(x, y, z + 0.68 + side * 0.13, 1, 3.19, side, index)
         for (const h of [y - 1.2, y + 1.2])
           rod([x, h, z + 0.68], [s * 4.73, h, z + 0.68], 0.068, black)
         // Louvered air conditioning unit and utility cabinets.
@@ -367,6 +369,151 @@ export function build(id) {
       const knot = (k) => [k, height + k * slope * 0.24 + k * k * 0.061, z + 0.09 * k]
       for (let k = -5; k < 5; k++) rod(knot(k), knot(k + 1), 0.016, black, metal, 4)
     }
+    junction()
+  }
+  // The cross street runs from z = 26 to 32. Everything past it closes the
+  // view down the alley, which is all the Kyoto sphere shows from a distance.
+  function junction() {
+    const front = 32
+    const white = [0.95, 0.86, 0.66]
+    function tower(x0, x1, z, depth, high, tint) {
+      const x = (x0 + x1) / 2,
+        w = x1 - x0
+      box(x, high / 2, z + depth / 2, w, high, depth, tint, facade)
+      box(x, high + 0.18, z + depth / 2, w + 0.24, 0.36, depth + 0.24, black, metal)
+      const tank = x + w * (rand() * 0.4 - 0.2)
+      pillar(tank, high + 0.3, z + 1.4, 0.62, 1.5, 0.62, 12, basalt, metal)
+      rod([tank + 1, high, z + 1], [tank + 1, high + 3.4, z + 1], 0.05, black)
+      box(tank + 1, high + 3.4, z + 1, 0.2, 0.2, 0.2, red, display)
+    }
+    for (let x = -2.7; x < 3; x += 0.9)
+      box(x, 0.012, 28.1, 0.46, 0.024, 2.3, mul(ivory, 0.2), display)
+    box(0, 0.09, front - 0.45, 40, 0.18, 0.9, basalt)
+
+    // Corner shop: a lit room behind glazing bars, shelves and an awning.
+    const left = -4.6,
+      right = 1.2,
+      mid = (left + right) / 2,
+      width = right - left
+    box(mid, 1.6, front + 2.6, width, 3.2, 0.1, mul(white, 0.62), display)
+    box(mid, 3.04, front + 1.3, width, 0.08, 2.6, white, display)
+    box(mid, 3.66, front + 1.5, width, 1.16, 3.2, [0.2, 0.05, 0.035], tiles)
+    for (const x of [left, right]) box(x, 1.6, front + 1.3, 0.16, 3.2, 2.7, cedar, wood)
+    box(mid, 0.3, front, width, 0.42, 0.14, cedar, wood)
+    for (let k = 0; k <= 6; k++)
+      box(left + (k * width) / 6, 1.7, front, 0.075, 2.7, 0.09, black, metal)
+    box(mid, 2.28, front, width, 0.06, 0.09, black, metal)
+    const goods = [red, blue, paper, [0.12, 0.7, 0.22], white, [0.9, 0.24, 0.5]]
+    for (const [z, rows] of [
+      [front + 0.75, [0.62, 1.02]],
+      [front + 2.2, [0.8, 1.28, 1.76, 2.24]],
+    ])
+      for (const y of rows) {
+        box(mid, y - 0.03, z, width - 0.5, 0.045, 0.42, black, metal)
+        for (let x = left + 0.45; x < right - 0.4; x += 0.2) {
+          const h = 0.16 + rand() * 0.18
+          const shade = goods[Math.floor(rand() * goods.length)]
+          box(x, y + h / 2, z, 0.15, h, 0.2, mul(shade, 0.3 + rand() * 0.4), display)
+        }
+      }
+    for (let k = 0; k < 15; k++) {
+      const a = left + (k * width) / 15,
+        b = left + ((k + 1) * width) / 15
+      const shade = k % 2 ? mul(ivory, 0.75) : [0.5, 0.035, 0.03]
+      quad(
+        [a, 3.06, front],
+        [b, 3.06, front],
+        [b, 2.7, front - 1],
+        [a, 2.7, front - 1],
+        shade,
+        display,
+      )
+      box((a + b) / 2, 2.6, front - 1, b - a, 0.22, 0.03, shade, display)
+    }
+    placard(mid, 3.64, front - 0.13, 3.5, 1.08, -1, 6, true)
+    box(mid, 3.64, front - 0.06, 3.62, 1.16, 0.1, black, metal)
+    for (const x of [-4.2, 0.8]) lantern(x, 2.2, front - 1.1, 0.23, [1, 0.105, 0.025])
+    for (const [x, tint] of [
+      [1.72, blue],
+      [2.48, red],
+    ]) {
+      box(x, 0.98, front + 0.1, 0.72, 1.84, 0.6, mul(tint, 0.5), display)
+      box(x, 1.28, front - 0.22, 0.58, 0.92, 0.04, white, display)
+      for (let k = 0; k < 12; k++)
+        box(
+          x - 0.2 + (k % 4) * 0.135,
+          1.02 + Math.floor(k / 4) * 0.28,
+          front - 0.26,
+          0.08,
+          0.19,
+          0.03,
+          goods[k % 4],
+          display,
+        )
+    }
+
+    // Neighbours along the cross street, each with a lit ground floor.
+    for (const [a, b, h, tint, glow] of [
+      [-24, -15, 17, [0.12, 0.13, 0.17], blue],
+      [-15, -9.4, 12, [0.2, 0.13, 0.11], paper],
+      [-9.4, -4.7, 8.6, [0.1, 0.13, 0.17], blue],
+      [3, 7.6, 10.4, [0.19, 0.12, 0.12], paper],
+      [7.6, 14, 15, [0.11, 0.12, 0.16], red],
+      [14, 24, 19, [0.16, 0.14, 0.14], paper],
+    ]) {
+      tower(a, b, front, 6, h, tint)
+      const c = (a + b) / 2,
+        w = b - a
+      box(c, 1.5, front - 0.05, w - 0.7, 2.1, 0.1, mul(glow, 0.5), display)
+      for (let x = a + 0.35; x < b; x += 0.72)
+        box(x, 1.5, front - 0.12, 0.07, 2.2, 0.08, black, metal)
+      box(c, 2.86, front - 0.35, w - 0.4, 0.14, 0.7, mul(glow, 0.8), display)
+    }
+    for (const [x, y, index] of [
+      [-5.3, 5.4, 1],
+      [3.6, 5.2, 4],
+      [6.9, 5.9, 3],
+      [-8.7, 5.6, 0],
+    ]) {
+      box(x, y, front - 0.45, 1.04, 3.23, 0.23, black, metal)
+      placard(x, y, front - 0.58, 1, 3.19, -1, index)
+    }
+
+    // Two skyline rows. Distance fog separates them from the street.
+    for (const [z, row] of [
+      [
+        41,
+        [
+          [-20, 16],
+          [-13.5, 13],
+          [-7.5, 18],
+          [-2.2, 11.5],
+          [2.6, 20],
+          [8.2, 14],
+          [14, 21],
+          [21, 15],
+        ],
+      ],
+      [
+        50,
+        [
+          [-23, 29],
+          [-15.5, 34],
+          [-9, 24],
+          [-3.8, 31],
+          [1.2, 26],
+          [6.6, 37],
+          [13, 28],
+          [20, 33],
+        ],
+      ],
+    ])
+      for (let k = 0; k < row.length - 1; k++)
+        tower(row[k][0], row[k + 1][0] - 0.5, z, 4, row[k][1], [
+          0.09 + rand() * 0.07,
+          0.1 + rand() * 0.04,
+          0.14 + rand() * 0.06,
+        ])
   }
   function grotto() {
     // Closed, eroded rock masses. Average adjacent tangents before shading to

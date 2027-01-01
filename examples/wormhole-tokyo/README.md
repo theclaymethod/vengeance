@@ -17,6 +17,8 @@ For a static mount, run `bun run build` and serve `index.html`, `controls.bundle
 
 ## Crossing a gate
 
+From Kyoto, the distant sphere shows a narrow cone about 7.4 degrees either side of its axis, which lands entirely on the far end of Tokyo's alley. A cross street closes that end with a lit corner shop, neighbouring shopfronts and two rows of towers. Each tower is one box. The shader hashes its lit windows.
+
 The neural path samples one fitted entrance field from a distance. Between 7 and 4.6 metres from the sphere center it blends into the full-resolution live destination. Both views use the same camera rays. Dual geometry uses the live view throughout. Neither path renders another portal inside the destination.
 
 The two mouths meet at antipodal points. Movement splits at the sphere intersection and carries the remaining step into the other world. Release the movement keys at the seam to stay there. Looking around does not select a different gate while you are in the throat.
@@ -27,7 +29,7 @@ Two reusable slots hold the active and adjacent 3,156-byte INT8 lighting network
 
 ## Measurements
 
-Chrome 159.0.8154.113 with Apple Metal at 1920 × 1080. The benchmark samples distant views. The two paths converge to the same live render near the horizon.
+These figures predate Tokyo's junction, which adds 6,068 triangles to that world. Chrome 159.0.8154.113 with Apple Metal at 1920 × 1080. The benchmark samples distant views. The two paths converge to the same live render near the horizon.
 
 | Path | FPS | Mean GPU time | Draws | Destination draws |
 | --- | ---: | ---: | ---: | ---: |

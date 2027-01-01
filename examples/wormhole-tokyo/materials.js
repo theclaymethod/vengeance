@@ -37,7 +37,7 @@ export function relief(size) {
 }
 
 export function shopSigns() {
-  const canvas = new OffscreenCanvas(6 * 160, 512)
+  const canvas = new OffscreenCanvas(7 * 160, 512)
   const g = canvas.getContext('2d')
   g.font = 'bold 114px "Hiragino Sans", sans-serif'
   g.textAlign = 'center'
@@ -53,5 +53,14 @@ export function shopSigns() {
     for (const [j, char] of [...label].entries())
       g.fillText(char === 'ー' ? '丨' : char, x + 80, 260 + 117 * (j - (label.length - 1) / 2))
   }
+  g.translate(6 * 160, 512)
+  g.rotate(-Math.PI / 2)
+  g.fillStyle = '#ffe9c4'
+  g.fillRect(0, 0, 512, 160)
+  g.fillStyle = '#c3141c'
+  g.fillRect(0, 0, 512, 14)
+  g.fillRect(0, 146, 512, 14)
+  g.font = 'bold 80px "Hiragino Sans", sans-serif'
+  g.fillText('まちかど商店', 256, 84)
   return g.getImageData(0, 0, canvas.width, canvas.height)
 }
