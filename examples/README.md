@@ -26,7 +26,6 @@ Use the clean, silent 1920×1080 MP4s as Pulse trailer sources. `clips.json` lis
 
 | Example | Summary | Notes |
 |---|---|---|
-| [Cairnmaw](destruction/) | Drive a stone giant through a city and bring down towers. | [README](destruction/README.md) |
 | [Tide](tide/) | Stir the shoreline and watch bioluminescent trails drift between rocks. | [README](tide/README.md) |
 | [Wet asphalt](asphalt/) | Steer through rain, switch cars, and pause to inspect tire wakes and reflections over a learned roadbed. | [README](asphalt/README.md) |
 | [Pool](pool/) | Make ripples, go underwater, and compare neural caustics against a traced reference. | [README](pool/README.md) |

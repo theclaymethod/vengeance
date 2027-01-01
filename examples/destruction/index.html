@@ -3,32 +3,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Relic · Cairnmaw</title>
+<title>Relic · Mech impact</title>
 <style>
-body{margin:0;background:#151219;color:#fff;font:16px system-ui;height:100dvh;overflow:hidden;user-select:none;-webkit-user-select:none}
-canvas{position:absolute;width:100%;height:100%;touch-action:none}
-header{position:fixed;top:max(16px,env(safe-area-inset-top));left:20px;pointer-events:none;text-shadow:0 1px 8px #000a}
-h1{margin:0;font-size:28px;letter-spacing:-.01em}
-p{margin:2px 0 0}
-output{position:fixed;inset:40% 24px auto;text-align:center;z-index:1}
-nav{position:fixed;left:50%;translate:-50% 0;bottom:max(14px,env(safe-area-inset-bottom));display:flex;gap:4px;padding:5px;background:#14111acc;border-radius:16px;width:max-content;max-width:calc(100% - 16px);box-sizing:border-box}
-button{font:600 14px system-ui;color:inherit;border:0;background:none;border-radius:11px;min-height:48px;padding:4px 14px;cursor:pointer;touch-action:manipulation}
-button:hover{background:#ffffff1c}
-button small{display:block;font-weight:400;font-size:12px;opacity:.65}
-:focus-visible{outline:2px solid #fff;outline-offset:-2px}
-#move{position:fixed;bottom:calc(max(14px,env(safe-area-inset-bottom)) + 66px);left:0;right:0;text-align:center;font-size:13px;pointer-events:none;text-shadow:0 1px 6px #000}
-.touch{display:none}
-@media (pointer:coarse){.touch{display:inline}.keys,button small{display:none}button{padding:4px 11px}}
+body{margin:0;background:#101114;color:white;font:18px system-ui;display:grid;place-items:center;height:100dvh}
+canvas{width:100%;height:100%;position:absolute;touch-action:none}
+output{z-index:1;padding:24px;text-align:center}
+nav{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));box-sizing:border-box;max-width:calc(100% - 32px);padding:0 18px 0 6px;background:#111b;border-radius:24px;color:white}
+nav:not([hidden]){display:flex;gap:2px;align-items:center}
+button{font:500 14px system-ui;color:inherit;border:none;background:none;cursor:pointer;min-width:64px;height:44px;padding:0;touch-action:manipulation}
+input{width:320px;min-width:0;height:44px;margin:0 0 0 6px;accent-color:white;cursor:ew-resize}
+:focus-visible{outline:2px solid white;outline-offset:-4px;border-radius:24px}
 </style>
-<canvas aria-label="A towering stone colossus rampaging through a city"></canvas>
-<header><h1>Cairnmaw</h1><p id="score" aria-live="polite"></p></header>
-<output></output>
-<p id="move"><span class="keys">WASD to walk, drag to look around, scroll to zoom</span><span class="touch">Drag the left side to walk, the right side to look</span></p>
-<nav aria-label="Attacks">
-<button data-attack="swipe">Swipe<small>Click or J</small></button>
-<button data-attack="stomp">Stomp<small>Space</small></button>
-<button data-attack="tail">Tail<small>E</small></button>
-<button data-attack="roar">Roar<small>R</small></button>
-<button id="rebuild">Rebuild<small>New city</small></button>
-</nav>
+<canvas aria-label="Armored mech striking a glass and concrete tower"></canvas><output></output>
+<nav aria-label="Playback"><button id="replay">Replay</button><button id="play">Pause</button><input type="range" min="0" max="5" step="0.001" value="0" aria-label="Time in seconds"></nav>
 <script type="module" src="app.js"></script>

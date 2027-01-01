@@ -1,7 +1,6 @@
 {
   "asphalt": ["asphalt", 300, "", "Track approaching headlamps and pull focus to the puddle"],
   "cascade": ["cascade", 300, "?fixed", "Orbit the collision of the two particle waves"],
-  "destruction": ["destruction", 360, "?fixed", "Arc around Cairnmaw through a swipe, stomp and tail strike"],
   "forest-trail": ["forest-trail", 300, "?film", "Track the truck from the flank into its muddy wake"],
   "maverick": ["maverick", 510, "?replay", "Chase the jet down the canyon into afterburner"],
   "maverick-rear": ["maverick", 300, "?replay", "Look back across the ridges as the jet climbs"],

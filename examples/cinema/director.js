@@ -15,7 +15,6 @@
   const $ = s => document.querySelector(s)
   const ready = {
     cascade: () => window.scene,
-    destruction: () => window.kaiju,
     'forest-trail': () => window.forestFrame,
     maverick: () => window.ready,
     'maverick-rear': () => window.ready,
@@ -55,13 +54,6 @@
       case 'maverick': case 'maverick-rear':
         if (shot === 'maverick-rear') window.view = {azimuth: .45 - .93 * ease, elevation: .17, distance: 38, aim: -7, fov: 43}
         await advance(frame ? 1 : 0)
-        break
-      case 'destruction':
-        kaiju.camera.orbit = .82 - .96 * ease
-        if (frame === 65) kaiju.begin('swipe')
-        if (frame === 142) kaiju.begin('stomp')
-        if (frame === 235) kaiju.begin('tail')
-        kaiju.advance(1/60, {move: 1, turn: .12 * Math.sin(t)})
         break
       case 'origami':
         $('input').value = Math.round(1000 * ease)
