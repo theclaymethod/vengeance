@@ -7,6 +7,13 @@ description: "Develop Relic PBR materials with self-shadowed parallax occlusion 
 
 Build with `./build.sh` in the checkout. Put Node, Pulse with `capture relic`, ffprobe, and WebGPU-capable Chrome on the capture machine. Use `./relic` here or the installed `relic` command in an initialized project.
 
+## Required for every scene climb and evaluation
+
+1. **Freeze the copied base before changing it.** Pin the source revision and assets. Use the original WebGPU implementation or a verified 1-for-1 WebGPU port as `ref_hi`. Record the build, simulation inputs, seed, timestep, camera and lighting path, resolution, device and reference frames. Require zero WebGL contexts and the Phase A depth and silhouette checks. If the source is unavailable for reuse or parity fails, report the blocker and stop. A recreated scene cannot stand in for the original.
+2. **Remove one subsystem at a time.** Replay the same inputs for the intact reference, the excised version, the analytic or tiled baseline and every INT8 candidate. Run **840 → 1,104 → 2,088 → 3,848 → 4,920 B** for each evaluated mode. Keep the training budget and held-out sequence fixed. Save requested budgets and actual encoded bytes separately. A repeated model at two budget caps counts as one model.
+3. **Use Mode 2 when real-time work limits fidelity.** Keep `ref_hi` frozen. Generate aligned offline targets from the same initial conditions and forcing. Use MPM/FEM for deformable solids and contact, FLIP for liquids, or high-samples-per-pixel path tracing for lighting. Save solver settings, sample counts, units and frame alignment with `ref_super`. Train the residual or super-resolution field using only inputs available at runtime. Hold out whole trajectories or lighting paths. Score against both references separately.
+4. **Keep a comparable record even when the network loses.** For each variant record the source revision, changed subsystem, mode, target, actual bytes, held-out frame PSNR and SSIM, GPU p50/p95 ms, frame count, WebGL context count and failures. Measure moving scenes on the same device outside capture. Attach a synchronized top-bottom movie with `ref_hi` above the selected candidate. If none passes, show the best failed candidate and label the failure. Missing rungs, measurements or video make the evaluation incomplete. Promotion is a separate decision.
+
 ## Set the material standard before fitting
 
 “I want everything to look like PBR Materials with hyperrealistic Parallax Occlusion Mapping”
@@ -21,7 +28,7 @@ Compare the same close and grazing views with relief off and on, then move the l
 ./relic autoresearch --target light --budget 1024 --trials 2 --max-seconds 5 --out dist/light
 ```
 
-The command saves the certified bundle and `autoresearch.json`, then runs Pulse once, including when the baseline wins. Each budget in a sweep gets its own movie. Do not write a capture script, dispatch an agent, or invoke Pulse again after success. Capture runs outside the search time limit and needs no `--emit` flag.
+The command saves the certified bundle and `autoresearch.json`, then runs Pulse once, including when the baseline wins. Each budget in a sweep gets its own movie. Do not repeat a successful field capture. The separate paired scene movie below is still required. Capture runs outside the search time limit and needs no `--emit` flag.
 
 Relic uses Pulse’s `winner` preset from `~/dev/pulse/launch/relic/capture.mjs`. For another checkout set `PULSE_RELIC_CAPTURE` to that script’s absolute path. Pulse owns the preset in `launch/relic/MANIFEST.yaml` and writes `capture.json` alongside the movie. Relic checks the movie’s SHA-256 against this receipt. CLI-only installations without the default script use `pulse capture relic` directly and produce the movie without the preset receipt. A failed or explicitly configured missing preset stops the command.
 
@@ -59,7 +66,7 @@ Read from the reports under `.scratch/` on 2027-01-01. Nothing was re-run. The f
 2. **Keep the sharp lobe analytic and fit only the broad scattering.** With `// relic: tile-residual`, wet clay reached 53.0 dB (field) and 52.0 dB (browser frame) at 2,088 B.
 3. **Check the rendered frame, not only the field.** The same wet-clay fit without `tile-residual` scored 53.0 dB on the field and 23.8 dB on the frame. Its tiled teacher also scored 23.9 dB, so the sampling schedule was at fault.
 4. **Fit a linear baseline before training a network.** On foam denoising, a 216 B linear filter matched the INT8 networks up to 4,704 B. A float width-64 network tied too (24.22 against 24.24 dB), so change the features or filter structure before adding bytes.
-5. **Start at 2,088 B and climb only for a visible gain.** In Fissure, Corsavento and foam, larger rungs bought little or nothing on screen.
+5. **Use 2,088 B as a comparison point within the full ladder.** In Fissure, Corsavento and foam, larger rungs bought little or nothing on screen.
 6. **Report FPS with its percentile and motion state.** Give p50 and p95, paused or moving, machine and load.
 
 | Run | Headline figure and what it means | What beat or limits it |
@@ -105,7 +112,7 @@ Require `webgl_contexts=0` on both. Keep the reference on top. Take timings from
 
 ## 1. Automated High-Fidelity → Minimal Neural Reduction (Ablation + Autoresearch Hill-Climb)
 
-Never guess a minimal neural architecture up front—you will either underfit the look or over-budget bytes into INT8 quantization noise. Always reduce **top-down from a frozen high-fidelity reference** through structured one-subsystem ablations paired with `autoresearch`, then walk down the byte-budget Pareto ladder until parity breaks.
+Never guess a minimal neural architecture up front—you will either underfit the look or over-budget bytes into INT8 quantization noise. Always reduce **top-down from a frozen high-fidelity reference** through structured one-subsystem ablations paired with `autoresearch`, then run the complete ascending byte-budget ladder.
 
 ### Phase A: Exact 1-for-1 Baseline First (`ref_hi` Lock)
 1. **Never re-author a reference scene from scratch by eye.** Rebuilding a scene visually introduces silent scale, FoV, unit, and camera drift (e.g., turning a full-size car into a 1/10 RC toy) and invalidates every downstream perceptual metric.
@@ -118,22 +125,22 @@ Never guess a minimal neural architecture up front—you will either underfit th
 ### Phase B: One-Subsystem-at-a-Time Ablation + Autoresearch Replacement
 Rank heavy subsystems from **highest GPU/VRAM cost downward** (e.g., multi-bounce GI → volumetric octaves → micro-relief/LUT atlases → advection solver steps). Use the **Preset Playbook Table (Section 3)** instead of blind search. For **one subsystem `S_i` at a time**:
 1. **Ablate & Split:** Strip `S_i` from the real-time shader into its preset analytic `base_i(p)` (direct lobes, primary visibility, Beer-Lambert extinction) and isolate `S_i` as `teacher_i(p)` over normalized `p ∈ [0, 1]^4` (Section 4).
-2. **Replace via `autoresearch`:** Time the matched tiled calculation first. If it leaves room for improvement, fit the broad residual at 2,088 B with `--trials 24 --max-seconds 60`. Only try 3,848 B and then 4,920 B for a visible defect that survives the analytic split.
+2. **Replace via `autoresearch`:** Time the matched tiled calculation first. Fit the broad residual at every Phase C budget before choosing a candidate.
 3. **Gate Against `ref_hi`:** Enforce the **Hard Binary Gates & Worst-Defect Gate `D ≤ 1.0`** (Section 2) plus full-scene visual diff against `ref_hi` (`relic verify`).
    - *If parity fails:* Do **not** proceed to `S_{i+1}`. Lift the offending discontinuity into `base_i(p)` / `// --- residual ---`, raise `rw ∈ [0.4, 0.8]` for peak defects, or route 1–4 worst 4×4 cells with `bake --min-psnr --max-ms`.
 4. **Lock & Cascade:** Keep `S_i`'s **INT8-decoded** output active when training downstream coupled subsystem `S_{i+1}` (Section 9 co-evolution) so quantization errors never compound silently.
 
-### Phase C: Find the smallest passing model
-Once every ablated subsystem passes parity, walk down the preset step-down path (and `8160 B` only when `4920 B` fails `D ≤ 1.0`) until the next rung breaks parity, then **lock the Pareto knee**:
+### Phase C: Measure the complete ladder
+Run this sweep inside Phase B for each subsystem. Additional budgets are optional and cannot replace a required measurement.
 
 ```sh
-# 1) Compare the starting model with a smaller candidate.
-for B in 2088 1104; do
+# 1) Hold the teacher and search limits fixed.
+for B in 840 1104 2088 3848 4920; do
   relic autoresearch --target material --teacher teachers/S_i.wgsl \
     --budget $B --trials 24 --max-seconds 60 --out dist/S_i_b$B
 done
 
-# 2) Probe the 840 B (w=20) floor + 4x4 hybrid exact_mask curve on Metal
+# 2) Separate light example for Metal planning only.
 relic bake --target light --min-psnr 42 --max-ms 0.5 --coarse-grid 6 --out dist/S_i_plan
 ```
 
@@ -152,11 +159,11 @@ relic bake --target light --min-psnr 42 --max-ms 0.5 --coarse-grid 6 --out dist/
 Enter **Mode 2** either intentionally (to upgrade visual realism past the original real-time shader) or **automatically** when `PSNR(teacher_tiled, ref_hi) < 35 dB` or Mode 1 economics fails (`p95(MLP) ≥ 0.8 × p95(replaced)`):
 1. **Upgrade / Lock the Target (`ref_hi` or `ref_super`):** Starting from the exact 1-for-1 `ref_hi` geometry/camera/scale lock, either train directly on `ref_hi` (if `teacher_tiled` failed the 35 dB ceiling) or crank an offline teacher past real-time limits—real multi-bounce raycasting, high-step volumetric scattering, path-traced GI at **1–5 FPS offline**. Keep tiled inputs as conditioning and preserve the analytic `base(p)` split + 4D input normalization.
 2. **Bake Down to 60 FPS INT8:** Run `autoresearch` + `bake` directly against `ref_hi`/`ref_super` targets (`teacher_tiled` warm-start only, annealed to `0`) and ship the **lowest-`L_q` passing rung** holding `D ≤ 1.0` and ≥ 60 FPS (`GPU_ms_p95 ≤ 16.67 ms`; soft target `≤ 14.0 ms`).
-3. **Eval Comparison Protocol (`skill-eval-loop`):** Test **two-stage** (lock 1-for-1 Parity `ref_hi` Pareto winner first, then run Super-Resolution `ref_super` Pareto) vs. **direct Super-Resolution** (skip `ref_hi` neural lock, bake straight from `ref_super`) across the **6-scene suite** so `skill-eval-loop` determines the winning path empirically. Score both paths with the unified gates (Section 2), final `D` against `ref_super`, GPU `p95` ms, total bytes, and wall-clock bake time.
+3. **Eval Comparison Protocol (`skill-eval-loop`):** Test **two-stage** (lock 1-for-1 Parity `ref_hi` Pareto winner first, then run Super-Resolution `ref_super` Pareto) vs. **direct Super-Resolution** (keep the original reference lock and train directly on `ref_super` without a neural warm start) across the **6-scene suite** so `skill-eval-loop` determines the winning path empirically. Score both paths with the unified gates (Section 2), final `D` against `ref_super`, GPU `p95` ms, total bytes, and wall-clock bake time.
 
 ### Required Visual Deliverable (Every Ablation Handoff)
 Every ablation or super-resolution handoff **must** include:
-1. **Top-bottom Before/After comparison video:** original/reference (`ref_hi` or original shader) on **top**, Relic neural winner on **bottom** (same camera path, exposure, and frame pacing).
+1. **Top-bottom Before/After comparison video:** original/reference (`ref_hi` or original shader) on **top**, selected candidate on **bottom** (same camera path, exposure, and frame pacing).
 2. **Compact diff-stats table:** `bytes`, `GPU ms (p95)`, `FPS`, and `D` / `FLIP` / `SSIM` (plus PSNR as diagnostic only).
 
 ---
@@ -200,7 +207,7 @@ $$D = \max\!\left(\frac{\text{FLIP}_{p99}}{0.15},\ \frac{\text{worst\_5\%\_64x64
 - **Final selection rule:** Select $\arg\min \mathcal{L}_q(\text{held-out})$ across **all candidates (including analytic & LUT baselines)** subject to: all Hard Binary Gates, `D ≤ 1.0`, `t_p95 ≤ 16.67 ms` (`≤ 14.0 ms` when strict jitter margin is required), and `L_q(held-out) ≤ L_q(teacher_tiled)` in Mode 1. **Ship the best analytic candidate if no neural candidate qualifies.**
 
 ### Pareto Frontier & Knee
-- Score the byte/speed/quality frontier by **normalized 3D hypervolume** over **`(log2(bytes), GPU_ms_p95, D)`** across **`4920 B → 2088 B → 1104 B → 840 B`** (add `8160 B` when `4920 B` fails `D ≤ 1.0` or in `ref_super` mode).
+- Score the byte/speed/quality frontier by **normalized 3D hypervolume** over **`(log2(bytes), GPU_ms_p95, D)`** across **`840 B → 1104 B → 2088 B → 3848 B → 4920 B`** (add `8160 B` when `4920 B` fails `D ≤ 1.0` or in `ref_super` mode).
 - **Default winner selection (Highest-Quality-at-60-FPS):** pick the **lowest `L_q` / `D`** among all passing candidates holding **`GPU_ms_p95 ≤ 16.67 ms`** (preferring `≤ 14.0 ms` headroom). Record the smallest passing rung with `D ≤ min(1, D_best + 0.05)` only as the optional compact knee for multi-pass stacks.
 
 ### `312 B` Multi-Lighting Adapters Eval
@@ -215,7 +222,7 @@ $$D = \max\!\left(\frac{\text{FLIP}_{p99}}{0.15},\ \frac{\text{worst\_5\%\_64x64
 
 ## 3. Predetermined Optimization Paths & Subsystem Presets
 
-Start at 2,088 B. Use the historical budgets below for comparison when a visible defect warrants a larger model.
+The historical budgets below describe prior runs. Always measure the complete Phase C ladder.
 
 | Subsystem | Default `base(p)` Split | Historical budget | Empirical `f` `[L..R]` | Data-Sampling Preset | Step-Down Path |
 |---|---|---:|---|---|---|
@@ -242,15 +249,15 @@ Start at 2,088 B. Use the historical budgets below for comparison when a visible
 
 ### Step 2: Classify the Domain & Pick Starting Bounds
 Start from the **Preset Playbook Table (Section 3)**, then cross-check Section 5 (measured bounds) and Section 8 (full 12-class taxonomy) to select initial `(budget, f, strategy)`:
-- **Smooth lighting / fluid advection** (`light`, `sim`) -> `f ∈ [2, 3]`, start at 2,088 B and compare 3,848 B if needed.
-- **Volumetric / subsurface / ocean scattering** (`clouds`, `sss`, `ocean`) -> `f = 3`, start at 2,088 B.
-- **Sharp micro-relief / specular / high-frequency BRDF** (`material`, anisotropic relief) -> `f ∈ [5, 6]` at `w ≤ 60` (`f = 8` only at `w = 80`), isolate sharp highlights first and start the residual at 2,088 B.
+- **Smooth lighting / fluid advection** (`light`, `sim`) -> `f ∈ [2, 3]`, run the full ladder.
+- **Volumetric / subsurface / ocean scattering** (`clouds`, `sss`, `ocean`) -> `f = 3`, run the full ladder.
+- **Sharp micro-relief / specular / high-frequency BRDF** (`material`, anisotropic relief) -> `f ∈ [5, 6]` at `w ≤ 60` (`f = 8` only at `w = 80`), isolate sharp highlights first and sweep the residual over the full ladder.
 
 ### Step 3: Run GEPA-Style Pareto Sweep (Quality × Bytes × GPU ms)
 Do **not** optimize a single scalar at one budget. Map the frontier with bounded searches and a separate planning pass:
 ```sh
-# 1) Map quality vs. byte budget (compact knee -> sweet spot -> ceiling)
-for B in 2088 4920 8192; do
+# 1) Measure all five budget caps.
+for B in 840 1104 2088 3848 4920; do
   relic autoresearch --target material --teacher teachers/my_field.wgsl \
     --budget $B --trials 24 --max-seconds 60 --out dist/sweep_b$B
 done
@@ -260,8 +267,8 @@ relic bake --target light --min-psnr 42 --max-ms 0.5 --coarse-grid 6 --out dist/
 ```
 
 ### Step 4: Stopping Conditions (Ship Gate)
-Stop and promote a bundle when **all** hold:
-1. All **Hard Binary Gates** pass (`0` WebGL contexts, `0` hidden LUTs/weights, `ref_hi` lock verified, 600-frame GPU `p95 ≤ budget` and faster than tiled teacher) and **`D ≤ 1.0`** (Section 2).
+After the full evaluation, promote a bundle only when **all** hold:
+1. All **Hard Binary Gates** pass (`0` WebGL contexts, `0` hidden LUTs/weights, `ref_hi` lock verified, 600-frame GPU `p95 ≤ budget` and, for Mode 1, faster than the tiled teacher) and **`D ≤ 1.0`** (Section 2).
 2. Bundle is the **highest visual quality (lowest `D`)** passing rung holding **`GPU_ms_p95 ≤ 16.67 ms`** (≥ 60 FPS), with diagnostic PSNR/SSIM/`max_error` showing no boundary/corner spikes.
 3. Stacked GPU pass time stays within the 60 FPS frame budget (Section 9).
 4. Handoff attaches the **top-bottom Before/After comparison video** and **compact diff-stats table** (`bytes`, `GPU ms`, `FPS`, `D`/FLIP/SSIM).
