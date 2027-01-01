@@ -9,7 +9,7 @@ Preserve the trailing slash on `examples/asphalt/` or serve its `index.html`.
 The page resolves shader and model URLs relative to the document. Keep these
 files under the same base path.
 
-- `examples/asphalt/` needs index.html, road.js, traffic.js, wheels.js,
+- `examples/asphalt/` needs index.html, road.js, traffic.js, bodies.js, wheels.js,
   common.wgsl, water.wgsl, traffic.wgsl and road.wgsl.
 - Its `metro/` directory needs fleet.bin, metro.wgsl and night.bin.
 - Its `relief/` directory needs vengeance.json, runtime.wasm, shader.wgsl,
@@ -99,7 +99,7 @@ Numerical by one 8-bit level. All other channels matched.
 
 ## Frame cost on Apple M1 Max
 
-Chrome WebGPU, 1280 × 720, Fastback seed 221 with dolly, fog 48 and rain 81.
+Chrome WebGPU, 1280 × 720, Fastback (`?car=fastback&seed=221`) with dolly, fog 48 and rain 81.
 Two runs in reverse order used matching 60 Hz timestamps, discarding the
 first 14 frames of each pass and retaining 192 samples per setting. Times
 include JavaScript, water and drawing through queue completion. They are

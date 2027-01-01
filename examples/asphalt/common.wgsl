@@ -2,7 +2,7 @@ struct Frame {
     size:vec2f,time:f32,rain:f32,
     steer:f32,mode:f32,poke:vec2f,tick:f32,fog:f32,lighting:f32,blur:f32,
     poses:array<vec4f,4>,profiles:array<vec4f,4>,lamps:array<vec4f,4>,motion:array<vec4f,4>,
-    cameraZ:f32,optics:f32
+    cameraZ:f32,optics:f32,trim:vec4f
 }
 @group(0) @binding(2) var relief:texture_2d<f32>;
 @group(0) @binding(3) var lin:sampler;
@@ -25,9 +25,9 @@ fn noise(p:vec2f)->f32{
 }
 // Vehicle centre (x,z), travel direction and distance. Camera looks along +z.
 fn vehiclePose(index:i32)->vec4f{return f.poses[index];}
-// Half track, half width, camera-facing overhang and belt height.
+// Half track, half width, camera-facing overhang and half wheelbase.
 fn profile(index:i32)->vec4f{return f.profiles[index];}
-fn axle(index:i32)->vec2f{return vec2f(profile(index).x,1.43);}
+fn axle(index:i32)->vec2f{return vec2f(profile(index).x,profile(index).w);}
 const amber=vec3f(1.,.354,.083);
 const white=vec3f(.49,.77,1.);
 const red=vec3f(1.,.026,.006);
@@ -54,4 +54,10 @@ fn rainEvent(tile:vec2f,cycle:f32)->vec3f{
     let seed=tile+vec2f(17.23,9.71)*(cycle%251.);
     let jitter=vec2f(hash(seed+2.87),hash(seed+43.6));
     return vec3f((tile+.04+.92*jitter)*rainPitch,hash(seed+7.31));
+}
+
+fn studioScale()->f32{return min(f.size.x/6.5,f.size.y/3.55);}
+fn studioTurn(q:vec3f)->vec3f{
+    let a=f.steer;
+    return vec3f(q.x*cos(a)+q.z*sin(a),q.y,q.z*cos(a)-q.x*sin(a));
 }

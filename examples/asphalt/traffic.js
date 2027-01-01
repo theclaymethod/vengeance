@@ -1,5 +1,5 @@
 // The four meshes, body profiles and avenue probes come from Metropolis.
-// The decoder and the per-seed vertex deformation are the original WGSL.
+import {bodies,envelope,shapeBody} from './bodies.js'
 export async function metropolis(device){
   async function asset(name){
     const response=await fetch('./metro/'+name)
@@ -22,9 +22,8 @@ export async function metropolis(device){
     const profile=new Float32Array(pack,offset+4,8)
     offset+=36
     const vertices=new Float32Array(pack,offset,count*7)
-    const mesh=upload(new Uint8Array(pack,offset,count*28),U.VERTEX)
     offset+=count*28
-    return {mesh,profile,count,vertices}
+    return {profile,count,vertices}
   })
   const size=[192,80,24],bytes=192*80*24*4
   if(offset!==pack.byteLength||field.byteLength!==bytes+560)throw Error('Invalid Metropolis assets')
@@ -42,42 +41,40 @@ export async function metropolis(device){
   const cameras=[1,-1].map(sign=>({buffer:upload(new Float32Array([0,.46*sign,route,0,0,0,1,sign]),U.UNIFORM)}))
   const url=new URLSearchParams(location.search)
   const picker=document.querySelector('#car')
+  for(const {key,label} of bodies)picker.add(new Option(label,key))
+  picker.value='aero'
   if([...picker.options].some(o=>o.value===url.get('car')))picker.value=url.get('car')
   const seed=/^\d+$/.test(url.get('seed'))?Number(url.get('seed'))>>>0:221
   const active=[]
-  const profiles=new Float32Array(16)
-  // The lamps wrap around the bumper. Average their actual vertices after
-  // the same seed deformation as the body, then mirror across the centre.
+  const profiles=new Float32Array(16),trim=new Float32Array(4)
   const lamps=new Float32Array(16)
+  const capacity=Math.max(...models.map(m=>m.count))*40
+  const meshes=Array.from({length:4},()=>device.createBuffer({size:capacity,usage:U.VERTEX|U.COPY_DST}))
   function select(){
+    const modern=bodies.findIndex(({key})=>key===picker.value)
     for(let i=0;i<4;i++){
-      const family=(picker.selectedIndex+i)%4
-      const model=active[i]=models[family]
+      const spec=modern<0?null:bodies[(modern+i)%bodies.length]
+      trim[i]=spec?bodies.indexOf(spec)+1:0
       const id=[seed,3103,1275,1324][i]
       const dir=i%2?1:-1
+      const model=shapeBody(models[spec?spec.source:(picker.selectedIndex+i)%4],spec,id)
+      const {profile,vertices:v,width,half,wheel}=model
+      active[i]={mesh:meshes[i],count:model.count}
+      queue.writeBuffer(meshes[i],0,v)
       codes[8*i+7]=id
       stream[8*i+3]=dir>0?0:Math.PI
-      proxies.set([dir,0,...model.profile],16*i+2)
+      proxies.set([dir,0,...model.proxy],16*i+2)
       meta.set([id,0,3*i,3*i+3],16*i+12)
-      // Same f32 proportions as drive.wgsl. The tread centre is halfway
-      // between the .700 and .914 m wheel edges in vehicle.h.
-      const vary=k=>{const t=Math.fround((id&65535)*Math.fround(k));return t-Math.floor(t)-.5}
-      const [width,nose,tail,belt]=model.profile
-      const scale=1+vary(.618034)*.092
-      const end=dir>0?tail:nose
-      const v=model.vertices
       let x=0,y=0,z=0,n=0
-      for(let j=0;j<v.length;j+=7){
+      for(let j=0;j<v.length;j+=10){
         if(v[j]<=0||v[j+6]!== (dir>0?104:105))continue
-        const roof=Math.max(0,v[j+1]-.97)
-        x+=v[j]*(scale-roof*vary(.236068)*.16)
-        y+=v[j+1]+roof*vary(.414214)*.32
-        z+=dir*(v[j+2]+Math.sign(v[j+2])*Math.max(0,Math.abs(v[j+2])-1.83)*vary(.732051)*.55+roof*vary(.236068)*.66)
-        n++
+        x+=v[j];y+=v[j+1];z+=dir*v[j+2];n++
       }
       if(!n)throw Error('Car mesh is missing its lamp material')
-      lamps.set([x/n,y/n,z/n,0],i*4)
-      profiles.set([.807*scale,width*scale,end+(end-1.83)*vary(.732051)*.55,belt],4*i)
+      lamps.set([x/n,y/n,z/n,wheel],i*4)
+      const bounds=envelope(v,10)
+      const end=dir>0?bounds.tail:bounds.nose
+      profiles.set([.807*width,bounds.width,end,half],4*i)
     }
   }
   select()
@@ -91,6 +88,7 @@ export async function metropolis(device){
     }
     values.set(profiles,28)
     values.set(lamps,44)
+    values.set(trim,80)
   }
   const eye=[0,.46,route]
   function update(values){
@@ -102,14 +100,15 @@ export async function metropolis(device){
     for(let i=0;i<4;i++){
       stream[i*8]=proxies[i*16]=values[12+i*4]
       stream[i*8+2]=proxies[i*16+1]=route+values[13+i*4]
-      stream[i*8+5]=values[15+i*4]/.344
+      stream[i*8+5]=values[15+i*4]/(.344*lamps[4*i+3])
     }
     queue.writeBuffer(instances,0,stream)
     queue.writeBuffer(vehicles,0,proxies)
   }
-  function draw(pass){
+  function draw(pass,studio){
     pass.setVertexBuffer(0,instances)
     active.forEach(({mesh,count},i)=>{
+      if(studio&&i)return
       pass.setVertexBuffer(1,mesh)
       pass.draw(count,1,0,i)
     })

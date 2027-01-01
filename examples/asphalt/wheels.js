@@ -18,6 +18,13 @@ export function wheelMesh(){
       }
     }
   }
+  // A dark inner wheelhouse closes the gap behind the tire. End at
+  // the sill so the liner can never extend beneath the contact patch.
+  for(let i=0;i<48;i++){
+    const pt=(j,x,r)=>[x,r*Math.sin(j*Math.PI/48),r*Math.cos(j*Math.PI/48)]
+    quad(pt(i,.64,0),pt(i,.64,.409),pt(i+1,.64,.409),pt(i+1,.64,0),6)
+    quad(pt(i,.64,.409),pt(i,.928,.409),pt(i+1,.928,.409),pt(i+1,.64,.409),6)
+  }
   // Inboard barrel, turned lip and two narrow polished shoulders.
   lathe([[.815,0],[.815,.207,recess],[.938,.207,graphite],
     [.951,.212,alloy],[.956,.216,edge],[.956,.222,graphite],

@@ -9,7 +9,7 @@ The example includes the models, shader and fleet. Playback needs no build.
 1. Switch to ¼× and watch the approaching car displace two streams of water.
    Drag near the headlights to steer within the lane. On the focused road
    the left and right arrow keys steer too. Touch the foreground to stir it.
-2. Pause and choose Fastback, Saloon, Hatch or Touring to compare the
+2. Pause and use the car menu to compare the
    first approaching car at the same instant. The other cars rotate through
    the remaining body styles. Use `?car=saloon&seed=221` to repeat a setup.
 3. Switch between Street, Water depth, Flow and Road relief.
@@ -20,6 +20,36 @@ The example includes the models, shader and fleet. Playback needs no build.
    intensity while preserving the cars' positions. Replay starts the
    drive from the beginning at the chosen rainfall and speed.
    Reduced motion opens paused.
+
+## Inspect the five new bodies
+
+Open the [turntable](http://127.0.0.1:17907/examples/asphalt/?car=aero&view=turntable&seed=221)
+or select **Turntable** in the view menu. Drag to rotate. With the canvas
+focused, nine right-arrow presses turn the initial 45° view to the side.
+Changing cars keeps the angle and scale fixed. Switch back to Street to
+see the same geometry in traffic. The default is Aero sedan. Fastback,
+Saloon, Hatch and Touring remain available.
+
+The [generator](bodies.js) sets four dimensions in metres using the published
+references below. Width is the maximum painted body span without mirrors.
+These are original body designs. The styling, lamps, glass, tire radii and
+trim are visual estimates. Only the Tesla front overhangs use published data.
+
+| Car key | Proportion reference | Length | Width | Height | Wheelbase |
+| --- | --- | ---: | ---: | ---: | ---: |
+| aero | [Tesla Model 3](https://www.tesla.com/ownersmanual/model3/en_us/GUID-56562137-FC31-4110-A13C-9A9FC6657BF0.html) | 4.720 | 1.850 | 1.440 | 2.875 |
+| cross | [Tesla Model Y Premium](https://www.tesla.com/ownersmanual/modely/en_us/GUID-1E76B638-7B12-4D9A-8767-94B7F1E92A0E.html) | 4.790 | 1.920 | 1.624 | 2.890 |
+| executive | [Mercedes-Benz S 500](https://media.mbusa.com/news/the-new-mercedes-benz-s-class-refined-in-every-detail) | 5.304 | 1.920 | 1.504 | 3.216 |
+| utility | [Chevrolet Equinox](https://news.chevrolet.com/newsroom.detail.html/Pages/news/us/en/2024/jan/0123-equinox.html) | 4.653 | 1.902 | 1.667 | 2.730 |
+| sport | [Audi Q5 SUV](https://uploads.audi-mediacenter.com/system/production/car_motorizations/1549/file_en/e1e17621438b5fef01965008385e3d79c65d1596/eTD-Audi-Q5-SUV-TFSI-e-hybrid-quattro-S_tronic-270kW_251215.pdf) | 4.717 | 1.900 | 1.644 | 2.825 |
+
+For the S-Class, US dimensions are converted to metres and rounded. For
+the Q5, height and wheelbase use midpoints of the equipment ranges.
+The generator preserves a circular zone around each axle, then fits the
+floor and overhangs separately. Seed changes adjust the roof and beltline.
+Use the same four measurements when comparing variants. Read wheelbase
+from the inner and outer longitudinal extrema of the tire mesh. A dimension
+match alone cannot verify the silhouette, so inspect the rear quarter too.
 
 ## Follow the headlights
 

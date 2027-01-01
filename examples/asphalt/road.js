@@ -55,12 +55,12 @@ async function main(){
     compute(surface,'bake'),compute(hydro,'seed'),compute(hydro,'pressure'),compute(hydro,'collect'),
     finish(format),finish('rgba16float'),createOptics(device,format),
     variants({layout:'auto',
-      vertex:{module:car,entryPoint:'car',buffers:[{arrayStride:32,stepMode:'instance',attributes:[
+      vertex:{module:car,entryPoint:'body',buffers:[{arrayStride:32,stepMode:'instance',attributes:[
         {shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'},
         {shaderLocation:2,offset:24,format:'uint32x2'}]},
-        {arrayStride:28,attributes:[
+        {arrayStride:40,attributes:[
           {shaderLocation:3,offset:0,format:'float32x3'},{shaderLocation:4,offset:12,format:'float32x3'},
-          {shaderLocation:5,offset:24,format:'float32'}]}]},
+          {shaderLocation:5,offset:24,format:'float32'},{shaderLocation:6,offset:28,format:'float32x3'}]}]},
       multisample:{count:4},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       fragment:{module:car,entryPoint:'paint',targets:[{format:'rgba16float'}]}}),
@@ -83,7 +83,7 @@ async function main(){
     usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC}).createView()
   const relief=texture([256,256])
   const sampler=device.createSampler({addressModeU:'repeat',addressModeV:'repeat',minFilter:'linear',magFilter:'linear'})
-  const values=new Float32Array(80)
+  const values=new Float32Array(84)
   const uniform=()=>({buffer:device.createBuffer({size:values.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})})
   const frame=uniform()
   const dispatch=(enc,pipeline,group,x=48,y=80)=>{
@@ -147,12 +147,12 @@ async function main(){
       depthStencilAttachment:{view:depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'discard'}})
     pass.setPipeline(paint)
     pass.setBindGroup(0,cars[offset])
-    fleet.draw(pass)
+    fleet.draw(pass,studio())
     pass.setPipeline(rims)
     pass.setBindGroup(0,wheelGroups[offset])
     pass.setVertexBuffer(0,wheels)
-    pass.draw(mesh.length/4,16)
-    if(!offset){
+    pass.draw(mesh.length/4,studio()?4:16)
+    if(!offset&&!studio()){
       pass.setPipeline(spray)
       pass.setBindGroup(0,droplets[ticks%2])
       // Tire spray, two rain populations and near-road rebound droplets.
@@ -160,6 +160,9 @@ async function main(){
     }
     pass.end()
   }
+  if(new URLSearchParams(location.search).get('view')==='turntable')view.selectedIndex=4
+  let rotation=Math.PI/4
+  const studio=()=>view.selectedIndex===4
   let stopped=matchMedia('(prefers-reduced-motion: reduce)').matches
   let rate=1,steer=0,ticks=0,last=0,raf=0,fraction=0,reset=true
   let contact=null,press=null
@@ -181,11 +184,11 @@ async function main(){
     }
   }
   function write(binding,angle=0,frameRate=0,post=false){
-    values.set([canvas.width,canvas.height,ticks/90,rain.valueAsNumber/100,steer,view.selectedIndex,
+    values.set([canvas.width,canvas.height,ticks/90,rain.valueAsNumber/100,studio()?rotation:steer,view.selectedIndex,
       ...(press??[99,99]),ticks,fog.valueAsNumber/100,lighting.selectedIndex])
-    fleet.pose(values,ticks/90,steer)
+    fleet.pose(values,studio()?0:ticks/90,steer)
     if(binding===frame){
-      values[76]=movingCamera.checked?dolly(ticks/90):0
+      values[76]=movingCamera.checked&&!studio()?dolly(ticks/90):0
       values[77]=Number(post)
       const motion=history.sample({time:ticks/90,angle,frameRate,poses:values.subarray(12,28),
         camera:[0,.46,fleet.route+values[76]]})
@@ -201,10 +204,10 @@ async function main(){
     const w=Math.max(1,Math.round(innerWidth*scale)),h=Math.max(1,Math.round(innerHeight*scale))
     const angle=shutter.value==='custom'?Math.min(360,Math.max(0,degrees.valueAsNumber||0)):+shutter.value
     const post=view.selectedIndex===0&&((focusMode.value!=='off'&&bounds(aperture)>0)||bounds(intensity)>0)
-    const moving=angle>0||post
+    const moving=!studio()&&(angle>0||post)
     if(!display||canvas.width!==w||canvas.height!==h||!!velocitySamples!==moving)resize(w,h,moving)
     if(post)optics.resize(w,h)
-    const elapsed=last&&!stopped?(now-last)*rate:0
+    const elapsed=last&&!stopped&&!studio()?(now-last)*rate:0
     const enc=device.createCommandEncoder()
     if(reset){
       dispatch(enc,seed,initial[ticks%2])
@@ -224,10 +227,10 @@ async function main(){
     }
     if(n&&contact===null)press=null
     write(frame,angle,elapsed>0&&elapsed<250?1000/elapsed:0,post)
-    if(view.selectedIndex===0){
+    if(view.selectedIndex===0||studio()){
       fleet.update(values)
       drawCars(enc,street,0)
-      drawCars(enc,mirror,1)
+      if(!studio())drawCars(enc,mirror,1)
     }
     const output=context.getCurrentTexture().createView()
     const pass=enc.beginRenderPass({colorAttachments:[{view:post?optics.target:output,loadOp:'clear',storeOp:'store'}]})
@@ -237,13 +240,15 @@ async function main(){
     pass.end()
     if(post)optics.encode(enc,output,lensSettings())
     device.queue.submit([enc.finish()])
-    if(!stopped)request()
+    if(!stopped&&!studio())request()
   }
   function move(e){
     if(contact!==e.pointerId)return
     const x=(e.clientX-innerWidth/2)/innerHeight,y=e.clientY/innerHeight-.281
     const zoom=Math.min(1,.54+.34*innerWidth/innerHeight)
-    if(view.selectedIndex)press=[x*Math.min(7.5*innerHeight/innerWidth,12),(1-e.clientY/innerHeight)*12]
+    if(studio()){
+      rotation=dragAngle+(e.clientX-dragX)*Math.PI*2/innerWidth
+    }else if(view.selectedIndex)press=[x*Math.min(7.5*innerHeight/innerWidth,12),(1-e.clientY/innerHeight)*12]
     else if(steering){
       steer=Math.max(-.52,Math.min(.65,1.7*(e.clientX/innerWidth-.5)))
       request()
@@ -252,9 +257,10 @@ async function main(){
     else press=null
     request()
   }
-  let steering=false
+  let steering=false,dragAngle=0,dragX=0
   canvas.onpointerdown=e=>{
     if(!e.isPrimary||e.button!==0)return
+    dragAngle=rotation;dragX=e.clientX
     contact=e.pointerId
     canvas.setPointerCapture(contact)
     steering=e.clientY<innerHeight*.36&&view.selectedIndex===0
@@ -269,7 +275,8 @@ async function main(){
   canvas.onkeydown=e=>{
     if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
       e.preventDefault()
-      steer=Math.max(-.52,Math.min(.65,steer+(e.key==='ArrowLeft'?-.05:.05)))
+      if(studio())rotation+=e.key==='ArrowLeft'?-Math.PI/36:Math.PI/36
+      else steer=Math.max(-.52,Math.min(.65,steer+(e.key==='ArrowLeft'?-.05:.05)))
       request()
     }
   }
@@ -277,12 +284,14 @@ async function main(){
     history.reset()
     last=0
     contact=press=null
+    canvas.setAttribute('aria-label',studio()?'Drag or use arrow keys to rotate the car.':'Drag near the horizon or use arrow keys to steer. Touch the road to move water.')
     pause.textContent=stopped?'Resume':'Pause'
     $('p').textContent=[
       stopped?'Switch lighting or adjust fog to compare this frame.':'Drag near the headlights to steer. Touch a puddle to stir it.',
       'Brighter blue shows deeper water. White marks the tires.',
       'Arrows show where the water flows. Brighter streaks move faster.',
-      'Gold shows raised pavement. Dark grooves collect water.'
+      'Gold shows raised pavement. Dark grooves collect water.',
+      'Drag to rotate. Use the arrow keys for small turns.'
     ][view.selectedIndex]
     request()
   }

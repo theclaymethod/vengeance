@@ -45,7 +45,7 @@ fn pressure(@builtin(global_invocation_id) id:vec3u){
     for(var j=0;j<4;j++){
         let car=vehiclePose(j);
         let local=q-car.xy;
-        let d=vec2f(abs(local.x)-.76,abs(local.y)-1.37);
+        let d=abs(local)-axle(j);
         let tread=1.-smoothstep(.65,1.,length(d/vec2f(.132,.185)));
         kick+=vec2f(sign(d.x*local.x)*.8,car.z*.32)*tread;
     }

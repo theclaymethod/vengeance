@@ -151,6 +151,19 @@ fn rainWaves(q:vec2f)->vec2f{
     let grain=hash(pixel.xy);
     let y=max(p.y,.001);
     let q=vec2f(p.x,focal())*(eye/y)+vec2f(0.,f.cameraZ);
+    if(f.mode==4.){
+        let xy=(uv-vec2f(.5,.445))*f.size/studioScale();
+        let local=vec2f(xy.x,(.99-xy.y)/.115);
+        let q=vec2f(local.x*cos(f.steer)-local.y*sin(f.steer),
+                    local.y*cos(f.steer)+local.x*sin(f.steer));
+        let body=textureLoad(cars,vec2i(pixel.xy),0);
+        let tire=length((abs(q)-axle(0))/vec2f(.18,.24));
+        let shadow=exp(-dot(q/vec2f(1.04,2.55),q/vec2f(1.04,2.55))*1.6);
+        let fill=.22+.68*smoothstep(.08,.66,uv.y)-.15*uv.y;
+        let ground=vec3f(.76,.82,.88)*fill*(1.-.88*shadow)*(1.-.94*exp(-tire*tire));
+        let rgb=max(vec3f(0.),ground*(1.-body.a)+body.rgb);
+        return vec4f(pow(rgb/(1.+rgb),vec3f(.4545)),1.);
+    }
     if(f.mode>0.){
         let top=vec2f((uv.x-.5)*min(7.5,12.*aspect),(1.-uv.y)*12.);
         let sample=textureSampleLevel(pool,edgeSampler,waterUV(top),0.);

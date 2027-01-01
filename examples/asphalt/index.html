@@ -41,6 +41,9 @@ details section:not(:has(option[value=manual]:checked)) label:has(#focus){displa
   main:has(details[open]){background:none}
   main:has(details[open]) :is(nav,p){visibility:hidden}
 }
+main:has(#view option:last-child:checked){background:linear-gradient(transparent,#151a20b0)}
+main:has(#view option:last-child:checked) :is(nav span:not(:first-child),#lighting,details){display:none}
+@media(max-width:540px){#car,#view,#lighting{min-width:0;max-width:32vw}}
 </style>
 <canvas tabindex="0" aria-label="Drag near the horizon or use arrow keys to steer. Touch the road to move water."></canvas>
 <output>Preparing the road…</output>
@@ -48,7 +51,7 @@ details section:not(:has(option[value=manual]:checked)) label:has(#focus){displa
 <p></p>
 <nav><span>
 <select id="car" aria-label="Approaching car"><option value="fastback">Fastback</option><option value="saloon">Saloon</option><option value="hatch">Hatch</option><option value="touring">Touring</option></select>
-<select id="view" aria-label="View"><option>Street</option><option>Water depth</option><option>Flow</option><option>Road relief</option></select>
+<select id="view" aria-label="View"><option>Street</option><option>Water depth</option><option>Flow</option><option>Road relief</option><option>Turntable</option></select>
 <select id="lighting" aria-label="Lighting" title="Moving vehicle lights"><option value="fitted">Fitted</option><option value="numerical">Numerical</option><option value="off">Off</option></select>
 </span><span>
 <label>Rain <input id="rain" type="range" aria-label="Rain intensity" min="0" max="100" value="81"></label>
