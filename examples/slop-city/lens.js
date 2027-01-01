@@ -15,7 +15,7 @@ export function packShot(shot, width, height, seconds) {
     ...shot.fog, shot.vignette,
     bloom.gain / series(bloom.spread), bloom.threshold, bloom.knee, bloom.spread,
     halation.gain / series(halation.spread), halation.threshold, halation.spread, shot.fringe,
-    ...halation.tint, 0,
+    ...halation.tint, shot.squeeze ?? 1,
     grain.amount, Math.max(1, (grain.size * height) / 1080), grain.chroma, 0,
   ])
 }

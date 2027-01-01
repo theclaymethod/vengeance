@@ -34,9 +34,19 @@ Shops, a cinema, a hotel, the terminal, kiosks and bus shelters line the route. 
 
 Choose **Swing** to launch from the car and automatically chain lines between building façades. Hold **Space** (touch **Web**) to take over, release to coast and tuck, and hold again to catch the next wall. A/D steer, W pumps and S dives. **Back to car** returns to the parked vehicle. Use `?swing` to start in the air.
 
-The swing follows the same 182 m corridor. Two 120 Hz physics substeps per 60 Hz pose update preserve tangential velocity when the line tightens. The lock ranks reachable façades by heading, steering input, distance and height. It checks the cable against building volumes and keeps the chosen point fixed until release. A spring and damper apply tension along the line, with powered take-up for low catches. The chase camera trails acceleration and banks under load. Speed widens the lens and adds peripheral blur and a vignette. The system reduced-motion setting disables these camera effects. The character uses two-link arm and leg solutions, velocity-driven lean, a procedural tuck and a trailing scarf. The street bounds and approximate vehicle roofs constrain movement. There is no free-roaming building collision or cable wrapping.
+The swing follows the same 182 m corridor. [Blood](swing/motion.blood) runs two 120 Hz physics substeps per 60 Hz game tick. It releases on the rising side of the arc as the line angles behind the player. Letting go carries the current velocity into flight. The cable bows until it takes weight. Pumping adds speed along the tangent near the bottom. The leading knee folds under load, the legs sweep through after the torso, and the free arm spreads on the fall. The module writes the articulated pose directly into the WebGPU segment buffer source. [The browser](swing.js) handles wall selection, vehicle and street contacts, and the chase camera.
 
-Open **Scene** to adjust motion blur, focus and bloom. The default retains the original speed effect while swinging. Off (0°), Crisp (90°), Cinematic (180°), Smooth (270°), Full (360°) and custom angles replace it. For example, open `/examples/slop-city/?road=neon&shutter=180`. The shutter exposes `angle / (360 × frame rate)` seconds of the last displayed frame interval. Reduced motion disables both motion effects. Optics are off by default.
+Rebuild the zero-import module with Blood 0.0.30 and `wasm-ld` from the repository root.
+
+```sh
+cd examples/slop-city/swing
+blood check && blood lint
+blood build --target wasm32-unknown-unknown --emit cdylib --opt s -o swing.wasm
+```
+
+The lock ranks reachable façades by heading, steering input, distance and height. It checks the cable against building volumes and keeps the chosen point fixed until release. A spring and damper apply tension along the line, with powered take-up for low catches. The chase camera trails acceleration and banks under load. Speed widens the lens and adds peripheral blur and a vignette. The system reduced-motion setting disables these camera effects. The character uses two-link arm and leg solutions, velocity-driven lean, a procedural tuck and a trailing scarf. The street bounds and approximate vehicle roofs constrain movement. There is no free-roaming building collision or cable wrapping.
+
+Open **Scene** to adjust motion blur, focus and bloom. The default adds peripheral blur as the car accelerates or the swing speeds up. Off (0°), Crisp (90°), Cinematic (180°), Smooth (270°), Full (360°) and custom angles replace it. For example, open `/examples/slop-city/?road=neon&shutter=180`. The shutter exposes `angle / (360 × frame rate)` seconds of the last displayed frame interval. Reduced motion disables both motion effects. Extra focus and bloom controls start off. Neon and Noir stretch bright halos horizontally.
 
 For a scripted moving shot, set these values before drawing. Distances are camera-space metres. Aperture is an artistic blur multiplier from 0 to 16.
 

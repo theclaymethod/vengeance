@@ -226,8 +226,8 @@ async function run() {
     if (path === 'signs.png') return createImageBitmap(await r.blob(), { colorSpaceConversion: 'none' })
     return path === 'drive.wgsl' ? r.text() : r.arrayBuffer()
   }
-  const [grid, shader, materials, day, night, signs, neon, noir] = await Promise.all(
-    ['avenue', 'drive.wgsl', 'materials.bin', ...optional.keys()].map(async path => {
+  const [grid, shader, materials, motion, day, night, signs, neon, noir] = await Promise.all(
+    ['avenue', 'drive.wgsl', 'materials.bin', 'swing/swing.wasm', ...optional.keys()].map(async path => {
       try {
         const asset = await load(path)
         if (optional.has(path) && path.endsWith('.bin') && !baking && asset.byteLength !== reflectionBytes)
@@ -252,6 +252,7 @@ async function run() {
   const fields = [day, night, neon, noir]
   const pack = replan(grid)
   const { draw, carData, nextBody } = await renderer($('canvas'), device, pack, shader, materials, signs, fields)
+  const swingModule = await WebAssembly.compile(motion)
   const walls = facades(pack)
   let s,
     last = 0,
@@ -262,7 +263,7 @@ async function run() {
   const brake = $('[data-key="ArrowDown"]')
   function swingMode(active) {
     keys.clear()
-    s.swing = active ? new Swing(s, walls) : null
+    s.swing = active ? new Swing(s, walls, swingModule) : null
     s.tick = Math.round(s.time / (active ? dt / 2 : dt))
     if (active) {
       s.speed = 0

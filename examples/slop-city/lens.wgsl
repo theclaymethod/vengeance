@@ -7,7 +7,7 @@ struct Shot {
  fog:vec4f,      // base density, vignette
  bloom:vec4f,    // gain, threshold, knee, spread
  halation:vec4f, // gain, threshold, spread, fringe
- tint:vec4f,     // halation colour
+ tint:vec4f,     // halation colour, horizontal bloom stretch
  grain:vec4f,    // stops, size in pixels, chroma
 }
 @group(0) @binding(0) var<uniform> shot:Shot;
@@ -54,7 +54,7 @@ fn excess(value:f32,threshold:f32,knee:f32)->f32 {
  return sum;
 }
 fn tent(map:texture_2d<f32>,uv:vec2f)->vec4f {
- let d=.75/vec2f(textureDimensions(map));
+ let d=.75*vec2f(shot.tint.w,1.)/vec2f(textureDimensions(map));
  return .25*(textureSampleLevel(map,smooth_,uv+d,0.)+textureSampleLevel(map,smooth_,uv-d,0.)+
   textureSampleLevel(map,smooth_,uv+d*vec2f(1.,-1.),0.)+textureSampleLevel(map,smooth_,uv+d*vec2f(-1.,1.),0.));
 }

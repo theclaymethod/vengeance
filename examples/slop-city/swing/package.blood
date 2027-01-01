@@ -1,0 +1,9 @@
+Package {
+    name: "swing",
+    version: "0.1.0",
+    ffi: Ffi {
+        symbols: ["advance", "pose"],
+        common: Link { ld_flags: ["--export-memory"] }
+    },
+    deps: [Dep { name: "math", source: .Blood }]
+}

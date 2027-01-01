@@ -1,0 +1,219 @@
+// Shared f64 lanes: position 0..2, velocity 3..5, anchor 6..8, active 9,
+// side 10, clock 11, length 12, age 13, steering 14, tension 15, reach 16..18,
+// reach blend 19, bank/pitch/leg sweep and rates 20..25, somersault phase 26,
+// cable load in local g 27, bottom compression 28, launch extension 29.
+fn vector(a: [f64], i: u64) -> math.DVec3 {
+    math.DVec3.new(a[i], a[i + 1], a[i + 2])
+}
+
+fn spring(mut a: [f64], i: u64, target: f64, omega: f64, h: f64) {
+    a[i + 1] += ((target - a[i]) * omega * omega - 1.52 * omega * a[i + 1]) * h
+    a[i] += a[i + 1] * h
+}
+
+// Returns 1 at a natural release. Cutting the line never adds an impulse.
+@export("advance")
+pub fn advance(mut a: [f64], h: f64, steer: f64, pump: f64, dive: f64, hold: f64) -> i32 {
+    if a.len() < 30 { return -1 }
+    let p = vector(a, 0)
+    let anchor = vector(a, 6)
+    let attached = a[9] > 0.0
+    if attached && hold == 0.0 && dive == 0.0 && p.y > 6.0 && a[26] >= 1.0 {
+        a[26] = 0.0
+    }
+    a[26] = std.num.min(1.0, a[26] + h / 0.61)
+    let held = attached && hold > 0.0
+    a[14] += (steer - a[14]) * (1.0 - std.f64.exp(-11.0 * h))
+    let edge = std.num.max(0.0, p.x.abs() - 5.0)
+    let inward = if p.x > 0.0 { -6.0 } else { 6.0 }
+    let vx = a[3] + (a[14] * 17.0 - a[3] * 2.1 - p.x * 3.2 + inward * edge * edge) * h
+    // Same acceleration on both sides of the apex. A cut preserves the tangent.
+    let gravity = if dive > 0.0 { 49.0 } else { 27.0 }
+    let v = math.DVec3.new(vx, a[4] - gravity * h, a[5] * (1.0 - 0.028 * h))
+    let force: f64 = 0.0
+    if held {
+        a[13] += h
+        let line = anchor.sub(p)
+        let dir = line.normalize_or_zero()
+        a[16] = dir.x
+        a[17] = dir.y
+        a[18] = dir.z
+        let range = line.length()
+        let rescue = std.num.clamp(10.0 - p.y - std.num.min(0.0, v.y) * 0.45, 0.0, 14.0)
+        let reel = std.num.clamp(line.z * 0.12, 0.0, 1.0) * (2.2 + rescue)
+        a[12] = std.num.max(6.0, std.num.min(range, a[12]) - reel * h)
+        // Radial spring with a one-sided damper. Reduce lateral pull for street steering.
+        force = std.num.clamp((range - a[12]) * 390.0 + 30.0 * (reel - v.dot(dir)), 0.0, 155.0)
+        v = v.add(math.DVec3.new(dir.x * 0.35, dir.y, dir.z).scale(force * h))
+        // Do work along the arc only when the cable carries weight.
+        let bottom = std.num.clamp(1.0 - line.z.abs() / 10.0, 0.0, 1.0)
+        let grip = std.num.min(1.0, force / 40.0)
+        let tangent = math.DVec3.new(0.0, -dir.z, dir.y).normalize_or_zero()
+        v = v.add(tangent.scale(grip * bottom * (16.0 + pump * 20.0) * h))
+    }
+    a[27] = force / 27.0
+    a[15] += (std.num.min(1.0, a[27] / 3.5) - a[15]) * h * 22.0
+    a[3] = v.x
+    a[4] = v.y
+    a[5] = std.num.clamp(v.z, 6.0, 36.0)
+    for i in 0..3 { a[i] += a[i + 3] * h }
+    if a[0].abs() > 7.5 {
+        a[0] = std.num.clamp(a[0], -7.5, 7.5)
+        a[3] *= -0.18
+    }
+    // Release on the upswing. At speed the same trailing angle arrives sooner.
+    let passed = a[2] - anchor.z
+    let rising = v.y > 2.0 && passed > std.num.clamp((anchor.y - a[1]) * 0.57, 7.0, 13.0)
+    let release = held && (rising || passed > 14.0 || a[13] > 2.1 || a[1] > anchor.y - 1.0)
+    let load = if held && !release { 1.0 } else { 0.0 }
+    a[19] += (load - a[19]) * h * 19.0
+    let speed = std.num.clamp(v.z / 30.0, 0.0, 1.0)
+    let phase = std.num.clamp(passed / 8.0, -1.0, 1.0)
+    let compress = a[15] * (1.0 - phase.abs()) * speed
+    a[28] += (compress - a[28]) * h * 18.0
+    let launch = (1.0 - load) * std.num.clamp(v.y / 9.0, 0.0, 1.0)
+    a[29] += (launch - a[29]) * h * 14.0
+    let lean = std.num.clamp(a[3] * 0.055 + a[14] * 0.25 + a[16] * a[15] * 0.34, -0.8, 0.8)
+    let flight = std.num.clamp(0.46 + speed * 0.24 - v.y * 0.058 + dive * 0.55, -0.45, 1.48)
+    let pitch = flight + (0.06 - 0.75 * phase - flight) * a[15]
+    spring(mut a, 20, lean, 12.0, h)
+    spring(mut a, 22, pitch, 16.0, h)
+    spring(mut a, 24, std.num.clamp(v.y * 0.044 + a[28] * 0.65, -0.55, 0.74), 11.0, h)
+    if release { 1 } else { 0 }
+}
+
+struct Frame {
+    p: math.DVec3,
+    right: math.DVec3,
+    up: math.DVec3,
+    forward: math.DVec3
+}
+
+fn Frame.at(f: Frame, x: f64, y: f64, z: f64) -> math.DVec3 {
+    f.p.add(f.right.scale(x)).add(f.up.scale(y)).add(f.forward.scale(z))
+}
+
+// Project the bend pole onto the plane perpendicular to the limb.
+fn joint(a: math.DVec3, b: math.DVec3, pole: math.DVec3, len: f64) -> math.DVec3 {
+    let d = b.sub(a)
+    let n = d.normalize_or_zero()
+    let bend = pole.sub(n.scale(pole.dot(n))).normalize_or_zero()
+    a.lerp(b, 0.5).add(bend.scale(std.f64.sqrt(std.num.max(0.0, len * len - d.length_sq() * 0.25))))
+}
+
+fn bone(mut out: [f32], mut i: u64, a: math.DVec3, b: math.DVec3, r: f32, tip: f32, color: math.Vec3) {
+    out[i] = a.x.to_f32()
+    out[i + 1] = a.y.to_f32()
+    out[i + 2] = a.z.to_f32()
+    out[i + 3] = r
+    out[i + 4] = b.x.to_f32()
+    out[i + 5] = b.y.to_f32()
+    out[i + 6] = b.z.to_f32()
+    out[i + 7] = tip
+    out[i + 8] = color.x
+    out[i + 9] = color.y
+    out[i + 10] = color.z
+    out[i + 11] = 0.0
+    i += 12
+}
+
+// Write the renderer's tapered capsule stream directly into WASM memory.
+@export("pose")
+pub fn pose(a: [f64], mut out: [f32]) -> i32 {
+    if a.len() < 30 || out.len() < 56 * 12 { return -1 }
+    let i: u64 = 0
+    let p = vector(a, 0)
+    let v = vector(a, 3)
+    let dark = math.Vec3.new(0.052, 0.09, 0.14)
+    let shell = math.Vec3.new(0.83, 0.91, 0.91)
+    let copper = math.Vec3.new(1.0, 0.32, 0.065)
+    let teal = math.Vec3.new(0.025, 0.48, 0.51)
+    let run = std.num.clamp(2.0 - p.y, 0.0, 1.0)
+    let roll = a[26]
+    let curl = std.f64.sin(3.14159265 * roll)
+    let brace = a[15] * a[19]
+    let whip = a[28]
+    let launch = a[29] * (1.0 - curl)
+    let fall = std.num.clamp(-v.y / 12.0, 0.0, 1.0) * (1.0 - brace)
+    let angle = a[22] + 6.28318530718 * roll * roll * (3.0 - 2.0 * roll)
+    let yaw = std.f64.atan2(v.x, v.z) * 0.76 + a[10] * a[19] * 0.19
+    let (sy, cy) = std.f64.sin_cos(yaw)
+    let (sa, ca) = std.f64.sin_cos(angle)
+    let up = math.DVec3.new(a[20] * cy + sa * sy, ca, sa * cy - a[20] * sy).normalize_or_zero()
+    let right = up.cross(math.DVec3.new(ca * sy, -sa, ca * cy)).normalize_or_zero()
+    let forward = right.cross(up)
+    let f = Frame { p, right, up, forward }
+    bone(mut out, mut i, f.at(0.0, -0.12, 0.0), f.at(0.0, 0.32, 0.0), 0.135, 0.208, dark)
+    bone(mut out, mut i, f.at(0.0, 0.16, -0.035), f.at(0.0, 0.35, -0.03), 0.153, 0.195, teal)
+    bone(mut out, mut i, f.at(0.0, 0.4, 0.0), f.at(0.0, 0.57, 0.04), 0.09, 0.078, dark)
+    bone(mut out, mut i, f.at(0.0, 0.57, 0.045), f.at(0.0, 0.72, 0.06), 0.14, 0.142, shell)
+    bone(mut out, mut i, f.at(0.0, 0.6, 0.063), f.at(0.0, 0.66, 0.064), 0.148, 0.15, dark)
+    bone(mut out, mut i, f.at(0.0, 0.47, 0.0), f.at(0.0, 0.49, 0.0), 0.122, 0.124, copper)
+    for k in 0..2 {
+        let s: f64 = if k == 0 { -1.0 } else { 1.0 }
+        let tail = f.at(s * 0.048, 0.47, -0.085)
+        for j in 1..=8 {
+            let t = j.to_f64() / 8.0
+            let wave = a[11] * 11.0 - 6.0 * t
+            let next = tail.add(math.DVec3.new(-0.013 * v.x * t + s * 0.012, 0.038 * wave.sin() - 0.014 - 0.004 * v.y, -0.108))
+            let taper = 0.019 * t.to_f32()
+            bone(mut out, mut i, tail, next, 0.035 - taper, 0.034 - taper, copper)
+            tail = next
+        }
+        let stride = s * std.f64.sin(a[11] * 15.0) * run
+        bone(mut out, mut i, f.at(s * 0.129, 0.58, 0.043), f.at(s * 0.136, 0.65, 0.048), 0.033, 0.035, teal)
+        bone(mut out, mut i, f.at(s * 0.11, -0.107, 0.0), f.at(s * 0.144, 0.055, 0.0), 0.045, 0.031, copper)
+        let shoulder = f.at(0.221 * s, 0.35, 0.0)
+        let near = a[10] == s
+        let lift = if near { a[19] } else { 0.0 }
+        let spread = 0.61 - 0.28 * run - 0.25 * curl + 0.23 * fall - 0.21 * brace
+        // The free arm sweeps behind the catch, then opens to balance the fall.
+        let free = f.at(s * spread, 0.15 - 0.24 * run - 0.19 * brace + 0.18 * fall,
+            -0.25 + stride * 0.35 - 0.27 * brace + 0.49 * curl)
+        if near { free = free.lerp(f.at(s * 0.34, 0.79, 0.45), launch) }
+        let aimed = shoulder.add(vector(a, 6).sub(shoulder).normalize_or_zero().scale(0.665 - 0.14 * whip))
+        let hand = free.lerp(aimed, lift)
+        if hand.distance(shoulder) > 0.669 {
+            hand = shoulder.add(hand.sub(shoulder).normalize_or_zero().scale(0.669))
+        }
+        let elbow = joint(shoulder, hand, f.at(s * 0.4, -0.45, -1.0).sub(p), 0.335)
+        bone(mut out, mut i, shoulder, elbow, 0.092, 0.062, dark)
+        bone(mut out, mut i, shoulder, shoulder.lerp(elbow, 0.35), 0.103, 0.09, shell)
+        bone(mut out, mut i, elbow, hand, 0.078, 0.043, teal)
+        bone(mut out, mut i, hand.lerp(elbow, 0.36), hand, 0.066, 0.05, copper)
+        bone(mut out, mut i, hand, elbow.lerp(hand, 1.28), 0.055, 0.044, dark)
+        bone(mut out, mut i, f.at(0.155 * s, 0.404, -0.172), f.at(0.012 * s, 0.22, -0.227), 0.025, 0.019, shell)
+        if a[9] > 0.0 && near {
+            // The line bows during reach and straightens as the first load arrives.
+            let anchor = vector(a, 6)
+            let slack = std.num.max(0.0, 1.0 - a[15] * 3.5)
+            let bow = math.DVec3.new(0.0, -1.4, -0.55).scale(slack * slack)
+            let start = hand
+            for j in 1..=8 {
+                let t = j.to_f64() / 8.0
+                let end = hand.lerp(anchor, t).add(bow.scale(4.0 * t * (1.0 - t)))
+                let tip = 0.012 + 0.024 * t.to_f32()
+                bone(mut out, mut i, start, end, tip - 0.003, tip, math.Vec3.new(1.25, 1.15, 0.84))
+                start = end
+            }
+        }
+        let hip = f.at(0.102 * s, -0.085, 0.0)
+        // Fold the leading knee first. Let the trailing leg stretch through takeoff.
+        let bias = if near { 0.16 + 0.19 * brace + 0.12 * fall } else { 0.0 }
+        let tuck = (1.0 - run) * std.num.clamp(0.07 + 0.51 * curl + 0.32 * whip + bias - 0.25 * launch, 0.0, 0.68)
+        let kick = if near { a[24] } else { a[24] * 0.48 - 0.19 * brace }
+        let foot = f.at(0.17 * s, -0.91 + tuck + stride.abs() * 0.12 + kick.abs() * 0.19, (-0.22 + kick - 0.22 * launch) * (1.0 - run) + stride * 0.39)
+        if foot.distance(hip) > 0.92 {
+            foot = hip.add(foot.sub(hip).normalize_or_zero().scale(0.92))
+        }
+        let knee = joint(hip, foot, forward.add(right.scale(s * 0.28)), 0.461)
+        let toe = foot.add(forward.scale(0.18))
+        let sole = up.scale(-0.05)
+        bone(mut out, mut i, hip, knee, 0.112, 0.076, dark)
+        bone(mut out, mut i, knee, foot, 0.089, 0.052, teal)
+        bone(mut out, mut i, knee, knee.lerp(foot, 0.28), 0.091, 0.085, shell)
+        bone(mut out, mut i, foot, toe, 0.073, 0.055, dark)
+        bone(mut out, mut i, foot.add(sole), toe.add(sole), 0.034, 0.025, copper)
+    }
+    (i / 12).to_i32()
+}

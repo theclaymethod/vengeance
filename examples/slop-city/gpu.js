@@ -13,7 +13,7 @@ export function renderScale() {
   return Math.min(devicePixelRatio, Math.sqrt(1920 * 1080 / Math.max(1, innerWidth * innerHeight)))
 }
 
-const looks = ['neon', 'noir']
+const streetLooks = [shots.neon, shots.noir].map(shot => ({ ...shot, squeeze: 2.2 }))
 const probeSize = [192, 80, 24]
 const bytes = probeSize[0] * probeSize[1] * probeSize[2] * 4
 export const reflectionBytes = bytes + 560
@@ -489,7 +489,11 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     const motion = swing && !reducedMotion.matches && !s.probe
     const degrees = s.probe || reducedMotion.matches ? 0 : window.shutterAngle
     const exposure = shutter.begin(s, degrees, !!s.probe)
-    const speed = motion && degrees === undefined && !s.finished ? Math.min(1, swing.follow[2]) : 0
+    const pace = Math.max(0, Math.min(1, ((swing?.launchSpeed ?? s.speed) - 4) / 10))
+    const drive = s.probe || reducedMotion.matches ? 0 : pace * pace * (3 - 2 * pace)
+    const speed = degrees === undefined && !s.finished
+      ? motion ? Math.min(1, swing.follow[2]) : .52 * drive
+      : 0
     const lensed = speed > .01 || exposure
     if (lensed) targets[5] ??= tex([width, height], lightFormat)
     if (speed > .01 && !finishGroup) {
@@ -569,6 +573,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         uniforms[14] = 0.018 + sway * 0.0022 * Math.sin(s.time * 0.59)
         uniforms[15] = sway * (s.yaw * 0.035 + 0.0018 * Math.sin(s.time * 0.71))
       }
+      // Move both the reflection and main cameras. Swing blends from this
+      // same chase pose even after the parked car's speed has been zeroed.
+      uniforms[2] -= .95 * drive
+      uniforms[5] *= 1 - .055 * drive
       if (swing) {
         const [x, y, z] = swing.p
         const [trail, lift, zoom, roll] = motion ? swing.follow : [0, 0, 0, 0]
@@ -741,14 +749,14 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       if (exposure) {
         shutter.finish(pass, targets, passes[0].uniform, traffic, hero, s, uniforms)
       } else {
-        q.writeBuffer(lens, 0, new Float32Array([speed, swing.follow[0], swing.follow[1], swing.time]))
+        q.writeBuffer(lens, 0, new Float32Array([speed, swing?.follow[0] ?? s.yaw, swing?.follow[1] ?? 0, swing?.time ?? s.time]))
         pass.setPipeline(tunnel)
         pass.setBindGroup(0, finishGroup)
         pass.draw(3)
       }
       pass.end()
     }
-    const stock = shots[districtMesh ? looks[s.weather - 5] : 'display']
+    const stock = districtMesh ? streetLooks[s.weather - 5] : shots.display
     film.develop(encoder, targets[lensed ? 5 : 4], context.getCurrentTexture().createView(), s.probe ? flat(stock) : stock, s.time)
     shutter.remember(uniforms, proxies)
     q.submit([encoder.finish()])
