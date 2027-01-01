@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>THE RELAY — Blood WASM · Pure WebGPU Player</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #070709;
+    --fg: #ecebe7;
+    --muted: #8b8781;
+    --accent: #e07b39;
+    --line: rgba(255, 255, 255, 0.11);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    user-select: none;
+  }
+  .bar {
+    height: 138px;
+    padding: 0 36px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    background: #050507;
+    z-index: 5;
+  }
+  .bar.top {
+    border-bottom: 1px solid var(--line);
+    align-items: flex-end;
+    padding-bottom: 18px;
+  }
+  .bar.bottom {
+    border-top: 1px solid var(--line);
+    flex-direction: column;
+    justify-content: center;
+    align-items: stretch;
+    gap: 12px;
+    padding-top: 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+  }
+  .brand h1 {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.22em;
+  }
+  .credit {
+    font-size: 12px;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+  .mono {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .badge {
+    font-size: 11px;
+    color: #c9c3bb;
+    letter-spacing: 0.05em;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    overflow: hidden;
+  }
+  canvas#gpu {
+    width: 100%;
+    height: auto;
+    max-height: 100%;
+    aspect-ratio: 1920 / 804;
+    display: block;
+    background: #000;
+  }
+  #title-overlay {
+    position: absolute;
+    right: 64px;
+    bottom: 52px;
+    font-size: 18px;
+    letter-spacing: 0.22em;
+    font-weight: 500;
+    color: rgba(244, 238, 229, 0.92);
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85);
+    pointer-events: none;
+    opacity: 0;
+  }
+  #end-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    font-size: 26px;
+    font-weight: 400;
+    letter-spacing: 0.06em;
+    color: #f3f1ec;
+    background: rgba(5, 5, 7, 0.88);
+    pointer-events: none;
+    opacity: 0;
+  }
+  .hud-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+  }
+  .shot-info {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+  }
+  #hud-shot {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--fg);
+    min-width: 240px;
+  }
+  #hud-frame, #hud-lens, #hud-odo, #hud-perf {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  #hud-perf {
+    color: #d7b292;
+  }
+  .tread-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 4px;
+  }
+  .tread-pip {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: 0.2;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  button {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 4px 10px;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+  }
+  button:hover { background: rgba(255, 255, 255, 0.12); }
+  button.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #0b0705;
+    font-weight: 600;
+  }
+  #cut-chips {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: nowrap;
+  }
+  input#scrub {
+    width: 100%;
+    height: 3px;
+    accent-color: var(--accent);
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.14);
+  }
+</style>
+</head>
+<body>
+  <header class="bar top">
+    <div class="brand">
+      <h1>THE RELAY</h1>
+      <span class="credit">by Derek Nee · MIT code / CC BY 4.0 art · real Conform.json + odometry.npz + hero geometry</span>
+    </div>
+    <div id="hud-wasm" class="badge mono">Loading Blood 0.0.30 WASM…</div>
+  </header>
+
+  <main class="stage">
+    <canvas id="gpu"></canvas>
+    <div id="title-overlay"></div>
+    <div id="end-overlay">
+      <div>First we caught the rocket.</div>
+      <div>Then we crossed the dark.</div>
+      <div>Now, someone is home.</div>
+    </div>
+  </main>
+
+  <footer class="bar bottom">
+    <div class="hud-row">
+      <div class="shot-info">
+        <span id="hud-shot">Initializing…</span>
+        <span id="hud-frame" class="mono"></span>
+        <span id="hud-lens" class="mono"></span>
+        <span id="hud-odo" class="mono"></span>
+        <span class="tread-row" title="6-wheel odometry.npz tread contacts (48/rev)">
+          <span class="tread-pip"></span><span class="tread-pip"></span><span class="tread-pip"></span>
+          <span class="tread-pip"></span><span class="tread-pip"></span><span class="tread-pip"></span>
+        </span>
+      </div>
+      <div id="hud-perf" class="mono"></div>
+    </div>
+    <input id="scrub" type="range" min="0" max="2519" step="1" value="1680" />
+    <div class="hud-row">
+      <div class="controls">
+        <button id="btn-play">Pause</button>
+        <button id="btn-mode">Showcase 6s</button>
+      </div>
+      <div id="cut-chips"></div>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

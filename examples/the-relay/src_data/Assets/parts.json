@@ -1,0 +1,2546 @@
+{
+ "access/Approach 01.bin": {
+  "blob": "001.xz",
+  "vertices": 25882,
+  "triangles": 36484,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "de2a3e0c13db51fbbef90fb7b88a8919530a6a4eed1aaf0626510700a43e1b4d"
+ },
+ "access/Approach 02.bin": {
+  "blob": "002.xz",
+  "vertices": 18922,
+  "triangles": 29204,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "72cd41e2b8c4a9a512759007adac05b226d695add26522a3cf58eb083d23cb60"
+ },
+ "access/Guide stones.bin": {
+  "blob": "003.xz",
+  "vertices": 96852,
+  "triangles": 161420,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "69cbeaf1dd695ce178020939ba7aa54c9484ad1d59fa3f93a50d842cdcc34faf"
+ },
+ "access/Northbound • main line.bin": {
+  "blob": "004.xz",
+  "vertices": 56152,
+  "triangles": 86032,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "b0e34d8720368928e70bfe3f5220564443916eff8cae745c1359252c5566c2a4"
+ },
+ "access/Sorting and gravel.bin": {
+  "blob": "005.xz",
+  "vertices": 1475853,
+  "triangles": 1310894,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "6e1f92df3deccf8eefa3ee0b5331227d67a565d42abf1e50cb3195f445c6aba5"
+ },
+ "access/Southbound cutting.bin": {
+  "blob": "006.xz",
+  "vertices": 1153285,
+  "triangles": 893208,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "5b46e89fe42b80fc0e5d095ccc775637c905c05d1341857109011eedd9201fcb"
+ },
+ "access/Threshold drifts.bin": {
+  "blob": "007.xz",
+  "vertices": 907661,
+  "triangles": 760456,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "fcbe894711a866a4d3f0cab0a31019dbd478ef65ac651f5a5e4d352ad1401c2c"
+ },
+ "access/Wheel cuts.bin": {
+  "blob": "008.xz",
+  "vertices": 1955197,
+  "triangles": 3905240,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "a6bd2878530290e8b529b6009f4b144f28afb645a118aeabf59923bf5cdebd1d"
+ },
+ "booster/01 Rolled barrel.bin": {
+  "blob": "009.xz",
+  "vertices": 54748,
+  "triangles": 57734,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "ad49110df10197ca9a93bcb7616f9394d72f02f7beab492676f1463fd6412a43"
+ },
+ "booster/02 Heat skirt and bells.bin": {
+  "blob": "010.xz",
+  "vertices": 160388,
+  "triangles": 245908,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "0df59d3f9118729aaa53bcaf28e2aaa86135116820630aafa1f29a84ea36e62c"
+ },
+ "booster/03 Feed lines and fairings.bin": {
+  "blob": "011.xz",
+  "vertices": 35420,
+  "triangles": 41880,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "38a67b4e44b816b1c7b5c5fd27a3e551bcac909d9f89eeea05fc7e547b786ec4"
+ },
+ "booster/04 Lattice fins.bin": {
+  "blob": "012.xz",
+  "vertices": 7776,
+  "triangles": 7044,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "4df31916ada679b8f8b892e05c7c73c337e4b085c82f0044f8ae2c56fe71a011"
+ },
+ "booster/05 Lattice hardware.bin": {
+  "blob": "013.xz",
+  "vertices": 28248,
+  "triangles": 22476,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "83ab7999501338f79f325d1e1517b49761410304361fca1a8610ddeb83a8f5a2"
+ },
+ "bridge/01 Lift cables.bin": {
+  "blob": "014.xz",
+  "vertices": 2680,
+  "triangles": 2908,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "8d0144d8edfbf1739330a4aee026246fa75d8914567f05ce530c2034e125ef72"
+ },
+ "chop/01 Load truss.bin": {
+  "blob": "015.xz",
+  "vertices": 29216,
+  "triangles": 30076,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "2af90901060f3cf30063a8c7cd0f1c2a8d53082190137d54d0e7a6bcdf91b6b7"
+ },
+ "chop/02 Receiver deck.bin": {
+  "blob": "016.xz",
+  "vertices": 13104,
+  "triangles": 14452,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "b8b994a0e7c4cb8c3ce3a5e1aecb0d6efb3212b3dc15a69b598892b24d0459f5"
+ },
+ "cinder/01 Mill scale.bin": {
+  "blob": "017.xz",
+  "vertices": 20,
+  "triangles": 16,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "4650ae49ae9ec994698f0b3b93975b88e7050d3da20d56c8a08ee81797e5d7b8"
+ },
+ "console/08 Navigation.bin": {
+  "blob": "018.xz",
+  "vertices": 54510,
+  "triangles": 60776,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "65797d50c5802df95360f9c45f99fdab6bb2cf0056b30b897765c5f68dc1a2b2"
+ },
+ "couplers/T • cryogenic connection mockup.bin": {
+  "blob": "019.xz",
+  "vertices": 11688,
+  "triangles": 16336,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "e6acfc169f6e66cd9a12da943bb1144f1c6509140d6bc6286919d56940791f58"
+ },
+ "crew/09 Stencils and raceways.bin": {
+  "blob": "020.xz",
+  "vertices": 68212,
+  "triangles": 48414,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "f65b0c5074224c96dfe8cd410cdec00fad14bda1d5f4ddbd8f69e4355b964101"
+ },
+ "crew/10 Access and glazing.bin": {
+  "blob": "021.xz",
+  "vertices": 34336,
+  "triangles": 43032,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "aabd45763c43e2c4a8a41955246c6fedc326e8580e1e6c0f2a06f07f2745e4f0"
+ },
+ "crew_crane/11 Hoist booms and falls.bin": {
+  "blob": "022.xz",
+  "vertices": 2160,
+  "triangles": 2504,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "610a8bfe09645064e383cdd9ad164e099c7fdea587c34ed4f08c899cb4eadb40"
+ },
+ "crystal/01 • Dial sapphire.bin": {
+  "blob": "023.xz",
+  "vertices": 1793,
+  "triangles": 3456,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "57b673a23d6a01430904f3ed5a6788c3e0bcb8f3dc9a939c08dbce049a6eb8d3"
+ },
+ "crystal/02 • Counter window.bin": {
+  "blob": "024.xz",
+  "vertices": 1793,
+  "triangles": 3456,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "9a76338811ddba66f7e7fe477b6b8666f7825117546f9e7ff2ea23e76033df6e"
+ },
+ "cursor/01 Route.bin": {
+  "blob": "025.xz",
+  "vertices": 3,
+  "triangles": 1,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "a9394a7356cdb4229c556d3e4fcdeb5c01f13b55253ddfccd9755d523d8dea39"
+ },
+ "drum/10 positions  |  anodised register and transfer.bin": {
+  "blob": "026.xz",
+  "vertices": 21840,
+  "triangles": 20888,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "064c5080f98b0cb99e8b016542112712640049f7a843be78f1e248698ae3ac6b"
+ },
+ "ember/01 Iron filing.bin": {
+  "blob": "027.xz",
+  "vertices": 24,
+  "triangles": 20,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "6e850a46ac165db60955dfef08598de9e9851faaecb9d2a48e84e4f4a97665d0"
+ },
+ "entry/01  |  sealed die-cast enclosure.bin": {
+  "blob": "028.xz",
+  "vertices": 22350,
+  "triangles": 25356,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "3bbfe0a47db93d52a4c850442a7f443a336ebce00862b9d7a41435d2e8f2e910"
+ },
+ "entry/02  |  split casting and dust seals.bin": {
+  "blob": "029.xz",
+  "vertices": 11652,
+  "triangles": 14736,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "749699660aee1042c2a1cfa4678984e1695f597d5aef2512f7e8f6605b92edbe"
+ },
+ "entry/03  |  smoked mask, index and lamp apertures.bin": {
+  "blob": "030.xz",
+  "vertices": 13040,
+  "triangles": 14470,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "9add2c91eca5bfe9f91ebfa9b34967f4c50609972b66776a4948331592e002b3"
+ },
+ "entry/04  |  connectors, data plate and pilot jewels.bin": {
+  "blob": "031.xz",
+  "vertices": 36940,
+  "triangles": 47908,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "8cc91375cd51eb9a809282ac3b0b139e302538e19fe193cec814cc483a3d3c86"
+ },
+ "entry/05  |  porch legs and gland harness.bin": {
+  "blob": "032.xz",
+  "vertices": 8448,
+  "triangles": 11684,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "e4fb4817278bb596c185dd8ff04aea933461f2e0d2a05a0758fd01fb51699121"
+ },
+ "entry/06  |  lifting ears and safety wire.bin": {
+  "blob": "033.xz",
+  "vertices": 32210,
+  "triangles": 41710,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "65db0f5cac2e54112e44e93e934e0b5e52afbc2dee3ebca7b7a39bfa6197d23d"
+ },
+ "entry/07  |  lab porthole shutters.bin": {
+  "blob": "034.xz",
+  "vertices": 18368,
+  "triangles": 24988,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "0c43c53b7d39d7478d55c9daf7f9202bd815a277cc81a77c681a14fe694d23a3"
+ },
+ "entry/08  |  apron service bollard and lamp guard.bin": {
+  "blob": "035.xz",
+  "vertices": 3476,
+  "triangles": 5160,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "fb40897da2e96cb7b2d3ce36fd80bee8d104393f76ded85d0fddf3917a6ea578"
+ },
+ "entry/09  |  pressure line to the tool cart.bin": {
+  "blob": "036.xz",
+  "vertices": 3620,
+  "triangles": 5458,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "57e02faa4c075ac56005b9c6ae65131f70e9ab8d3df1b9688131c37cd0f9a3da"
+ },
+ "fallsA/Powered cables.bin": {
+  "blob": "037.xz",
+  "vertices": 184,
+  "triangles": 160,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "d000d729de9440a2ed10f74ffc3b3804e7562e98d6848126d591d6415880ccc7"
+ },
+ "fallsB/Powered cables.bin": {
+  "blob": "038.xz",
+  "vertices": 184,
+  "triangles": 160,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "c6b3a6b4f7597eb4b9f725320181cf607fb9d0dcdbbcae568c86add9dae0a1f0"
+ },
+ "farms/Insulated junction.bin": {
+  "blob": "039.xz",
+  "vertices": 30512,
+  "triangles": 44140,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "0c62710a25ed9843252c2f51d7f3986604c768b94686a7566edc7be3e137713e"
+ },
+ "farms/Nursery 01.bin": {
+  "blob": "040.xz",
+  "vertices": 8928,
+  "triangles": 8376,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "a732ae4106d60f534bf9ca7085749251f60e09eaa3dffe4de57caa44977a4e6d"
+ },
+ "farms/Nursery 02.bin": {
+  "blob": "041.xz",
+  "vertices": 8928,
+  "triangles": 8376,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "6710ca14a43689d4a749e06ee2fb1e5edbc3ffe1101b41c0767f32ab3d9b927e"
+ },
+ "feet/08 Descent shoes • concept.bin": {
+  "blob": "042.xz",
+  "vertices": 12432,
+  "triangles": 13560,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "55dcfd82a963595b5008f7f03cdce17f2dd9583a153de4419bbd270a04313ad7"
+ },
+ "freight/09 Stencils and raceways.bin": {
+  "blob": "043.xz",
+  "vertices": 66504,
+  "triangles": 47560,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "e39966fe891a98e2fa7f8d35b18f5991f384247566fbd5c49c2f2be773687a44"
+ },
+ "freight/10 Access and glazing.bin": {
+  "blob": "044.xz",
+  "vertices": 12632,
+  "triangles": 14122,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "4a7818c5c95c17b63ff219cfbb74c9029549e3b18a485edac8f9da4315695a8d"
+ },
+ "freight_crane/11 Hoist booms and falls.bin": {
+  "blob": "045.xz",
+  "vertices": 2160,
+  "triangles": 2504,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "312dafdd68f682c84d59c97e38f5d5de658553b41b4ac9e4c4ffebc9068416a1"
+ },
+ "gate/K01 • occupancy readout.bin": {
+  "blob": "046.xz",
+  "vertices": 32127,
+  "triangles": 26434,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "80f2d701632ebabab253caa5f5c690bbad67102dcee0776579dd501bd4d52eb2"
+ },
+ "gate/K01 • post and shield.bin": {
+  "blob": "047.xz",
+  "vertices": 17906,
+  "triangles": 23840,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "cbcdc81386839488f4852966aad11f7a394a1854f6462b555bf041aecdf9f768"
+ },
+ "geology/L00 • ±80 m.bin": {
+  "blob": "048.xz",
+  "vertices": 263169,
+  "triangles": 524288,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "b4e24ae185668f75a03565c9a65fc93e56a413dedbdac354920f45ce41e7cea6"
+ },
+ "geology/L01 • ±160 m.bin": {
+  "blob": "049.xz",
+  "vertices": 198144,
+  "triangles": 393216,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "ea358f9b91bacd8e95098cd47e82be3dbc4ed46c20793597133280d1786c89df"
+ },
+ "geology/L02 • ±320 m.bin": {
+  "blob": "050.xz",
+  "vertices": 198144,
+  "triangles": 393216,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "bb0b00ae9fc269192d52be02af97242710bd0a40fc508fbe433bda79891bfb53"
+ },
+ "geology/L03 • ±640 m.bin": {
+  "blob": "051.xz",
+  "vertices": 198144,
+  "triangles": 393216,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "36914622e4bbe0399b0f000002f80ab9d30aca986dc9f6f3263d05e1c65a2d3b"
+ },
+ "geology/L04 • ±1280 m.bin": {
+  "blob": "052.xz",
+  "vertices": 49920,
+  "triangles": 98304,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "c0d49a0bcc3a01124c293bf981ab79ae1ea5c52fb605c08f01beaac00d1a9374"
+ },
+ "geology/L05 • ±2560 m.bin": {
+  "blob": "053.xz",
+  "vertices": 49920,
+  "triangles": 98304,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "c5511d515fc49e5ed83c6e94742670b71c1251784f9db5fbc8db434d2753af9d"
+ },
+ "geology/L06 • ±5120 m.bin": {
+  "blob": "054.xz",
+  "vertices": 49920,
+  "triangles": 98304,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "6bd70a8d81770a8dcec43cbc9569ea8152f7657ca421257b08d1ef6202868271"
+ },
+ "geology/L07 • ±10240 m.bin": {
+  "blob": "055.xz",
+  "vertices": 49920,
+  "triangles": 98304,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "3ab86c32649c5f5db708fa75dbb8fab97cc37304c6d38fd02db52e20f9eec66a"
+ },
+ "geology/L08 • ±20480 m.bin": {
+  "blob": "056.xz",
+  "vertices": 49920,
+  "triangles": 98304,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "5410b9c4cc4fbfc8354dcc27866c22d4f280a1f7d9e3cf4d4a8ae5f9286b37fd"
+ },
+ "geology/Scree • edit density.bin": {
+  "blob": "057.xz",
+  "vertices": 1494304,
+  "triangles": 2343426,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "282b64fdc0ccd623a4f061aa038a77acbde85d1d06b6b37dd03f05978ae6bc06"
+ },
+ "granule0/Dry basalt 0.bin": {
+  "blob": "058.xz",
+  "vertices": 77,
+  "triangles": 122,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "7783254c0e292a474f5e16b1135b11a62d97018aac1fe44da4c5a4331b462065"
+ },
+ "granule1/Dry basalt 1.bin": {
+  "blob": "059.xz",
+  "vertices": 154,
+  "triangles": 248,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "58ea7b92b952abe6d0a66c15a75a9ec2efdab2e08f35716f1d6f5e987da4b90e"
+ },
+ "granule2/Dry basalt 2.bin": {
+  "blob": "060.xz",
+  "vertices": 231,
+  "triangles": 376,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "c8b6a8cb3cd4b7f953e6754eb3115f29ce99230501430376b52f14730ba14113"
+ },
+ "granule3/Dry basalt 3.bin": {
+  "blob": "061.xz",
+  "vertices": 308,
+  "triangles": 500,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "3d1685f13d16b0787855740e7242b58bed7270910a6a2d18101fdf71a257bcd6"
+ },
+ "granule4/Dry basalt 4.bin": {
+  "blob": "062.xz",
+  "vertices": 385,
+  "triangles": 630,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "93a1d57d032085003d16ccec30fa266da34b66ec7cfb23e5b4a6e4a25fd229fa"
+ },
+ "habitat/01 Habitat.bin": {
+  "blob": "063.xz",
+  "vertices": 37848,
+  "triangles": 24852,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "abd8da038b2575193bf2780bd21effa983658872c90f0426831365072de9b36e"
+ },
+ "habitat/02 Airlock.bin": {
+  "blob": "064.xz",
+  "vertices": 9572,
+  "triangles": 9862,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "2c4fd1f81d775338536474fc739d21728e83d8997f717c9854f759549f021152"
+ },
+ "habitat/03 Lab.bin": {
+  "blob": "065.xz",
+  "vertices": 77620,
+  "triangles": 100422,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "bd08be15676accb9d0618a618c00e5dd25cbe18daf6efce3edd88fc22c76d274"
+ },
+ "habitat/04 Glasshouse.bin": {
+  "blob": "066.xz",
+  "vertices": 43304,
+  "triangles": 48860,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "46e465fe302450be6ee88bf72d713e384e6e869d1cc1f84f539f74cae920889a"
+ },
+ "habitat/05 Mast 1.bin": {
+  "blob": "067.xz",
+  "vertices": 6400,
+  "triangles": 5648,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "58dacaf34278719b5a0fb762683948c3573456bc6faf43e7cf66c76599631c9f"
+ },
+ "habitat/06 Mast 2.bin": {
+  "blob": "068.xz",
+  "vertices": 3988,
+  "triangles": 3476,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "c7d5aaaba6ae94b22f95a8eddeb81e958c9f22d3963723cb5ace6dc488542de7"
+ },
+ "habitat/07 Mast 3.bin": {
+  "blob": "069.xz",
+  "vertices": 2596,
+  "triangles": 2276,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "21b45b639baa2e224049dda1c2d723712d39ac6807411daf51abc1fd4ed7b47a"
+ },
+ "habitat/08 Uplink 1.bin": {
+  "blob": "070.xz",
+  "vertices": 10544,
+  "triangles": 9224,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "026db75bf5a442abfcaeccab915682f1425bc0dbf3e56355f5913ba8497b6e52"
+ },
+ "habitat/09 Uplink 2.bin": {
+  "blob": "071.xz",
+  "vertices": 10544,
+  "triangles": 9224,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "ed777f501f0ba5f631b6c50b6279cd4ae33b6390639462646ac6429405fc33f9"
+ },
+ "habitat/10 Local grid 1.bin": {
+  "blob": "072.xz",
+  "vertices": 14480,
+  "triangles": 9920,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "5c9449058cf28840b400dcfe79133dcd7c1a734fb230b9b8f991fbcbddef020e"
+ },
+ "habitat/11 Local grid 2.bin": {
+  "blob": "073.xz",
+  "vertices": 11808,
+  "triangles": 8160,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "bf7a91760d46167106439f4a15fa4b4ff2c3a88f713e1f454146ffdf0502c7c1"
+ },
+ "habitat/12 Local grid 3.bin": {
+  "blob": "074.xz",
+  "vertices": 9280,
+  "triangles": 6240,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "92c21418659089461b522434fbdfce44b181e864aad66d01699c73c1f87c98eb"
+ },
+ "habitat/13 Local grid 4.bin": {
+  "blob": "075.xz",
+  "vertices": 14928,
+  "triangles": 10368,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "1de91dee8853f133dc4b588703fa8219ec9d1ba0d2312754e7c774285bbff942"
+ },
+ "habitat/14 Cargo apron.bin": {
+  "blob": "076.xz",
+  "vertices": 71656,
+  "triangles": 68944,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "7a71e13a8239aa11df1711e61bb69ec8e64e9b9ae7eae24105217220d34a3e60"
+ },
+ "habitat/15 Environmental services.bin": {
+  "blob": "077.xz",
+  "vertices": 30264,
+  "triangles": 22768,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "0ffcbbd8fc983d07862a8646268da696cc47531e2618ec2c5aa7e2f801f3e802"
+ },
+ "habitat/16 Pressure seals.bin": {
+  "blob": "078.xz",
+  "vertices": 21952,
+  "triangles": 16432,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "564f780f30a909fdf8850bd29587a13ba391c8f988cde92b68df269ee85f457d"
+ },
+ "habitat/17 Footings and gangway.bin": {
+  "blob": "079.xz",
+  "vertices": 55348,
+  "triangles": 58780,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "384cb8e3387a26ba87ddca092c527aa542fa09d095ad9a49c036218899d617bf"
+ },
+ "hoistA/12 Freight platform.bin": {
+  "blob": "080.xz",
+  "vertices": 3576,
+  "triangles": 2516,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "a6f26c134a5ce50aa28419ab80299f5c2b1b8e1481ca91162eb8c7e7e7c64831"
+ },
+ "hoistB/12 Crew platform.bin": {
+  "blob": "081.xz",
+  "vertices": 31540,
+  "triangles": 25104,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "4ee1a217c2778f658c2422f2b5a11e5ab3f1f9937eb5f4b1248d10eeb043e262"
+ },
+ "keepsake/Home • hand drawn magnet.bin": {
+  "blob": "082.xz",
+  "vertices": 8577,
+  "triangles": 8992,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "87b9ebce152f6f94867d89627745d93cf2e2fb069cbb1c164ff4508169bb585b"
+ },
+ "lock/02 Twelve cam lugs.bin": {
+  "blob": "083.xz",
+  "vertices": 7728,
+  "triangles": 8592,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "14493aaca5580635d5414335fbf486c99cacfb9b95de7abc2e7b319d03fb8f41"
+ },
+ "orbitalbody/01 Service stripes.bin": {
+  "blob": "084.xz",
+  "vertices": 64084,
+  "triangles": 62460,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "b1c6faa95396fafbd352c2fcddf2ac1d6a5170a021775395528974f129178d02"
+ },
+ "orbiter/01 Pressure hull • weld rings.bin": {
+  "blob": "085.xz",
+  "vertices": 70036,
+  "triangles": 119304,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "8dcf9abe4e6f97187ebac124eb280ba65601225f0cb50baef841d412ef57b1e0"
+ },
+ "orbiter/02 Windward tiles.bin": {
+  "blob": "086.xz",
+  "vertices": 113796,
+  "triangles": 151728,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "5da2c9030684bf6df37f8f893efcbf60ebaa081d5e98d0e1e3f1e95cf4c87e18"
+ },
+ "orbiter/03 Raptor bells • three plus three.bin": {
+  "blob": "087.xz",
+  "vertices": 29488,
+  "triangles": 48804,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "63b63a52e2ba14203a4a7ad280dff0fb437850e56e88557f3b1ab60c68bde00a"
+ },
+ "orbiter/04 Aft port.bin": {
+  "blob": "088.xz",
+  "vertices": 13188,
+  "triangles": 16364,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "4632f1707b3a4967543e44c162d421095f98ac17070e98bb81aa3d157d4ad440"
+ },
+ "orbiter/05 Aft stbd.bin": {
+  "blob": "089.xz",
+  "vertices": 13188,
+  "triangles": 16364,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "bbf471dc4c0f892f83e5eb2a69265323b75997c00cd3181c08d8f98d75082a23"
+ },
+ "orbiter/06 Forward port.bin": {
+  "blob": "090.xz",
+  "vertices": 10788,
+  "triangles": 13896,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "be03beded874f06826278cb4f34f6a517ea245561b3cc16f7ea5442b31f48f07"
+ },
+ "orbiter/07 Forward stbd.bin": {
+  "blob": "091.xz",
+  "vertices": 10788,
+  "triangles": 13896,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "666df8c8e99ac9d97c0a1d78690ba57d267f7182369897ee2f75a4826a0fc85b"
+ },
+ "pin/01 Titanium trunnion.bin": {
+  "blob": "092.xz",
+  "vertices": 63990,
+  "triangles": 56784,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "d5480ec6a8352f592b74226eb1b1b2d7e0188b2d9293c8673fb0ea2af06e64b1"
+ },
+ "pin43/01 Titanium trunnion.bin": {
+  "blob": "093.xz",
+  "vertices": 63998,
+  "triangles": 56788,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "43a02126f4246300283277ccb41d5bbbb02e4c9727fbf4ba68f5123ea639a2c6"
+ },
+ "plant/01 Process island.bin": {
+  "blob": "094.xz",
+  "vertices": 14920,
+  "triangles": 7908,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "8db36f6d36c6cd22be307f41ecef7749fb7e861fc08c4d54208c7ef772acfdf9"
+ },
+ "plant/02 Methane bank.bin": {
+  "blob": "095.xz",
+  "vertices": 32660,
+  "triangles": 30829,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "a76a25b0226e5352697bf406c644f6a0b111efc6a3dc4f1134724e2b7e1fca6a"
+ },
+ "plant/03 Oxygen bank.bin": {
+  "blob": "096.xz",
+  "vertices": 34868,
+  "triangles": 34033,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "5d4491c28e4dc02da55fb6eef5b26adcf1bcb3d727538acd87ab912b1ba37437"
+ },
+ "plant/04 Compressors.bin": {
+  "blob": "097.xz",
+  "vertices": 6680,
+  "triangles": 7504,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "8b6797d876fe5296ad1fa46622e2838fe153e6416212f71106f04dc823685e24"
+ },
+ "plant/05 Water prospect • drill rig.bin": {
+  "blob": "098.xz",
+  "vertices": 4832,
+  "triangles": 2696,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "774a00313d0e7a1fc5173bc92caa795a606379bf7de3ebaf38eaf0127076655c"
+ },
+ "plant/06 Trunklines.bin": {
+  "blob": "099.xz",
+  "vertices": 14349,
+  "triangles": 24180,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "9e7815876974133b763ce7539ccae893f9a304ec4039310d59af724a80f21d07"
+ },
+ "pointer/08 Commissioning • needle.bin": {
+  "blob": "100.xz",
+  "vertices": 324,
+  "triangles": 282,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "335c2da5be6f221511f4ac5a00c7be30db98dca6e103a18badb0334a7e7606b3"
+ },
+ "polish/01 Fine ring.bin": {
+  "blob": "101.xz",
+  "vertices": 269863,
+  "triangles": 503438,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "e11a8797bb3442a8b8ac111e0310116503e003ae13d1ae8921ffbe831c47281e"
+ },
+ "port/01 • Receiving.bin": {
+  "blob": "102.xz",
+  "vertices": 16136,
+  "triangles": 13976,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "fb7042fb6f096e1f239a4ca662b37709cf27b295545154ff468398e0b9c9266d"
+ },
+ "port/01 • thermal apron.bin": {
+  "blob": "103.xz",
+  "vertices": 10928,
+  "triangles": 7936,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "5a337497f3974ea1bda74f7098bab6b36e28397c29103790b25b4d176f449472"
+ },
+ "port/02 • Instrument post.bin": {
+  "blob": "104.xz",
+  "vertices": 920,
+  "triangles": 500,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "8c59acd3e47a56064577aed826cab67c2ea1c16c3e8ce4e8d280dc13789e4c10"
+ },
+ "port/02 • thermal apron.bin": {
+  "blob": "105.xz",
+  "vertices": 10928,
+  "triangles": 7936,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "83882a3fadb6eebc5ae1a3f0457234fcf5024190fdf1d60586167eabb4c5fd31"
+ },
+ "power/Sun field 01.bin": {
+  "blob": "106.xz",
+  "vertices": 25152,
+  "triangles": 15968,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "6517cb25c52991d0aa288271273282ece7d01b7d364c376cac92562484ba37b8"
+ },
+ "power/Sun field 02.bin": {
+  "blob": "107.xz",
+  "vertices": 11872,
+  "triangles": 7536,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "b60d9ef6d47f8f8be930eaff9b39e5fbde49afb066fe4906e3634394896a3018"
+ },
+ "power/Sun field 03.bin": {
+  "blob": "108.xz",
+  "vertices": 18312,
+  "triangles": 11620,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "d2d30f616c6895bf228aa47ac04eef7bc6f7dcb3e3f7149d03189b4da004e23a"
+ },
+ "power/Sun field 04.bin": {
+  "blob": "109.xz",
+  "vertices": 20928,
+  "triangles": 13280,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "44a6bebc6a3271d6be46ff7b14ee26eebf689b9d073cb5bd6b590beb94528dee"
+ },
+ "power/Sun field 05.bin": {
+  "blob": "110.xz",
+  "vertices": 21960,
+  "triangles": 13932,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "91dae8c2be1e6849f44a5c60e4fdcd8b73af6f77d40693063a5635fd28569eb4"
+ },
+ "power/Sun field 06.bin": {
+  "blob": "111.xz",
+  "vertices": 6944,
+  "triangles": 4400,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "5e83fc60c65cef67c8057ad7b830aaa8a717a03e3ae9b0aea5b424aabf2cc779"
+ },
+ "power/Sun field 07.bin": {
+  "blob": "112.xz",
+  "vertices": 15848,
+  "triangles": 10052,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "ed5ea7704f354fc2f57a161b81cc24b2a45af533ee3d9396bab2245ab9723620"
+ },
+ "prints/First trail.bin": {
+  "blob": "113.xz",
+  "vertices": 652551,
+  "triangles": 1205192,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "af31330b3b6fcb8dee6a47416ffe96a9565429d9512c1fcd6fb49290ab040d12"
+ },
+ "prototype/01 Service stripes.bin": {
+  "blob": "114.xz",
+  "vertices": 68020,
+  "triangles": 64428,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "2de0eb5a420cb1da73cf1e61ea08de70019ce821ffa66b22ba2135e75151d958"
+ },
+ "pump/7A • oxygen skid.bin": {
+  "blob": "115.xz",
+  "vertices": 14328,
+  "triangles": 11832,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "0859ff4704117bd9f296b85a0528cc91453ad9d86668395184abf3d42de453bb"
+ },
+ "rail/01 Spring strips.bin": {
+  "blob": "116.xz",
+  "vertices": 43096,
+  "triangles": 40556,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "d59aa7311f26a39db79cf0082045ee167187e2f8c4481d3d1253680b671e530e"
+ },
+ "rail/02 Acetal shims.bin": {
+  "blob": "117.xz",
+  "vertices": 50108,
+  "triangles": 44952,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "c1440ab4e9a322af2385e5ce06f2907cf55d7b65776370ad2d03bd67f255dc94"
+ },
+ "rider/01 • seated operator.bin": {
+  "blob": "118.xz",
+  "vertices": 99022,
+  "triangles": 167706,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "9b3867a9def329e1cf00673189cab64303243d061f4d07ab33163f0f2d8dfbdc"
+ },
+ "rider/02 • glove on yoke.bin": {
+  "blob": "119.xz",
+  "vertices": 5070,
+  "triangles": 8160,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "700b7c8e7b59838fe4f3d60943efa142361d5c663456fad25c0ea9d452b221c7"
+ },
+ "rider/03 • glove on yoke.bin": {
+  "blob": "120.xz",
+  "vertices": 5070,
+  "triangles": 8160,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "25c7b13d88aa3ecedd7744321205fe8eb8e23d2d88bc251592090236fe00fd5d"
+ },
+ "rider/07 • suit 01 in transit.bin": {
+  "blob": "121.xz",
+  "vertices": 79746,
+  "triangles": 141270,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "dfd6a74d323860cd371153afbd4759e7d12de9698174445c511c7d9b865fe8c8"
+ },
+ "rider/08 • pilot and comms.bin": {
+  "blob": "122.xz",
+  "vertices": 188744,
+  "triangles": 365891,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "36dcb2e06856a23e6cf1e87171e09124c3c67cfd15ac7f105f9ac26f77567b48"
+ },
+ "roost/Turned grit.bin": {
+  "blob": "123.xz",
+  "vertices": 73436,
+  "triangles": 118060,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "37537ecc8438f45260678df53a3b67c44368a665ec7c53da4fb1ca18b9753b51"
+ },
+ "rover/01 • R-04 pressure shell.bin": {
+  "blob": "124.xz",
+  "vertices": 10310,
+  "triangles": 11576,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "b8b826c1af44c52edf4eb68ae0d431e757c12d468622eca2a2943cf2f37cc730"
+ },
+ "rover/02 • forged wishbones.bin": {
+  "blob": "125.xz",
+  "vertices": 56408,
+  "triangles": 65132,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "ace3c4e905b02f8834e0eed1eeb37871039be85706d76e482d4385f62990aca5"
+ },
+ "rover/03 • gullwing hatches and flares.bin": {
+  "blob": "126.xz",
+  "vertices": 36120,
+  "triangles": 33164,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "848756d843e79ac3097af934cca57ff93e4f301962d34247a4d694aa92cc8252"
+ },
+ "rover/04 • airlock and external hookups.bin": {
+  "blob": "127.xz",
+  "vertices": 18020,
+  "triangles": 20500,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "8fdac48d3d86fc24881cbac8fc330c35fe8bd741351e67ee0be2643c3516fb01"
+ },
+ "rover/05 • optical bench and tow plate.bin": {
+  "blob": "128.xz",
+  "vertices": 85065,
+  "triangles": 109170,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "36900ffda29bbe76027c63c84155e6c37e7cf7ab3953070e4b490aa9bc3e8ad2"
+ },
+ "rover/06 • wraparound laminates.bin": {
+  "blob": "129.xz",
+  "vertices": 4132,
+  "triangles": 5882,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "ca4d30b0d394ebffbd7a9203cf37d99f3082288bc86b3057cd68570b411d63b5"
+ },
+ "rover/07 • seats and flight instruments.bin": {
+  "blob": "130.xz",
+  "vertices": 7040,
+  "triangles": 8676,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "05cde24844072a8754bd0ecc2f7a9565f1799dc488444dd3d610b4882473b0e9"
+ },
+ "rover/08 • instrument binnacle.bin": {
+  "blob": "131.xz",
+  "vertices": 55781,
+  "triangles": 61411,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "73467bd3fd2c3b77b3b203f20b2dd4cade5b16b53c1169675ef4a87c22c6ae1a"
+ },
+ "rover/09 • steering yoke.bin": {
+  "blob": "132.xz",
+  "vertices": 408,
+  "triangles": 440,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "5adc19619de5326faf7dbc2d0603a3ce4732b35cda6f1255995f72772b45a452"
+ },
+ "salt/01 The lee bank.bin": {
+  "blob": "133.xz",
+  "vertices": 39336,
+  "triangles": 22672,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "d0b16c0198800d4e7db503bac141ccb0ecf93e9a4b0c789e039ba7b6cd0f73ed"
+ },
+ "salt/02 Tank farm.bin": {
+  "blob": "134.xz",
+  "vertices": 72932,
+  "triangles": 79396,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "a8bbd46f476b90219e20931bafd7c51f6db29b4c2b184cfd9df0bad3da1921cf"
+ },
+ "sconce/Warm airlock luminaire.bin": {
+  "blob": "135.xz",
+  "vertices": 4352,
+  "triangles": 6680,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "faf587b3a36b83034a540fd7be79813b7fe9dde87eac575f938118d57cbb3098"
+ },
+ "socket/01 Bayonet.bin": {
+  "blob": "136.xz",
+  "vertices": 28224,
+  "triangles": 34144,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "4d85a35912e93020cd8b4bcbff53de52eda7553434f540c70bf359be624bb843"
+ },
+ "spindrift/01 Suspended frost.bin": {
+  "blob": "137.xz",
+  "vertices": 2904,
+  "triangles": 1452,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "6451c5a443b176573523818628d02893e272e4b44fd764bf127bf4cc8dc65dd3"
+ },
+ "stop/01 Pressure garment and harness.bin": {
+  "blob": "138.xz",
+  "vertices": 29006,
+  "triangles": 45588,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "07c578d25d4e5fcf40c92c8f0d7ce92f8c1cc93b738e5676ee54ae2fbd14f6b6"
+ },
+ "stop/02 Left arm and glove.bin": {
+  "blob": "139.xz",
+  "vertices": 29933,
+  "triangles": 50880,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "706c305bde0dfe6b4c5a902af33ec53d66d998da93f079da835cb2917e86472d"
+ },
+ "stop/02 Right arm and glove.bin": {
+  "blob": "140.xz",
+  "vertices": 29561,
+  "triangles": 50390,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "7be779af5b63646722ac08a4e3698d42afd82dfc4c671fdbedf0fbb96ae5ab3d"
+ },
+ "stop/03 Left leg and boot.bin": {
+  "blob": "141.xz",
+  "vertices": 65832,
+  "triangles": 105790,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "68b6dc4e4bcb5fe5639dcca35c2bead800b4830b8f85a8cdab61658b57982873"
+ },
+ "stop/03 Right leg and boot.bin": {
+  "blob": "142.xz",
+  "vertices": 66496,
+  "triangles": 105978,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "a645f538db3642462b2fe599a1236ef8fb5b3dc0979cd754e9f4cebbbd7e7ef3"
+ },
+ "stop/04 Helmet • gold visor.bin": {
+  "blob": "143.xz",
+  "vertices": 79746,
+  "triangles": 141272,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "ab5fa7349e4e4e0a03e367ab5c42152efdf9e801eeb34d2361b036b2c29f60b0"
+ },
+ "stop/05 PLSS.bin": {
+  "blob": "144.xz",
+  "vertices": 36799,
+  "triangles": 46894,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "964a8c3b0b807943347f5de93a745a8e0f1b257804d5488479228eb21a73fda3"
+ },
+ "stop/06 Crew • pressure liner and comms.bin": {
+  "blob": "145.xz",
+  "vertices": 188744,
+  "triangles": 365896,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "eb697b1e3d93b7175a02b7b252bf2360c491c6d024d829cc57a8546e1f649cb2"
+ },
+ "tanker/T • uncrewed refilling variant.bin": {
+  "blob": "146.xz",
+  "vertices": 67052,
+  "triangles": 47834,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "68c02a5cdc03b96c0cdeef1f7b29b26629ef82dccafa1478bab80944cded78df"
+ },
+ "tower/01 Tower bays.bin": {
+  "blob": "147.xz",
+  "vertices": 79682,
+  "triangles": 66356,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "daba3b565d7318f6ea857c650f36f5748e0607e14614b60a4e170cb7b7cf2f8f"
+ },
+ "tower/02 Low works.bin": {
+  "blob": "148.xz",
+  "vertices": 12192,
+  "triangles": 12340,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "52989d377d9dc8706991c7eb95e7c7df552b9b1a959908745ef10d27157dabc0"
+ },
+ "tower/03 Head sheaves.bin": {
+  "blob": "149.xz",
+  "vertices": 15665,
+  "triangles": 13430,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "af7be3e8bdb2ce49c798eacdd007092b0c9483b7712bcc56849b676b607631dd"
+ },
+ "untracked/Clean margin.bin": {
+  "blob": "150.xz",
+  "vertices": 198540,
+  "triangles": 321718,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "f25c0229eefb3e5ef6271046c2f6d8563298f02e86f243eeb6ff36b2e5f9b726"
+ },
+ "valve/07 Buffer manifold • local O2.bin": {
+  "blob": "151.xz",
+  "vertices": 37324,
+  "triangles": 38196,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "9740bc176d5842dc308d96ff898da85301ab83ace8a7b71fd2b2f540d0291a96"
+ },
+ "walk/01 Pressure garment and harness.bin": {
+  "blob": "152.xz",
+  "vertices": 29006,
+  "triangles": 45588,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "a04c6b290a260290b1d4c38f53f20ee5fd85a567a4252c4b9cb6ea4849247f16"
+ },
+ "walk/02 Left arm and glove.bin": {
+  "blob": "153.xz",
+  "vertices": 29973,
+  "triangles": 50900,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "481b6675209fdc71cad139343bc4114b9c033f508c5ce9a9dc0690d95abf9522"
+ },
+ "walk/02 Right arm and glove.bin": {
+  "blob": "154.xz",
+  "vertices": 29633,
+  "triangles": 50426,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "d42b09dac415d99cab60ff874357a7f12a32dcaf9ae7f6226ab90ccc0fb1d44b"
+ },
+ "walk/03 Left leg and boot.bin": {
+  "blob": "155.xz",
+  "vertices": 65624,
+  "triangles": 105686,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "907edef61fcb3cce01a22b30f55276d295a6a10b24bbedb2c432127ab2de6f89"
+ },
+ "walk/03 Right leg and boot.bin": {
+  "blob": "156.xz",
+  "vertices": 66772,
+  "triangles": 106116,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "46561fb0c577ffa3e1aba1b0c446f94b0b16f3ef183c410343217296ada35c3c"
+ },
+ "walk/04 Helmet • gold visor.bin": {
+  "blob": "157.xz",
+  "vertices": 79746,
+  "triangles": 141272,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "f2e06c94c589c37fed8f65dfdff09f134f0002226bdf320af7d259704ea82c68"
+ },
+ "walk/05 PLSS.bin": {
+  "blob": "158.xz",
+  "vertices": 36799,
+  "triangles": 46894,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "485b03b56ef6546190a5695f6dce0e970bc0b1c8f14a445f6c4e41d3596c7450"
+ },
+ "walk/06 Crew • pressure liner and comms.bin": {
+  "blob": "159.xz",
+  "vertices": 188744,
+  "triangles": 365897,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "1e2ac80748b094e555415d05b317566bf67ebaefbff30772f235e5a1cb2abb68"
+ },
+ "walkpath/From the hatch.bin": {
+  "blob": "160.xz",
+  "vertices": 1728380,
+  "triangles": 3301214,
+  "columns": [
+   0,
+   1,
+   2,
+   6,
+   7
+  ],
+  "sha256": "8a59333bb6d1d409c9680993e24faac1409954e694f8c6a3418d2ed07dda0699"
+ },
+ "wheelL/Motor, bead and swept grousers.bin": {
+  "blob": "161.xz",
+  "vertices": 117584,
+  "triangles": 171751,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "2bccb698ce5fef6abb27c2001f156267b55ec8932e28bbcc1272d520f2a2240c"
+ },
+ "wheelR/Motor, bead and swept grousers.bin": {
+  "blob": "162.xz",
+  "vertices": 117584,
+  "triangles": 171751,
+  "columns": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "sha256": "cf5fd810a7a1b174cc5fa458dc4af7ae273a4f183018988ed86ff13c8f36b97c"
+ }
+}

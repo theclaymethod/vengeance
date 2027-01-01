@@ -1,0 +1,653 @@
+{
+  "title": "THE RELAY",
+  "credit": "Derek Nee (MIT code / CC BY 4.0 art)",
+  "source": "https://flowith.io/community/the-relay",
+  "fps": 24,
+  "frames": 2520,
+  "gate_mm": 36.0,
+  "aspect": 2.386946386946387,
+  "wheel_radius": 0.651,
+  "treads_per_rev": 48,
+  "rigs": [
+    "R-04",
+    "Axle L1",
+    "Axle L2",
+    "Axle L3",
+    "Axle R1",
+    "Axle R2",
+    "Axle R3",
+    "C01",
+    "C02",
+    "Carrier",
+    "Tower",
+    "Chop -1",
+    "Chop 1",
+    "Pioneer",
+    "Home",
+    "Door"
+  ],
+  "alpha": [
+    -48.0,
+    398.0,
+    12.0
+  ],
+  "bravo": [
+    108.0,
+    362.0,
+    13.0
+  ],
+  "door": [
+    2.15,
+    -17.96,
+    -0.058299675583839417
+  ],
+  "cuts": [
+    {
+      "id": 1,
+      "slug": "A01",
+      "label": "Under the crown",
+      "start": 0,
+      "end": 38,
+      "frames": 38,
+      "shutter": 129.6,
+      "seq": "A"
+    },
+    {
+      "id": 2,
+      "slug": "A02",
+      "label": "Between the arms",
+      "start": 38,
+      "end": 83,
+      "frames": 45,
+      "shutter": 142.92000000000002,
+      "seq": "A"
+    },
+    {
+      "id": 3,
+      "slug": "A08",
+      "label": "Over the grid",
+      "start": 83,
+      "end": 107,
+      "frames": 24,
+      "shutter": 138.24,
+      "seq": "A"
+    },
+    {
+      "id": 4,
+      "slug": "A03",
+      "label": "Load transfer",
+      "start": 107,
+      "end": 151,
+      "frames": 44,
+      "shutter": 147.6,
+      "seq": "A"
+    },
+    {
+      "id": 5,
+      "slug": "A04",
+      "label": "A night later",
+      "start": 151,
+      "end": 212,
+      "frames": 61,
+      "shutter": 155.52,
+      "seq": "A"
+    },
+    {
+      "id": 6,
+      "slug": "A09",
+      "label": "The last burn",
+      "start": 212,
+      "end": 248,
+      "frames": 36,
+      "shutter": 143.28,
+      "seq": "A"
+    },
+    {
+      "id": 7,
+      "slug": "A05",
+      "label": "On the water",
+      "start": 248,
+      "end": 302,
+      "frames": 54,
+      "shutter": 150.48,
+      "seq": "A"
+    },
+    {
+      "id": 8,
+      "slug": "A06",
+      "label": "Along the skin",
+      "start": 302,
+      "end": 375,
+      "frames": 73,
+      "shutter": 126.72,
+      "seq": "A"
+    },
+    {
+      "id": 9,
+      "slug": "A07",
+      "label": "Temper colours",
+      "start": 375,
+      "end": 432,
+      "frames": 57,
+      "shutter": 60.120000000000005,
+      "seq": "A"
+    },
+    {
+      "id": 10,
+      "slug": "B01",
+      "label": "Cold steel",
+      "start": 432,
+      "end": 504,
+      "frames": 72,
+      "shutter": 144.0,
+      "seq": "B"
+    },
+    {
+      "id": 11,
+      "slug": "B02",
+      "label": "The terminator",
+      "start": 504,
+      "end": 624,
+      "frames": 120,
+      "shutter": 165.6,
+      "seq": "B"
+    },
+    {
+      "id": 12,
+      "slug": "B03",
+      "label": "Behind the bells",
+      "start": 624,
+      "end": 690,
+      "frames": 66,
+      "shutter": 165.6,
+      "seq": "B"
+    },
+    {
+      "id": 13,
+      "slug": "B04",
+      "label": "Hard dock",
+      "start": 690,
+      "end": 816,
+      "frames": 126,
+      "shutter": 165.6,
+      "seq": "B"
+    },
+    {
+      "id": 14,
+      "slug": "B05",
+      "label": "Separation",
+      "start": 816,
+      "end": 866,
+      "frames": 50,
+      "shutter": 165.6,
+      "seq": "B"
+    },
+    {
+      "id": 15,
+      "slug": "B06",
+      "label": "Sunstrike",
+      "start": 866,
+      "end": 912,
+      "frames": 46,
+      "shutter": 165.6,
+      "seq": "B"
+    },
+    {
+      "id": 16,
+      "slug": "C01",
+      "label": "Another world",
+      "start": 912,
+      "end": 1104,
+      "frames": 192,
+      "shutter": 165.6,
+      "seq": "C"
+    },
+    {
+      "id": 17,
+      "slug": "C02",
+      "label": "Bank into shadow",
+      "start": 1104,
+      "end": 1188,
+      "frames": 84,
+      "shutter": 165.6,
+      "seq": "C"
+    },
+    {
+      "id": 18,
+      "slug": "C03",
+      "label": "First light",
+      "start": 1188,
+      "end": 1272,
+      "frames": 84,
+      "shutter": 165.6,
+      "seq": "C"
+    },
+    {
+      "id": 19,
+      "slug": "C04",
+      "label": "Bow wave",
+      "start": 1272,
+      "end": 1344,
+      "frames": 72,
+      "shutter": 122.4,
+      "seq": "C"
+    },
+    {
+      "id": 20,
+      "slug": "C05",
+      "label": "Wake",
+      "start": 1344,
+      "end": 1428,
+      "frames": 84,
+      "shutter": 125.99999999999999,
+      "seq": "C"
+    },
+    {
+      "id": 21,
+      "slug": "C06",
+      "label": "Through the fire",
+      "start": 1428,
+      "end": 1488,
+      "frames": 60,
+      "shutter": 118.80000000000001,
+      "seq": "C"
+    },
+    {
+      "id": 22,
+      "slug": "D01",
+      "label": "Retrograde",
+      "start": 1488,
+      "end": 1566,
+      "frames": 78,
+      "shutter": 165.6,
+      "seq": "D"
+    },
+    {
+      "id": 23,
+      "slug": "D02",
+      "label": "Daylight",
+      "start": 1566,
+      "end": 1614,
+      "frames": 48,
+      "shutter": 165.6,
+      "seq": "D"
+    },
+    {
+      "id": 24,
+      "slug": "D03",
+      "label": "There are two",
+      "start": 1614,
+      "end": 1680,
+      "frames": 66,
+      "shutter": 165.6,
+      "seq": "D"
+    },
+    {
+      "id": 25,
+      "slug": "D04",
+      "label": "Contact patch",
+      "start": 1680,
+      "end": 1726,
+      "frames": 46,
+      "shutter": 122.76,
+      "seq": "D"
+    },
+    {
+      "id": 26,
+      "slug": "D05",
+      "label": "The last mile",
+      "start": 1726,
+      "end": 1776,
+      "frames": 50,
+      "shutter": 172.79999999999998,
+      "seq": "D"
+    },
+    {
+      "id": 27,
+      "slug": "D06",
+      "label": "Grazing light",
+      "start": 1776,
+      "end": 1816,
+      "frames": 40,
+      "shutter": 172.79999999999998,
+      "seq": "D"
+    },
+    {
+      "id": 28,
+      "slug": "D07",
+      "label": "Afterglow",
+      "start": 1816,
+      "end": 1872,
+      "frames": 56,
+      "shutter": 176.4,
+      "seq": "D"
+    },
+    {
+      "id": 29,
+      "slug": "D08",
+      "label": "Eyes ahead",
+      "start": 1872,
+      "end": 1918,
+      "frames": 46,
+      "shutter": 165.6,
+      "seq": "D"
+    },
+    {
+      "id": 30,
+      "slug": "D09",
+      "label": "Two hundred and thirty-four metres",
+      "start": 1918,
+      "end": 1984,
+      "frames": 66,
+      "shutter": 165.6,
+      "seq": "D"
+    },
+    {
+      "id": 31,
+      "slug": "D10",
+      "label": "Brake",
+      "start": 1984,
+      "end": 2016,
+      "frames": 32,
+      "shutter": 172.79999999999998,
+      "seq": "D"
+    },
+    {
+      "id": 32,
+      "slug": "E01",
+      "label": "One step",
+      "start": 2016,
+      "end": 2092,
+      "frames": 76,
+      "shutter": 165.6,
+      "seq": "E"
+    },
+    {
+      "id": 33,
+      "slug": "E02",
+      "label": "0.38 g",
+      "start": 2092,
+      "end": 2184,
+      "frames": 92,
+      "shutter": 165.6,
+      "seq": "E"
+    },
+    {
+      "id": 34,
+      "slug": "E03",
+      "label": "Two ships",
+      "start": 2184,
+      "end": 2304,
+      "frames": 120,
+      "shutter": 165.6,
+      "seq": "E"
+    },
+    {
+      "id": 35,
+      "slug": "E04",
+      "label": "Through the glass",
+      "start": 2304,
+      "end": 2400,
+      "frames": 96,
+      "shutter": 177.84,
+      "seq": "E"
+    },
+    {
+      "id": 36,
+      "slug": "E05",
+      "label": "Someone at the door",
+      "start": 2400,
+      "end": 2454,
+      "frames": 54,
+      "shutter": 165.6,
+      "seq": "E"
+    },
+    {
+      "id": 37,
+      "slug": "END",
+      "label": "Home",
+      "start": 2454,
+      "end": 2520,
+      "frames": 66,
+      "shutter": 165.6,
+      "seq": "Z"
+    }
+  ],
+  "titles": [
+    {
+      "text": "2026 \u00b7 FULL RECOVERY",
+      "start": 9,
+      "end": 81
+    },
+    {
+      "text": "2027 \u00b7 ORBITAL REFILL",
+      "start": 624,
+      "end": 690
+    },
+    {
+      "text": "2031 \u00b7 MARS",
+      "start": 932,
+      "end": 1038
+    }
+  ],
+  "road_profile": [
+    [
+      161.0,
+      0.7351185916662215
+    ],
+    [
+      162.0,
+      0.7473078120549519
+    ],
+    [
+      163.0,
+      0.7559190301895141
+    ],
+    [
+      164.0,
+      0.7557800435605256
+    ],
+    [
+      165.0,
+      0.7486302709049648
+    ],
+    [
+      166.0,
+      0.73825497423751
+    ],
+    [
+      167.0,
+      0.7283368382584557
+    ],
+    [
+      168.0,
+      0.7215266629441991
+    ],
+    [
+      169.0,
+      0.7188387493841425
+    ],
+    [
+      170.0,
+      0.7184041197564865
+    ],
+    [
+      171.0,
+      0.7167100290635535
+    ],
+    [
+      172.0,
+      0.7102511299796725
+    ],
+    [
+      173.0,
+      0.6960656119667249
+    ],
+    [
+      174.0,
+      0.6740524497167117
+    ],
+    [
+      175.0,
+      0.6464812667193235
+    ],
+    [
+      176.0,
+      0.6225474763711293
+    ],
+    [
+      177.0,
+      0.6279882689077559
+    ],
+    [
+      178.0,
+      0.644964628449026
+    ],
+    [
+      179.0,
+      0.6789953764768746
+    ],
+    [
+      180.0,
+      0.7246126227800823
+    ],
+    [
+      181.0,
+      0.767903290491355
+    ],
+    [
+      182.0,
+      0.8291070920709976
+    ],
+    [
+      183.0,
+      0.8706678556384462
+    ],
+    [
+      184.0,
+      0.9250543929508753
+    ]
+  ],
+  "meshes": [
+    {
+      "name": "rover",
+      "verts": 22976,
+      "tris": 39779
+    },
+    {
+      "name": "wheel",
+      "verts": 35543,
+      "tris": 66926
+    },
+    {
+      "name": "starship",
+      "verts": 30076,
+      "tris": 65006
+    },
+    {
+      "name": "habitat",
+      "verts": 18154,
+      "tris": 33731
+    },
+    {
+      "name": "tower",
+      "verts": 2415,
+      "tris": 3700
+    }
+  ],
+  "anim_bytes": 1580924,
+  "geo_bytes": 3425112,
+  "palette_sample": [
+    [
+      [
+        0.302,
+        0.174,
+        0.108
+      ],
+      0.87,
+      0.0
+    ],
+    [
+      [
+        0.135,
+        0.113,
+        0.097
+      ],
+      0.85,
+      0.0
+    ],
+    [
+      [
+        0.68,
+        0.681,
+        0.64
+      ],
+      0.48,
+      0.082
+    ],
+    [
+      [
+        0.056,
+        0.064,
+        0.071
+      ],
+      0.372,
+      0.68
+    ],
+    [
+      [
+        0.424,
+        0.446,
+        0.462
+      ],
+      0.271,
+      0.77
+    ],
+    [
+      [
+        0.673,
+        0.079,
+        0.025
+      ],
+      0.479,
+      0.052
+    ],
+    [
+      [
+        0.011,
+        0.032,
+        0.045
+      ],
+      0.127,
+      0.47
+    ],
+    [
+      [
+        0.009,
+        0.026,
+        0.071
+      ],
+      0.222,
+      0.34
+    ],
+    [
+      [
+        0.84,
+        0.43,
+        0.047
+      ],
+      0.31,
+      0.5
+    ],
+    [
+      [
+        0.021,
+        0.019,
+        0.017
+      ],
+      0.83,
+      0.0
+    ]
+  ],
+  "geo_version": 2
+}

@@ -1,0 +1,469 @@
+// Zero-import Blood 0.0.30 WASM animation evaluator for THE RELAY (Derek Nee, MIT / CC BY 4.0).
+// Evaluates active Conform.json cut, orthonormal camera view/proj/viewProj matrices,
+// 16 hero rig transforms (lerp pos + nlerp shortest-path quat + mirror flag),
+// and Assets/odometry.npz PPoly cubic spline for 6 rover wheels + 48 tread contacts/rev.
+
+const MAGIC_RLYA: u32 = 1096371282
+const RLYA_VERSION: u32 = 1
+const OUT_FLOATS: u64 = 384
+const RIG_COUNT: u64 = 16
+const WHEEL_COUNT: u64 = 6
+const CAM_STRIDE: u64 = 96
+const RIG_FRAME_STRIDE: u64 = 512
+const RIG_STRIDE: u64 = 32
+const CUT_STRIDE: u64 = 16
+const ODO_META_FLOATS: u64 = 26
+const TAU: f32 = 6.283185307179586
+
+// Overflow-safe check that [off, off + count * stride) lies strictly inside [0, total_len].
+fn range_ok(total_len: u64, off: u64, count: u64, stride: u64) -> bool {
+    if stride == 0 { return off <= total_len }
+    if off > total_len { return false }
+    let avail = total_len - off
+    if count > avail / stride { return false }
+    return true
+}
+
+fn read_u32_le(buf: [u8], off: u64) -> u32 {
+    let b0 = buf[off].to_u32()
+    let b1 = buf[off + 1].to_u32()
+    let b2 = buf[off + 2].to_u32()
+    let b3 = buf[off + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn read_f32_le(buf: [u8], off: u64) -> f32 {
+    std.f32.from_bits(read_u32_le(buf, off))
+}
+
+fn lerpf(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn dot3(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> f32 {
+    ax * bx + ay * by + az * bz
+}
+
+fn cross_x(ay: f32, az: f32, by: f32, bz: f32) -> f32 { ay * bz - az * by }
+fn cross_y(az: f32, ax: f32, bz: f32, bx: f32) -> f32 { az * bx - ax * bz }
+fn cross_z(ax: f32, ay: f32, bx: f32, by: f32) -> f32 { ax * by - ay * bx }
+
+fn inv_len3(x: f32, y: f32, z: f32) -> f32 {
+    let l2 = x * x + y * y + z * z
+    if l2 > 0.000000000001 { 1.0 / l2.sqrt() } else { 0.0 }
+}
+
+fn pos_mod(x: f32, m: f32) -> f32 {
+    let q = (x / m).floor()
+    let r = x - q * m
+    if r < 0.0 { r + m } else { r }
+}
+
+// Column-major 4x4 matrix multiply: out[32..48] = out[16..32] (proj) * out[0..16] (view)
+fn mul_view_proj(mut out: [f32]) {
+    let p00 = out[16]; let p01 = out[17]; let p02 = out[18]; let p03 = out[19]
+    let p10 = out[20]; let p11 = out[21]; let p12 = out[22]; let p13 = out[23]
+    let p20 = out[24]; let p21 = out[25]; let p22 = out[26]; let p23 = out[27]
+    let p30 = out[28]; let p31 = out[29]; let p32 = out[30]; let p33 = out[31]
+
+    let c: u64 = 0
+    while (c < 4) {
+        let vo = c * 4
+        let v0 = out[vo + 0]
+        let v1 = out[vo + 1]
+        let v2 = out[vo + 2]
+        let v3 = out[vo + 3]
+        let oo = 32 + vo
+        out[oo + 0] = p00 * v0 + p10 * v1 + p20 * v2 + p30 * v3
+        out[oo + 1] = p01 * v0 + p11 * v1 + p21 * v2 + p31 * v3
+        out[oo + 2] = p02 * v0 + p12 * v1 + p22 * v2 + p32 * v3
+        out[oo + 3] = p03 * v0 + p13 * v1 + p23 * v2 + p33 * v3
+        c += 1
+    }
+}
+
+fn write_rig_mat(
+    mut out: [f32],
+    oo: u64,
+    px: f32, py: f32, pz: f32,
+    qx: f32, qy: f32, qz: f32, qw: f32,
+    sx: f32
+) {
+    let xx = qx * qx
+    let yy = qy * qy
+    let zz = qz * qz
+    let xy = qx * qy
+    let xz = qx * qz
+    let yz = qy * qz
+    let wx = qw * qx
+    let wy = qw * qy
+    let wz = qw * qz
+
+    // Column 0 scaled by sx (preserves mirrored chopsticks like Chop -1)
+    out[oo + 0] = (1.0 - 2.0 * (yy + zz)) * sx
+    out[oo + 1] = (2.0 * (xy + wz)) * sx
+    out[oo + 2] = (2.0 * (xz - wy)) * sx
+    out[oo + 3] = 0.0
+
+    // Column 1
+    out[oo + 4] = 2.0 * (xy - wz)
+    out[oo + 5] = 1.0 - 2.0 * (xx + zz)
+    out[oo + 6] = 2.0 * (yz + wx)
+    out[oo + 7] = 0.0
+
+    // Column 2
+    out[oo + 8] = 2.0 * (xz + wy)
+    out[oo + 9] = 2.0 * (yz - wx)
+    out[oo + 10] = 1.0 - 2.0 * (xx + yy)
+    out[oo + 11] = 0.0
+
+    // Column 3 (translation)
+    out[oo + 12] = px
+    out[oo + 13] = py
+    out[oo + 14] = pz
+    out[oo + 15] = 1.0
+}
+
+fn write_identity(mut out: [f32], oo: u64) {
+    let i: u64 = 0
+    while (i < 16) {
+        out[oo + i] = if i == 0 || i == 5 || i == 10 || i == 15 { 1.0 } else { 0.0 }
+        i += 1
+    }
+}
+
+@export("relay_out_floats")
+pub fn relay_out_floats() -> i32 {
+    OUT_FLOATS.to_i32()
+}
+
+@export("relay_eval")
+pub fn relay_eval(frame_t: f32, anim: [u8], mut out: [f32]) -> i32 {
+    let anim_len = anim.len()
+    if anim_len < 64 { return 1 }
+    if out.len() < OUT_FLOATS { return 2 }
+
+    let magic = read_u32_le(anim, 0)
+    if magic != MAGIC_RLYA { return 3 }
+
+    let version = read_u32_le(anim, 4)
+    if version != RLYA_VERSION { return 5 }
+
+    let num_frames = read_u32_le(anim, 8).to_u64()
+    let num_cuts = read_u32_le(anim, 12).to_u64()
+    let num_rigs = read_u32_le(anim, 16).to_u64()
+    let num_knots = read_u32_le(anim, 20).to_u64()
+    let num_wheels = read_u32_le(anim, 24).to_u64()
+    if num_frames == 0 || num_cuts == 0 || num_rigs != RIG_COUNT || num_wheels != WHEEL_COUNT || num_knots < 2 {
+        return 4
+    }
+
+    let gate_w = read_f32_le(anim, 32)
+    let aspect = read_f32_le(anim, 36)
+    if !(gate_w > 0.0) || !(aspect > 0.0) { return 6 }
+
+    let cuts_off = read_u32_le(anim, 40).to_u64()
+    let cam_off = read_u32_le(anim, 44).to_u64()
+    let rig_off = read_u32_le(anim, 48).to_u64()
+    let odo_x_off = read_u32_le(anim, 52).to_u64()
+    let odo_c_off = read_u32_le(anim, 56).to_u64()
+    let odo_meta_off = read_u32_le(anim, 60).to_u64()
+
+    // Full overflow-safe section-range validation (never trap on truncated/corrupt files)
+    if !range_ok(anim_len, cuts_off, num_cuts, CUT_STRIDE) { return 7 }
+    if !range_ok(anim_len, cam_off, num_frames, CAM_STRIDE) { return 8 }
+    if !range_ok(anim_len, rig_off, num_frames, RIG_FRAME_STRIDE) { return 9 }
+    if !range_ok(anim_len, odo_x_off, num_knots, 4) { return 10 }
+    if !range_ok(anim_len, odo_c_off, num_knots - 1, 96) { return 11 }
+    if !range_ok(anim_len, odo_meta_off, ODO_META_FLOATS, 4) { return 12 }
+
+    let max_f = (num_frames - 1).to_f32()
+    let ft = clampf(frame_t, 0.0, max_f)
+    let f0 = ft.floor().to_u64()
+    let frac = ft - f0.to_f32()
+
+    // 1. Find active Conform.json cut (never interpolate across a hard cut)
+    let cut_id: u32 = 1
+    let cut_start: u64 = 0
+    let cut_end: u64 = num_frames
+    let cut_flags: u32 = 0
+    let ci: u64 = 0
+    while (ci < num_cuts) {
+        let co = cuts_off + ci * CUT_STRIDE
+        let cs = read_u32_le(anim, co).to_u64()
+        let ce = read_u32_le(anim, co + 4).to_u64()
+        if cs >= ce || ce > num_frames { return 13 }
+        if f0 >= cs && f0 < ce {
+            cut_start = cs
+            cut_end = ce
+            cut_id = read_u32_le(anim, co + 8)
+            cut_flags = read_u32_le(anim, co + 12)
+            ci = num_cuts
+        } else {
+            ci += 1
+        }
+    }
+
+    let last_in_cut = if cut_end > 0 { cut_end - 1 } else { 0 }
+    let f1 = if f0 < last_in_cut { f0 + 1 } else { f0 }
+    let alpha = if f1 == f0 { 0.0 } else { frac }
+
+    // 2. Interpolate camera eye, basis (orthonormalized via Gram-Schmidt), lens & lighting
+    let c0 = cam_off + f0 * CAM_STRIDE
+    let c1 = cam_off + f1 * CAM_STRIDE
+
+    let ex = lerpf(read_f32_le(anim, c0 + 0), read_f32_le(anim, c1 + 0), alpha)
+    let ey = lerpf(read_f32_le(anim, c0 + 4), read_f32_le(anim, c1 + 4), alpha)
+    let ez = lerpf(read_f32_le(anim, c0 + 8), read_f32_le(anim, c1 + 8), alpha)
+
+    let rx = lerpf(read_f32_le(anim, c0 + 12), read_f32_le(anim, c1 + 12), alpha)
+    let ry = lerpf(read_f32_le(anim, c0 + 16), read_f32_le(anim, c1 + 16), alpha)
+    let rz = lerpf(read_f32_le(anim, c0 + 20), read_f32_le(anim, c1 + 20), alpha)
+
+    let ux = lerpf(read_f32_le(anim, c0 + 24), read_f32_le(anim, c1 + 24), alpha)
+    let uy = lerpf(read_f32_le(anim, c0 + 28), read_f32_le(anim, c1 + 28), alpha)
+    let uz = lerpf(read_f32_le(anim, c0 + 32), read_f32_le(anim, c1 + 32), alpha)
+
+    let bx = lerpf(read_f32_le(anim, c0 + 36), read_f32_le(anim, c1 + 36), alpha)
+    let by = lerpf(read_f32_le(anim, c0 + 40), read_f32_le(anim, c1 + 40), alpha)
+    let bz = lerpf(read_f32_le(anim, c0 + 44), read_f32_le(anim, c1 + 44), alpha)
+
+    // Gram-Schmidt orthonormalize (back, right, up)
+    let ib = inv_len3(bx, by, bz)
+    let nb_x = bx * ib
+    let nb_y = by * ib
+    let nb_z = bz * ib
+
+    let proj_rb = dot3(rx, ry, rz, nb_x, nb_y, nb_z)
+    let rx2 = rx - proj_rb * nb_x
+    let ry2 = ry - proj_rb * nb_y
+    let rz2 = rz - proj_rb * nb_z
+    let ir = inv_len3(rx2, ry2, rz2)
+    let nr_x = rx2 * ir
+    let nr_y = ry2 * ir
+    let nr_z = rz2 * ir
+
+    let nu_x = cross_x(nb_y, nb_z, nr_y, nr_z)
+    let nu_y = cross_y(nb_z, nb_x, nr_z, nr_x)
+    let nu_z = cross_z(nb_x, nb_y, nr_x, nr_y)
+    let iu = inv_len3(nu_x, nu_y, nu_z)
+    let u_x = if iu > 0.0 { nu_x * iu } else { ux }
+    let u_y = if iu > 0.0 { nu_y * iu } else { uy }
+    let u_z = if iu > 0.0 { nu_z * iu } else { uz }
+
+    let focal_mm = lerpf(read_f32_le(anim, c0 + 48), read_f32_le(anim, c1 + 48), alpha)
+    let focus_m = lerpf(read_f32_le(anim, c0 + 52), read_f32_le(anim, c1 + 52), alpha)
+    let fstop = lerpf(read_f32_le(anim, c0 + 56), read_f32_le(anim, c1 + 56), alpha)
+    let anam = lerpf(read_f32_le(anim, c0 + 60), read_f32_le(anim, c1 + 60), alpha)
+
+    let sx0 = lerpf(read_f32_le(anim, c0 + 64), read_f32_le(anim, c1 + 64), alpha)
+    let sy0 = lerpf(read_f32_le(anim, c0 + 68), read_f32_le(anim, c1 + 68), alpha)
+    let sz0 = lerpf(read_f32_le(anim, c0 + 72), read_f32_le(anim, c1 + 72), alpha)
+    let isun = inv_len3(sx0, sy0, sz0)
+    let sun_x = sx0 * isun
+    let sun_y = sy0 * isun
+    let sun_z = sz0 * isun
+
+    let night = lerpf(read_f32_le(anim, c0 + 76), read_f32_le(anim, c1 + 76), alpha)
+    let clear = lerpf(read_f32_le(anim, c0 + 80), read_f32_le(anim, c1 + 80), alpha)
+    let gain = lerpf(read_f32_le(anim, c0 + 84), read_f32_le(anim, c1 + 84), alpha)
+    let route0 = read_f32_le(anim, c0 + 88)
+    let route1 = read_f32_le(anim, c1 + 88)
+    let route_m = if route0 >= 0.0 && route1 >= 0.0 { lerpf(route0, route1, alpha) } else { route0 }
+    let power = lerpf(read_f32_le(anim, c0 + 92), read_f32_le(anim, c1 + 92), alpha)
+
+    // Write column-major view matrix at out[0..15]
+    out[0] = nr_x
+    out[1] = u_x
+    out[2] = nb_x
+    out[3] = 0.0
+
+    out[4] = nr_y
+    out[5] = u_y
+    out[6] = nb_y
+    out[7] = 0.0
+
+    out[8] = nr_z
+    out[9] = u_z
+    out[10] = nb_z
+    out[11] = 0.0
+
+    out[12] = -dot3(nr_x, nr_y, nr_z, ex, ey, ez)
+    out[13] = -dot3(u_x, u_y, u_z, ex, ey, ez)
+    out[14] = -dot3(nb_x, nb_y, nb_z, ex, ey, ez)
+    out[15] = 1.0
+
+    // Write WebGPU [0, 1] perspective projection matrix at out[16..31]
+    let fx = (focal_mm * 2.0) / gate_w
+    let fy = fx * aspect
+    let near = 0.08
+    let far = 18000.0
+    let nf = near - far
+    let pi: u64 = 16
+    while (pi < 32) {
+        out[pi] = 0.0
+        pi += 1
+    }
+    out[16] = fx
+    out[21] = fy
+    out[26] = far / nf
+    out[27] = -1.0
+    out[30] = (near * far) / nf
+
+    // Multiply view_proj = proj * view at out[32..47]
+    mul_view_proj(mut out)
+
+    // Write camera/lighting metadata at out[48..67]
+    out[48] = ex
+    out[49] = ey
+    out[50] = ez
+    out[51] = focal_mm
+
+    out[52] = sun_x
+    out[53] = sun_y
+    out[54] = sun_z
+    out[55] = night
+
+    out[56] = clear
+    out[57] = gain
+    out[58] = route_m
+    out[59] = power
+
+    out[60] = cut_id.to_f32()
+    out[61] = cut_start.to_f32()
+    out[62] = cut_end.to_f32()
+    out[63] = if cut_flags != 0 { 1.0 } else { 0.0 }
+
+    out[64] = focus_m
+    out[65] = fstop
+    out[66] = anam
+    out[67] = ft
+
+    // 3. Interpolate 16 hero rigs (pos lerp + shortest-path quat nlerp + scale/visibility)
+    let axle_l1_y: f32 = 0.0
+    let axle_l1_vis: f32 = 0.0
+    let ri: u64 = 0
+    while (ri < RIG_COUNT) {
+        let ro0 = rig_off + f0 * RIG_FRAME_STRIDE + ri * RIG_STRIDE
+        let ro1 = rig_off + f1 * RIG_FRAME_STRIDE + ri * RIG_STRIDE
+        let s0 = read_f32_le(anim, ro0 + 28)
+        let s1 = read_f32_le(anim, ro1 + 28)
+        let mo = 128 + ri * 16
+
+        if s0 == 0.0 {
+            out[68 + ri] = 0.0
+            write_identity(mut out, mo)
+        } else {
+            let use_a = if s1 == 0.0 { 0.0 } else { alpha }
+            let px = lerpf(read_f32_le(anim, ro0 + 0), read_f32_le(anim, ro1 + 0), use_a)
+            let py = lerpf(read_f32_le(anim, ro0 + 4), read_f32_le(anim, ro1 + 4), use_a)
+            let pz = lerpf(read_f32_le(anim, ro0 + 8), read_f32_le(anim, ro1 + 8), use_a)
+
+            let qx0 = read_f32_le(anim, ro0 + 12)
+            let qy0 = read_f32_le(anim, ro0 + 16)
+            let qz0 = read_f32_le(anim, ro0 + 20)
+            let qw0 = read_f32_le(anim, ro0 + 24)
+
+            let qx1 = read_f32_le(anim, ro1 + 12)
+            let qy1 = read_f32_le(anim, ro1 + 16)
+            let qz1 = read_f32_le(anim, ro1 + 20)
+            let qw1 = read_f32_le(anim, ro1 + 24)
+
+            let qdot = qx0 * qx1 + qy0 * qy1 + qz0 * qz1 + qw0 * qw1
+            let sign = if qdot < 0.0 { -1.0 } else { 1.0 }
+
+            let qx = lerpf(qx0, qx1 * sign, use_a)
+            let qy = lerpf(qy0, qy1 * sign, use_a)
+            let qz = lerpf(qz0, qz1 * sign, use_a)
+            let qw = lerpf(qw0, qw1 * sign, use_a)
+            let ql2 = qx * qx + qy * qy + qz * qz + qw * qw
+            let iql = if ql2 > 0.000000000001 { 1.0 / ql2.sqrt() } else { 1.0 }
+
+            out[68 + ri] = 1.0
+            write_rig_mat(mut out, mo, px, py, pz, qx * iql, qy * iql, qz * iql, qw * iql, s0)
+
+            if ri == 1 {
+                axle_l1_y = py
+                axle_l1_vis = 1.0
+            }
+        }
+        ri += 1
+    }
+
+    // 4. Evaluate Assets/odometry.npz PPoly cubic spline for all 6 rover wheels
+    let x_min = read_f32_le(anim, odo_x_off)
+    let x_max = read_f32_le(anim, odo_x_off + (num_knots - 1) * 4)
+    let in_range = if axle_l1_vis > 0.5 && axle_l1_y >= x_min && axle_l1_y <= x_max { 1.0 } else { 0.0 }
+    let t_eval = clampf(axle_l1_y, x_min, x_max)
+    let dx = (x_max - x_min) / (num_knots - 1).to_f32()
+    let raw_i = if dx > 0.0 { ((t_eval - x_min) / dx).floor() } else { 0.0 }
+    let max_seg = (num_knots - 2).to_f32()
+    let seg = clampf(raw_i, 0.0, max_seg).to_u64()
+    while (seg < num_knots - 2 && t_eval > read_f32_le(anim, odo_x_off + (seg + 1) * 4)) {
+        seg += 1
+    }
+    while (seg > 0 && t_eval < read_f32_le(anim, odo_x_off + seg * 4)) {
+        seg -= 1
+    }
+    let dt = t_eval - read_f32_le(anim, odo_x_off + seg * 4)
+
+    let wheel_radius = read_f32_le(anim, odo_meta_off + 24 * 4)
+    let treads_per_rev = read_f32_le(anim, odo_meta_off + 25 * 4)
+    let wi: u64 = 0
+    while (wi < WHEEL_COUNT) {
+        let co = odo_c_off + (seg * 24 + wi * 4) * 4
+        let c0w = read_f32_le(anim, co + 0)
+        let c1w = read_f32_le(anim, co + 4)
+        let c2w = read_f32_le(anim, co + 8)
+        let c3w = read_f32_le(anim, co + 12)
+        let phase = read_f32_le(anim, odo_meta_off + wi * 4)
+
+        let ang = ((c0w * dt + c1w) * dt + c2w) * dt + c3w + phase
+        let dth_dy = (3.0 * c0w * dt + 2.0 * c1w) * dt + c2w
+        let tread_phase = pos_mod((ang / TAU) * treads_per_rev, 1.0)
+
+        out[84 + wi] = ang
+        out[90 + wi] = tread_phase
+        out[96 + wi] = dth_dy
+        wi += 1
+    }
+
+    // Speed curve from relay_scene.py (route_m -> km/h smoothstep)
+    let speed_kmh: f32 = 0.0
+    if route_m >= 0.0 {
+        let rt = clampf(route_m / 16.0, 0.0, 1.0)
+        speed_kmh = 24.0 * rt * rt * (3.0 - 2.0 * rt)
+    }
+    out[102] = in_range
+    out[103] = speed_kmh
+
+    // Camera basis + wheel meta packed into out[104..119]
+    out[104] = nr_x
+    out[105] = nr_y
+    out[106] = nr_z
+    out[107] = 0.0
+    out[108] = u_x
+    out[109] = u_y
+    out[110] = u_z
+    out[111] = 0.0
+    out[112] = nb_x
+    out[113] = nb_y
+    out[114] = nb_z
+    out[115] = 0.0
+    out[116] = wheel_radius
+    out[117] = treads_per_rev
+    out[118] = 0.0
+    out[119] = 0.0
+
+    let zi: u64 = 120
+    while (zi < 128) {
+        out[zi] = 0.0
+        zi += 1
+    }
+
+    return 0
+}

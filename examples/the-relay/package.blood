@@ -1,0 +1,10 @@
+Package {
+    name: "relay_player",
+    version: "0.1.0",
+    ffi: Ffi {
+        symbols: ["relay_eval", "relay_out_floats"],
+        common: Link {
+            ld_flags: ["--export-memory"]
+        }
+    }
+}
