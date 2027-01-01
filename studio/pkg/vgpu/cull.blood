@@ -1,0 +1,413 @@
+/// Decides on the GPU which clusters of triangles a frame needs, and draws only those.
+///
+/// With occlusion on, a frame draws twice, after the two-pass scheme of Haar and Aaltonen. First come the clusters that
+/// were visible last frame. Their depth becomes a pyramid, every other cluster is tested against it, and those that show
+/// are added. Since the pyramid is from this frame, nothing goes missing when the camera moves or cuts.
+namespace vgpu
+
+/// Which tests a frame runs. Frustum culling is always on.
+@derive(Copy)
+pub struct Tests {
+    /// Skips clusters whose triangles all face away.
+    pub cone: bool = false
+    /// Skips clusters that cover no pixel center, which draw nothing.
+    pub small: bool = false
+    /// Skips clusters behind nearer ones.
+    pub occlusion: bool = false
+    /// Zero disables simplification. Requires a second index range after the fine indices.
+    pub lod_pixels: f32 = 0.0
+}
+
+priv fn Tests.bits(t: Tests) -> u32 { (if t.cone { 1u32 } else { 0 }) | (if t.small { 2u32 } else { 0 }) | (if t.occlusion { 4u32 } else { 0 }) }
+
+/// Fine IDs grow from zero. With LOD, the second indexed draw reads IDs from
+/// the opposite end, at `arrayLength(&ids) - 1u - instance_index`. Give its
+/// index range distinct vertex indices so the shader can identify the draw.
+@derive(Copy)
+pub struct DrawList { pub ids: Buffer, pub args: Buffer }
+
+/// What a cluster needs for its tests, in the space of its mesh.
+@derive(Copy, Show)
+pub struct Bounds { pub center: Vec3, pub half: Vec3, pub axis: Vec3, pub cutoff: f32, pub error: f32 = 0.0 }
+
+/// Bounds triangles given as three corners each. `cutoff` above 1 marks normals too spread out for the cone test.
+pub fn Bounds.around(corners: [Vec3]) -> Bounds requires corners.len() >= 3 {
+    let low = corners[0]
+    let high = corners[0]
+    for p in corners {
+        low = Vec3 { x: std.num.min(low.x, p.x), y: std.num.min(low.y, p.y), z: std.num.min(low.z, p.z) }
+        high = Vec3 { x: std.num.max(high.x, p.x), y: std.num.max(high.y, p.y), z: std.num.max(high.z, p.z) }
+    }
+    let sum = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let normals: Vec<Vec3> = []
+    for t in 0..corners.len() / 3 {
+        let n = corners[t * 3 + 1].minus(corners[t * 3]).cross(corners[t * 3 + 2].minus(corners[t * 3])).unit()
+        if n.length() > 0.0 { normals.push(n) }
+        sum = sum.plus(n)
+    }
+    let axis = sum.unit()
+    let least: f32 = 1.0
+    for n in normals { least = std.num.min(least, n.dot(axis)) }
+    let cutoff: f32 = if least > 0.0 { (1.0 - least * least).sqrt() } else { 2.0 }
+    Bounds { center: low.plus(high).times(0.5), half: high.minus(low).times(0.5), axis, cutoff }
+}
+
+pub const BOUNDS_BYTES: u64 = 48
+pub const INSTANCE_BYTES: u64 = 32
+
+priv fn put_vec3(mut out: std.bytes.Bytes, v: Vec3, w: u32) {
+    for x in [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), w] { out.push_u32_le(x) }
+}
+
+/// Appends the `BOUNDS_BYTES` that a `Culler` reads.
+pub fn Bounds.write(b: Bounds, mut out: std.bytes.Bytes) {
+    put_vec3(mut out, b.center, b.half.length().to_bits())
+    put_vec3(mut out, b.half, b.cutoff.to_bits())
+    put_vec3(mut out, b.axis, b.error.to_bits())
+}
+
+/// Where one copy of a mesh stands: turned about the vertical axis, then scaled evenly, then moved.
+@derive(Copy)
+pub struct Instance { pub position: Vec3, pub scale: f32 = 1.0, pub angle: f32 = 0.0, pub look: u32 = 0, pub seed: u32 = 0 }
+
+/// Appends the `INSTANCE_BYTES` that `VIEW_WGSL` declares.
+pub fn Instance.write(i: Instance, mut out: std.bytes.Bytes) {
+    put_vec3(mut out, i.position, i.scale.to_bits())
+    for x in [i.angle.cos().to_bits(), i.angle.sin().to_bits(), i.look, i.seed] { out.push_u32_le(x) }
+}
+
+/// The geometry a `Culler` tests. Every cluster has the same number of indices.
+@derive(Copy)
+pub struct Clusters {
+    /// One (instance, mesh cluster) pair of 32-bit numbers per cluster in the world.
+    pub items: Buffer
+    pub instances: Buffer
+    pub bounds: Buffer
+    pub count: u64
+    pub indices_each: u32
+    pub coarse_indices: u32 = 0
+}
+
+/// What happened to a cluster in the last frame, as `states` stores it. Bit 4 is set if the frame drew it.
+pub const VISIBLE: u32 = 1
+pub const OFF_SCREEN: u32 = 2
+pub const FACING_AWAY: u32 = 3
+pub const TOO_SMALL: u32 = 4
+pub const OCCLUDED: u32 = 5
+pub const DRAWN_BIT: u32 = 16
+pub const COARSE_BIT: u32 = 32
+
+@derive(Copy)
+pub struct Culler {
+    priv begin: Compute, priv early: Compute, priv late: Compute, priv halve_depth: Compute, priv halve: Compute
+    priv clusters: Clusters
+    priv width: u32, priv height: u32
+    /// One word per cluster.
+    pub states: Buffer
+    /// What the frame draws first and, with occlusion on, second.
+    pub first: DrawList
+    pub second: DrawList
+    /// 32 words with the start of each level, then the levels. Level 0 is half the screen's size, rounded up, and every
+    /// next one half the last. A cell holds the farthest depth it covers.
+    pub pyramid: Buffer
+    pub levels: u32
+}
+
+priv const HEADER: u64 = 32
+
+priv fn level_size(size: u32, level: u32) -> u32 { (size + (2u32 << level) - 1) >> (level + 1) }
+
+pub fn Device.culler(mut d: Device, clusters: Clusters, width: u32, height: u32) -> Culler needs { bgpu.Gpu, std.Log } fails { Error } requires clusters.items.bytes >= clusters.count * 8 {
+    if width == 0 || height == 0 {
+        fail Error { code: .GpuRejected, at: "Device.culler", message: "empty viewport", fix: "use positive dimensions or skip culling while the surface is empty" }
+    }
+    let shader = d.shader("$VIEW_WGSL$CULL_WGSL")?
+    let starts: std.bytes.Bytes = std.bytes.Bytes.new()
+    let words = HEADER
+    let levels: u32 = 0
+    while levels == 0 || level_size(width, levels - 1) > 1 || level_size(height, levels - 1) > 1 {
+        starts.push_u32_le(words.to_u32())
+        words += level_size(width, levels).to_u64() * level_size(height, levels).to_u64()
+        levels += 1
+    }
+    let pyramid = d.buffer(words * 4)?
+    d.write(pyramid, starts.view_of())?
+    Culler {
+        begin: d.compute(shader, "begin")?
+        early: d.compute(shader, "early")?
+        late: d.compute(shader, "late")?
+        halve_depth: d.compute(shader, "halve_depth")?
+        halve: d.compute(shader, "halve")?
+        clusters, width, height
+        states: d.buffer(clusters.count * 4)?
+        first: DrawList { ids: d.buffer(clusters.count * 4)?, args: d.buffer(40)? }
+        second: DrawList { ids: d.buffer(clusters.count * 4)?, args: d.buffer(40)? }
+        pyramid, levels
+    }
+}
+
+/// The passes of one culled frame. `draw` gets a list and whether to draw over what is there (`RenderPass.keep`), and must
+/// draw into `depth` with a `Device.render_solid` pipeline.
+pub fn Culler.frame(c: Culler, view: View, depth_buffer: Depth, tests: Tests, draw: (DrawList, bool) -> RenderPass) -> Vec<Pass> requires view.width == c.width && view.height == c.height && depth_buffer.width == c.width && depth_buffer.height == c.height {
+    let lod = c.clusters.coarse_indices > 0 && tests.lod_pixels > 0.0
+    let options = uniform("options", [
+        uint("tests", tests.bits())
+        num("lod_pixels", if lod { tests.lod_pixels } else { 0.0 })
+        uint("coarse_indices", c.clusters.coarse_indices)
+        uint("count", c.clusters.count.to_u32()), uint("indices_each", c.clusters.indices_each)
+    ])
+    let geometry: Vec<Bind> = [view.bind("view"), storage("items", c.clusters.items), storage("instances", c.clusters.instances), storage("bounds", c.clusters.bounds), storage("states", c.states), options.clone()]
+    let everyone = Size { x: c.clusters.count.to_u32() }
+    let early = geometry.clone()
+    early.append_cloned([storage("ids", c.first.ids), storage("draw", c.first.args)])
+    let first = draw(c.first, false)
+    if lod { first.indirect_count = 2 }
+    let passes: Vec<Pass> = [
+        .Compute(.{ pipeline: c.begin, threads: .{ x: 1 }, bind: [options.clone(), storage("draw", c.first.args)] })
+        .Compute(.{ pipeline: c.early, threads: everyone, bind: early })
+        .Render(first)
+    ]
+    if !tests.occlusion { return passes }
+    passes.push(.Compute(.{ pipeline: c.halve_depth, threads: .{ x: level_size(c.width, 0), y: level_size(c.height, 0) }, bind: [depth("depth", depth_buffer), storage("built", c.pyramid)] }))
+    for level in 1u32..c.levels {
+        let size = uniform("target_level", [uint("level", level), uint("width", level_size(c.width, level)), uint("from_width", level_size(c.width, level - 1)), uint("from_height", level_size(c.height, level - 1))])
+        passes.push(.Compute(.{ pipeline: c.halve, threads: .{ x: level_size(c.width, level), y: level_size(c.height, level) }, bind: [size, storage("built", c.pyramid)] }))
+    }
+    let late = geometry.clone()
+    late.append_cloned([storage("ids", c.second.ids), storage("draw", c.second.args), storage("pyramid", c.pyramid)])
+    passes.push(.Compute(.{ pipeline: c.begin, threads: .{ x: 1 }, bind: [options.clone(), storage("draw", c.second.args)] }))
+    passes.push(.Compute(.{ pipeline: c.late, threads: everyone, bind: late }))
+    let second = draw(c.second, true)
+    if lod { second.indirect_count = 2 }
+    passes.push(.Render(second))
+    passes
+}
+
+/// How many clusters the last frame drew, and why it skipped the others.
+@derive(Copy, Show)
+pub struct Tally { pub drawn: u64, pub coarse: u64 = 0, pub off_screen: u64, pub facing_away: u64, pub too_small: u64, pub occluded: u64 }
+
+/// Reads the last frame's states back. Waits for the GPU.
+pub fn Culler.tally(c: Culler, mut d: Device) -> Tally needs { bgpu.Gpu, std.Log } fails { Error } {
+    let raw = d.read(c.states)?
+    let t = Tally { drawn: 0, off_screen: 0, facing_away: 0, too_small: 0, occluded: 0 }
+    for i in 0..c.clusters.count {
+        let state = raw[i * 4].to_u32()
+        if state & DRAWN_BIT != 0 {
+            t.drawn += 1
+            if state & COARSE_BIT != 0 { t.coarse += 1 }
+        }
+        else if state == OFF_SCREEN { t.off_screen += 1 }
+        else if state == FACING_AWAY { t.facing_away += 1 }
+        else if state == TOO_SMALL { t.too_small += 1 }
+        else if state == OCCLUDED { t.occluded += 1 }
+    }
+    t
+}
+
+priv const CULL_WGSL: str = "
+struct Draw { index_count: u32, instance_count: atomic<u32>, first_index: u32, base_vertex: u32, first_instance: u32 }
+struct Options { tests: u32, count: u32, indices_each: u32, coarse_indices: u32, lod_pixels: f32 }
+struct Level { level: u32, width: u32, from_width: u32, from_height: u32 }
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> options: Options;
+@group(0) @binding(2) var<storage, read> items: array<vec2u>;
+@group(0) @binding(3) var<storage, read> instances: array<Instance>;
+@group(0) @binding(4) var<storage, read> bounds: array<Bounds>;
+@group(0) @binding(5) var<storage, read_write> states: array<u32>;
+@group(0) @binding(6) var<storage, read_write> ids: array<u32>;
+@group(0) @binding(7) var<storage, read_write> draw: array<Draw, 2>;
+@group(0) @binding(8) var<storage, read> pyramid: array<f32>;
+@group(0) @binding(9) var<uniform> target_level: Level;
+@group(0) @binding(10) var<storage, read_write> built: array<f32>;
+@group(0) @binding(11) var depth: texture_depth_2d;
+
+const CONE = 1u;
+const SMALL = 2u;
+const OCCLUSION = 4u;
+
+const VISIBLE = 1u;
+const OFF_SCREEN = 2u;
+const FACING_AWAY = 3u;
+const TOO_SMALL = 4u;
+const OCCLUDED = 5u;
+const DRAWN = 16u;
+const COARSE = 32u;
+
+// Triangle corners snap to 1/256 of a pixel, so every screen rectangle grows by more than that.
+const SNAP = 0.02;
+
+struct Box {
+  offset: vec3f,
+  radius: f32,
+  middle: vec4f,
+  x: vec4f,
+  y: vec4f,
+  z: vec4f,
+  axis: vec3f,
+  cutoff: f32,
+  error: f32,
+}
+
+fn box_of(id: u32) -> Box {
+  let item = items[id];
+  let i = instances[item.x];
+  let b = bounds[item.y];
+  let offset = turned(i, b.center) * i.scale + (i.position - view.eye);
+  let origin = project(view, vec3f(0.0));
+  var box: Box;
+  box.offset = offset;
+  box.radius = b.radius * i.scale;
+  box.middle = project(view, offset);
+  box.x = project(view, turned(i, vec3f(b.half.x * i.scale, 0.0, 0.0))) - origin;
+  box.y = project(view, turned(i, vec3f(0.0, b.half.y * i.scale, 0.0))) - origin;
+  box.z = project(view, turned(i, vec3f(0.0, 0.0, b.half.z * i.scale))) - origin;
+  box.axis = turned(i, b.axis);
+  box.cutoff = b.cutoff;
+  box.error = b.error * i.scale;
+  return box;
+}
+
+// Signed distances to the left, bottom and far planes, then to the right, top and near planes.
+fn low_planes(p: vec4f) -> vec3f { return vec3f(p.xy + p.ww, p.z); }
+fn high_planes(p: vec4f) -> vec3f { return p.www - p.xyz; }
+
+fn off_screen(b: Box) -> bool {
+  let slack = 1e-4 * (abs(b.middle.w) + b.radius);
+  let low = low_planes(b.middle) + abs(low_planes(b.x)) + abs(low_planes(b.y)) + abs(low_planes(b.z));
+  let high = high_planes(b.middle) + abs(high_planes(b.x)) + abs(high_planes(b.y)) + abs(high_planes(b.z));
+  return any(low < vec3f(-slack)) || any(high < vec3f(-slack));
+}
+
+fn faces_away(b: Box) -> bool {
+  return dot(b.offset, b.axis) >= (b.cutoff + 1e-3) * length(b.offset) + b.radius;
+}
+
+// The pixels a box may touch and its nearest depth. Not `known` if it reaches the near plane.
+struct Screen { low: vec2f, high: vec2f, nearest: f32, known: bool }
+
+fn screen_of(b: Box) -> Screen {
+  var s: Screen;
+  let least_w = b.middle.w - abs(b.x.w) - abs(b.y.w) - abs(b.z.w);
+  s.known = least_w > view.near;
+  if !s.known { return s; }
+  s.low = vec2f(1e30);
+  s.high = vec2f(-1e30);
+  for (var i = 0u; i < 8u; i++) {
+    let p = b.middle + select(-b.x, b.x, (i & 1u) != 0u) + select(-b.y, b.y, (i & 2u) != 0u) + select(-b.z, b.z, (i & 4u) != 0u);
+    let at = (vec2f(p.x, -p.y) / p.w * 0.5 + 0.5) * view.size;
+    s.low = min(s.low, at);
+    s.high = max(s.high, at);
+  }
+  s.low -= SNAP;
+  s.high += SNAP;
+  s.nearest = (view.far - least_w) * view.near / ((view.far - view.near) * least_w) * (1.0 + 1e-5);
+  return s;
+}
+
+fn too_small(s: Screen) -> bool {
+  return any(ceil(s.low - 0.5) > floor(s.high - 0.5));
+}
+
+// Reads the level where the rectangle spans at most 3x3 cells. Occluded means every cell it touches is nearer throughout.
+fn occluded(s: Screen) -> bool {
+  let most = vec2i(view.size) - 1;
+  let low = vec2u(clamp(vec2i(floor(s.low)), vec2i(0), most));
+  let high = vec2u(clamp(vec2i(floor(s.high)), vec2i(0), most));
+  let span = max(high.x - low.x, high.y - low.y);
+  var shift = 1u;
+  if span > 4u { shift = firstLeadingBit(span - 1u); }
+  let width = (u32(view.size.x) + (1u << shift) - 1u) >> shift;
+  let start = bitcast<u32>(pyramid[shift - 1u]);
+  let a = low >> vec2u(shift);
+  let b = high >> vec2u(shift);
+  var farthest = 1.0;
+  for (var y = a.y; y <= b.y; y++) {
+    for (var x = a.x; x <= b.x; x++) { farthest = min(farthest, pyramid[start + y * width + x]); }
+  }
+  return s.nearest < farthest;
+}
+
+// The two streams grow from opposite ends. Each surviving meshlet occupies exactly one slot.
+// Both draws start at instance zero, so this does not require indirect-first-instance.
+fn emit(id: u32, box: Box) -> u32 {
+  if coarse_lod(view, box.middle.w - box.radius, box.error, options.lod_pixels) {
+    ids[options.count - 1u - atomicAdd(&draw[1].instance_count, 1u)] = id;
+    return DRAWN | COARSE;
+  }
+  ids[atomicAdd(&draw[0].instance_count, 1u)] = id;
+  return DRAWN;
+}
+
+@compute @workgroup_size(1) fn begin() {
+  for (var i = 0u; i < 2u; i++) {
+    draw[i].index_count = select(options.indices_each, options.coarse_indices, i == 1u);
+    atomicStore(&draw[i].instance_count, 0u);
+    draw[i].first_index = i * options.indices_each;
+    draw[i].base_vertex = 0u;
+    draw[i].first_instance = 0u;
+  }
+}
+
+fn first_tests(b: Box) -> u32 {
+  if off_screen(b) { return OFF_SCREEN; }
+  if (options.tests & CONE) != 0u && faces_away(b) { return FACING_AWAY; }
+  if (options.tests & SMALL) != 0u {
+    let s = screen_of(b);
+    if s.known && too_small(s) { return TOO_SMALL; }
+  }
+  return VISIBLE;
+}
+
+// Draws what passes. With occlusion on, only what last frame saw, and the rest waits for `late` as VISIBLE but not DRAWN.
+@compute @workgroup_size(64) fn early(@builtin(global_invocation_id) at: vec3u) {
+  let id = at.x;
+  if id >= options.count { return; }
+  let seen = (states[id] & 15u) == VISIBLE;
+  let box = box_of(id);
+  var state = first_tests(box);
+  if state == VISIBLE && (seen || (options.tests & OCCLUSION) == 0u) {
+    state |= emit(id, box);
+  }
+  states[id] = state;
+}
+
+@compute @workgroup_size(64) fn late(@builtin(global_invocation_id) at: vec3u) {
+  let id = at.x;
+  if id >= options.count { return; }
+  let state = states[id];
+  if (state & 15u) != VISIBLE { return; }
+  let box = box_of(id);
+  let s = screen_of(box);
+  if s.known && occluded(s) {
+    states[id] = OCCLUDED | (state & (DRAWN | COARSE));
+  } else if (state & DRAWN) == 0u {
+    states[id] = VISIBLE | emit(id, box);
+  }
+}
+
+@compute @workgroup_size(8, 8) fn halve_depth(@builtin(global_invocation_id) at: vec3u) {
+  let size = textureDimensions(depth);
+  let cells = (size + 1u) / 2u;
+  if any(at.xy >= cells) { return; }
+  let a = at.xy * 2u;
+  let b = min(a + 1u, size - 1u);
+  let farthest = min(
+    min(textureLoad(depth, a, 0), textureLoad(depth, vec2u(b.x, a.y), 0)),
+    min(textureLoad(depth, vec2u(a.x, b.y), 0), textureLoad(depth, b, 0)));
+  built[bitcast<u32>(built[0]) + at.y * cells.x + at.x] = farthest;
+}
+
+@compute @workgroup_size(8, 8) fn halve(@builtin(global_invocation_id) at: vec3u) {
+  let l = target_level;
+  if at.x >= l.width || at.y >= (l.from_height + 1u) / 2u { return; }
+  let a = at.xy * 2u;
+  let b = min(a + 1u, vec2u(l.from_width, l.from_height) - 1u);
+  let start = bitcast<u32>(built[l.level - 1u]);
+  let farthest = min(
+    min(built[start + a.y * l.from_width + a.x], built[start + a.y * l.from_width + b.x]),
+    min(built[start + b.y * l.from_width + a.x], built[start + b.y * l.from_width + b.x]));
+  built[bitcast<u32>(built[l.level]) + at.y * l.width + at.x] = farthest;
+}
+"

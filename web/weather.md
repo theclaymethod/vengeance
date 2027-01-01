@@ -54,7 +54,7 @@ tone curve and deterministic grain once. Some source colors are already
 clamped. This is not a full linear HDR pipeline.
 
 With both strengths zero, render directly with the original grade. When
-porting to Pulse or Hemoglobin, pass the same focus, aperture, threshold,
+porting to Pulse or another renderer, pass the same focus, aperture, threshold,
 intensity and shot time. Only this WebGPU implementation was exercised.
 
 ## Expose moving surfaces

@@ -1,0 +1,322 @@
+/// Seeded building lots. All dimensions are metres. Each page stores world-space
+/// 32-byte records in skyline / vehicles / street / joinery order.
+namespace metro
+
+const N: u64 = 80
+const FLOOR: f32 = 3.55
+
+priv struct Block {
+    mass: std.bytes.Bytes
+    street: std.bytes.Bytes
+    cars: std.bytes.Bytes
+    detail: std.bytes.Bytes
+}
+
+priv fn box(mut page: std.bytes.Bytes, x: f32, y: f32, z: f32, w: f32, h: f32, d: f32, mat: u32, paint: u32 = 0) {
+    for v in [x, y, z, w, h, d] { page.push_u32_le(v.to_bits()) }
+    page.push_u32_le(mat)
+    page.push_u32_le(paint)
+}
+
+priv fn Block.tier(mut b: Block, x: f32, y: f32, z: f32, w: f32, floors: u64, d: f32, style: u32, paint: u32) {
+    let h = floors.to_f32() * FLOOR
+    box(mut b.mass, x, y + h * 0.5, z, w, h, d, style, paint)
+    let glass = style == 2 || style == 4
+    let window = if glass { 2.91f32 } else { 2.12f32 }
+    for side in 0u64..4 {
+        let along = side < 2
+        let sign: f32 = if side % 2 == 0 { 1.0 } else { -1.0 }
+        let span = if along { w } else { d }
+        let reach = (if along { d } else { w }) * 0.5
+        let count = (span / (if glass { 1.78 } else { 2.7 })).round().to_u64()
+        let pitch = span / count.to_f32()
+        let width = pitch * (if glass { 0.94 } else { 0.63 })
+        for i in 0..count {
+            let offset = (i.to_f32() + 0.5) * pitch - span * 0.5
+            for j in 0..floors {
+                let center = y + (j.to_f32() + 0.5) * FLOOR
+                let pane = paint | (style << 24)
+                // A glazing unit, projecting sill, head flashing, transom and centre bar.
+                for (dy, depth, wide, tall, thick, mat) in [
+                    (0.0f32, 0.038f32, width, window, 0.066f32, 6u32),
+                    (-0.5 * window, 0.12, width + 0.09, 0.105, 0.24, 7),
+                    (0.5 * window, 0.088, width + 0.08, 0.095, 0.17, 7),
+                    (0.24 * window, 0.09, width, 0.052, 0.04, 8),
+                    (0.0, 0.096, 0.055, window, 0.05, 8)
+                ] {
+                    let face = (reach + depth) * sign
+                    if along {
+                        box(mut b.detail, x + offset, center + dy, z + face, wide, tall, thick, mat, pane)
+                    } else {
+                        box(mut b.detail, x + face, center + dy, z + offset, thick, tall, wide, mat, pane)
+                    }
+                }
+            }
+        }
+    }
+    for s in [-1.0f32, 1.0] {
+        box(mut b.street, x + s * (w * 0.5 - 0.14), y + h + 0.32, z, 0.28, 0.64, d, 7, paint)
+        box(mut b.street, x, y + h + 0.32, z + s * (d * 0.5 - 0.14), w - 0.56, 0.64, 0.28, 7, paint)
+    }
+}
+
+priv fn Block.building(mut b: Block, mut r: std.rand.Rng, x: f32, z: f32, w: f32, d: f32, height: f32, district: u32) {
+    let paint = r.below(16777216).to_u32()
+    let floors = height.round().to_u64()
+    let style = if floors > 23 { if paint % 5 == 0 { 3u32 } else if paint % 3 == 0 { 4u32 } else { 2u32 } } else if district == 0 { 1u32 } else { 1 + (paint % 4) }
+    let drum = floors > 17 && paint % 6 == 2
+    let steps: u64 = if drum { 2 } else if floors > 35 && paint % 2 == 0 { 3 } else if floors > 14 && paint % 7 != 0 { 2 } else { 1 }
+    let (cx, cz, width, depth) = (x, z, w, d)
+    let left = floors
+    let y: f32 = 0.18
+    for k in 0..steps {
+        let level = if k + 1 == steps { left } else if k == 0 { 5u64 } else { left - 5 }
+        if drum && k > 0 {
+            // A 24-sided tower. Each chord is a glazing wall with its
+            // own outward normal. Overlapping diametric slabs close the roof.
+            let radius = std.num.min(width, depth) * 0.48
+            let h = level.to_f32() * FLOOR
+            for j in 0..24 {
+                let angle = j.to_f32() * 0.2617994
+                let id = paint | (j.to_u32() << 24)
+                let sx = angle.sin()
+                let sz = angle.cos()
+                box(mut b.mass, cx + sx * radius, y + h * 0.5, cz + sz * radius, 0.265 * radius, h, 0.28, 25, id)
+                if j < 12 { box(mut b.mass, cx, y + h - 0.18, cz, 0.264 * radius, 0.3, radius * 2.0, 26, id) }
+                for f in 0..level {
+                    box(mut b.detail, cx + sx * (radius + 0.14), y + (f.to_f32() + 1.0) * FLOOR, cz + sz * (radius + 0.14), 0.279 * radius, 0.13, 0.24, 27, id)
+                }
+            }
+        } else {
+            b.tier(cx, y, cz, width, level, depth, if k == 0 && steps > 1 && paint % 2 == 1 { 3 } else { style }, paint)
+            if level > 9 && paint % 4 != 0 {
+                let h = level.to_f32() * FLOOR
+                let spacing = if paint % 2 == 1 { 1.82f32 } else { 3.72f32 }
+                for s in [-1.0f32, 1.0] {
+                    let count = (width / spacing).round().to_u64()
+                    for j in 0..count + 1 {
+                        let dx = width * (j.to_f32() / count.to_f32() - 0.5)
+                        box(mut b.mass, cx + dx, y + h * 0.5, cz + s * (depth * 0.5 + 0.17), 0.21, h + 1.3, 0.43, 7, paint)
+                    }
+                }
+            }
+        }
+        y += level.to_f32() * FLOOR
+        left -= level
+        if left > 0 {
+            let cut = r.range_f32(2.8, 5.6)
+            width -= cut
+            depth -= cut
+            cx += r.range_f32(-0.38, 0.38) * cut
+            cz += r.range_f32(-0.38, 0.38) * cut
+        }
+    }
+    let cap = if floors > 20 { r.range_f32(3.5, 9.0) } else { 2.6f32 }
+    box(mut b.mass, cx, y + cap * 0.5, cz, width * 0.43, cap, depth * 0.51, 9, paint)
+    if floors > 28 && paint % 4 == 1 {
+        for j in 0..6 {
+            let shrink = 1.0 - j.to_f32() * 0.14
+            box(mut b.mass, cx, y + cap + 1.5 + j.to_f32() * 3.0, cz, width * 0.45 * shrink, 3.0, depth * 0.51 * shrink, 7, paint)
+        }
+    }
+    if floors > 36 && paint % 5 == 0 {
+        for j in 0..3 {
+            let t = j.to_f32()
+            box(mut b.mass, cx, y + cap + t * 9.0 + 4.5, cz, 1.2 - t * 0.5, 9.0, 1.2 - t * 0.5, 8)
+        }
+    }
+    for s in [-1.0f32, 1.0] {
+        box(mut b.street, cx + s * width * 0.31, y + 0.28, cz, 0.41, 0.52, depth * 0.61, 9)
+        for j in 0..3 {
+            box(mut b.street, cx + s * width * 0.33, y + 1.28, cz + j.to_f32() * 1.37, 0.38, 2.5, 0.38, 8)
+        }
+    }
+    for j in 0..4 {
+        let dx = (j.to_f32() - 1.5) * 2.2
+        box(mut b.street, cx + dx, y + 0.67, cz + depth * 0.36, 1.95, 1.34, 1.6, 9, paint)
+        box(mut b.street, cx + dx, y + 1.36, cz + depth * 0.36, 1.23, 0.035, 1.23, 8)
+    }
+    // Commercial frontage along the avenue, divided into shop bays.
+    for side in [-1.0f32, 1.0] {
+        let face = x + w * 0.5 * side
+        let shops = (d / 6.0).round().to_u64()
+        let span = d / shops.to_f32()
+        for k in 0..shops {
+            let at = z - d * 0.5 + (k.to_f32() + 0.5) * span
+            let color = r.below(16777216).to_u32()
+            box(mut b.street, face + side * 0.28, 1.63, at, 0.11, 2.86, span - 0.22, 10, color)
+            for j in 0..4 { box(mut b.street, face + side * 0.37, 1.64, at + (j.to_f32() - 1.5) * span / 4.0, 0.11, 2.92, 0.09, 8) }
+            box(mut b.street, face + side * 0.76, 3.25, at, 1.54, 0.39, span - 0.06, 11, color)
+        }
+    }
+}
+
+priv fn Block.tree(mut b: Block, mut r: std.rand.Rng, x: f32, z: f32) {
+    let h = r.range_f32(3.9, 7.4)
+    box(mut b.street, x, h * 0.5, z, 0.24, h, 0.24, 15)
+    for _ in 0..24 {
+        let dx = r.range_f32(-1.94, 1.94)
+        let dz = r.range_f32(-1.94, 1.94)
+        let y = h + r.range_f32(-0.5, 2.4) - 0.23 * (dx * dx + dz * dz)
+        let size = r.range_f32(0.95, 2.25)
+        box(mut b.street, x + dx, y, z + dz, size, size * 1.14, size, 16, r.below(16777216).to_u32())
+    }
+}
+
+// Vehicle instances share a contoured mesh. The size vector holds heading,
+// body style (fastback to wagon), and lane type (parked, avenue, cross street).
+priv fn Block.car(mut b: Block, mut r: std.rand.Rng, x: f32, z: f32, s: f32, moving: f32) {
+    let color = r.below(16777216).to_u32()
+    let style = r.range_f32(0.0, 1.0)
+    box(mut b.cars, x, 0.0, z, s, style, moving, 17, color)
+}
+
+// A mast on the far side of each approach. The low two bits select the
+// direction the lenses face: -Z, +Z, -X, +X. Bit 2 marks a cross street.
+priv fn Block.signal(mut b: Block, x: f32, z: f32, s: f32, cross: bool) {
+    let dir: u32 = if cross { if s < 0.0 { 6 } else { 7 } } else if s < 0.0 { 0 } else { 1 }
+    let span: f32 = if cross { 7.1 } else { 8.55 }
+    box(mut b.street, x, 3.19, z, 0.17, 6.38, 0.17, 8)
+    box(mut b.street, x, 0.52, z, 0.29, 0.87, 0.29, 8)
+    for y in [6.31f32, 6.03] {
+        if cross {
+            box(mut b.street, x, y, z - s * span * 0.5, 0.115, 0.1, span, 8)
+        } else {
+            box(mut b.street, x + s * span * 0.5, y, z, span, 0.1, 0.115, 8)
+        }
+    }
+    for lane in [1.67f32, 4.93] {
+        let cx = if cross { x } else { x + s * (9.6 - lane) }
+        let cz = if cross { z - s * (8.6 - lane) } else { z }
+        box(mut b.street, cx, 6.04, cz, 0.088, 0.57, 0.088, 8)
+        // Backplate, amber case and individual black sun hoods.
+        for (width, height, depth, offset, mat) in [
+            (0.62f32, 1.44f32, 0.055f32, -0.16f32, 8u32),
+            (0.46, 1.28, 0.32, 0.0, 23)
+        ] {
+            if cross {
+                box(mut b.street, cx + s * offset, 5.21, cz, depth, height, width, mat, dir)
+            } else {
+                box(mut b.street, cx, 5.21, cz + s * offset, width, height, depth, mat, dir)
+            }
+        }
+        for k in 0u32..3 {
+            let y = 5.61 - k.to_f32() * 0.40
+            if cross {
+                box(mut b.street, cx + s * 0.18, y, cz, 0.056, 0.36, 0.36, 24, dir | (k << 3))
+                box(mut b.street, cx + s * 0.29, y + 0.18, cz, 0.26, 0.034, 0.37, 8)
+            } else {
+                box(mut b.street, cx, y, cz + s * 0.18, 0.36, 0.36, 0.056, 24, dir | (k << 3))
+                box(mut b.street, cx, y + 0.18, cz + s * 0.29, 0.37, 0.034, 0.26, 8)
+            }
+        }
+    }
+}
+
+priv fn generate(id: u64, seed: u64) -> Block {
+    let r = std.rand.seeded(seed ^ std.rand.splitmix_mix(id))
+    let b = Block { mass: std.bytes.Bytes.new(), street: std.bytes.Bytes.new(), cars: std.bytes.Bytes.new(), detail: std.bytes.Bytes.new() }
+    let x = ((id % N).to_f32() - N.to_f32() * 0.5 + 0.5) * 108.0
+    let z = ((id / N).to_f32() - N.to_f32() * 0.5 + 0.5) * 88.0
+    let district: u32 = if x < -280.0 { 0 } else if x > 560.0 { 2 } else { 1 }
+    let park = r.below(23) == 0 || (x > 0.0 && x < 160.0 && z > -350.0 && z < -150.0)
+    // Continuous carriageways, raised walks and occasional garden squares.
+    box(mut b.mass, x, -0.13, z, 108.0, 0.26, 88.0, 12)
+    box(mut b.mass, x, 0.085, z, 91.0, 0.17, 74.0, 13)
+    let hub = ((x - 95.0) * (x - 95.0) + (z - 185.0) * (z - 185.0)).sqrt()
+    let peak = std.num.max(0.0f32, 1.0 - hub / 650.0)
+    if park {
+        box(mut b.mass, x, 0.175, z, 84.0, 0.05, 67.0, 14)
+        for _ in 0..32 {
+            let px = x + r.range_f32(-39.0, 39.0)
+            let pz = z + r.range_f32(-30.0, 30.0)
+            b.tree(mut r, px, pz)
+        }
+    } else {
+        // Unequal frontage widths within a continuous perimeter.
+        for dir in [-1.0f32, 1.0] {
+            let start: f32 = -41.0
+            for i in 0..3 {
+                let end = if i == 2 { 41.0f32 } else { start + r.range_f32(22.0, 30.0) }
+                let w = end - start - r.range_f32(1.1, 3.1)
+                let d = r.range_f32(23.5, 30.8)
+                let depth = 32.5 - d * 0.5
+                let height = if district == 0 { r.range_f32(4.0, 12.0) } else if district == 2 { r.range_f32(5.0, 20.0) } else { r.range_f32(5.0, 16.0) }
+                let tower = if r.below(7) < 2 { peak * r.range_f32(9.0, 66.0) } else { 0.0f32 }
+                b.building(mut r, x + (start + end) * 0.5, z + dir * depth, w, d, height + tower, district)
+                start = end
+            }
+        }
+    }
+    for s in [-1.0f32, 1.0] {
+        let edge = x + s * 44.4
+        for j in 0..5 {
+            let at = z - 27.0 + j.to_f32() * 13.5
+            if j % 2 == 0 {
+                box(mut b.street, edge, 4.1, at, 0.14, 8.2, 0.14, 8)
+                box(mut b.street, edge + s * 1.5, 8.18, at, 3.1, 0.11, 0.11, 8)
+                box(mut b.street, edge + s * 3.0, 8.12, at, 0.91, 0.16, 0.34, 9)
+                box(mut b.street, edge + s * 3.0, 8.02, at, 0.77, 0.05, 0.29, 21)
+            }
+            if r.below(6) > 0 { b.tree(mut r, edge - s * 0.25, at + 4.1) }
+            if r.below(5) > 0 {
+                let pz = at + r.range_f32(-2.0, 2.0)
+                b.car(mut r, x + s * 47.0, pz, -s, 0.0)
+            }
+        }
+        b.signal(edge, z + s * 35.4, s, false)
+        b.signal(edge, z - s * 35.4, s, true)
+        if r.below(3) > 0 {
+            // One car per occupied block, stopped behind the next crossing.
+            let stop = z - s * r.range_f32(25.5, 28.2)
+            b.car(mut r, x + s * 49.25, stop, -s, 1.0)
+        }
+    }
+    // Draw cross-street traffic after both verges so the original seed still
+    // gives the same buildings, trees and parked cars on each side.
+    for dir in [-1.0f32, 1.0] {
+        if r.below(4) > 0 {
+            b.car(mut r, x + dir * 37.0, z + dir * 39.25, dir, 2.0)
+        }
+    }
+    b
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let seed = std.num.parse_u64(args.get_cloned(0) ?? "") catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        if seed == 0 || args.len() != 1 {
+            std.sys.Stdio.write_err_bytes("usage: metro SEED (>0) > city.pack\n")?
+            return 2
+        }
+        let header = std.bytes.Bytes.new()
+        header.push_u32_le(0x4d455403)
+        header.push_u32_le(N.to_u32())
+        header.push_u64_le(seed)
+        std.sys.Stdio.write_out(header.view_of())?
+        // Keep the small skyline stream contiguous. Street and joinery
+        // prefixes can then page independently without scanning the file.
+        let sizes = std.bytes.Bytes.new()
+        let skyline = std.bytes.Bytes.new()
+        let count: u64 = 0
+        let vehicles: u64 = 0
+        for id in 0..N * N {
+            let b = generate(id, seed)
+            for length in [b.mass.len(), b.street.len(), b.detail.len()] {
+                sizes.push_u32_le(length.to_u32())
+                count += length / 32
+            }
+            vehicles += b.cars.len() / 32
+            sizes.push_u32_le(b.cars.len().to_u32())
+            std.sys.Stdio.write_out(b.cars.view_of())?
+            skyline.push_bytes(b.mass.view_of())
+            std.sys.Stdio.write_out(b.street.view_of())?
+            std.sys.Stdio.write_out(b.detail.view_of())?
+        }
+        std.sys.Stdio.write_out(skyline.view_of())?
+        std.sys.Stdio.write_out(sizes.view_of())?
+        std.sys.Stdio.write_err_bytes("${N*N} blocks, $vehicles vehicles, $count boxes, ${count * 12} source triangles\n")?
+        0
+    }
+}

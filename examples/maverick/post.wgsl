@@ -1,0 +1,172 @@
+@group(0) @binding(1) var source:texture_2d<f32>;
+@group(0) @binding(2) var linearClamp:sampler;
+@group(0) @binding(3) var cloudTotal:texture_2d<f32>;
+@group(0) @binding(4) var cloudNear:texture_2d<f32>;
+@group(0) @binding(5) var jetLayer:texture_2d<f32>;
+@group(0) @binding(6) var jetDepth:texture_depth_multisampled_2d;
+@group(0) @binding(7) var glow:texture_2d<f32>;
+@group(0) @binding(8) var grain:texture_2d<f32>;
+@group(0) @binding(9) var grainSampler:sampler;
+
+fn hash(p:vec2f)->f32{return fract(sin(dot(p,vec2f(12.9898,78.233)))*43758.5453);}
+// A four-tap tent over the quarter-resolution march hides its sampling dither.
+fn soft(t:texture_2d<f32>,uv:vec2f)->vec4f{
+ let d=1.5/vec2f(textureDimensions(t));
+ return (textureSampleLevel(t,linearClamp,uv+d*vec2f(-.5,-.2),0.)+textureSampleLevel(t,linearClamp,uv+d*vec2f(.2,-.5),0.)
+  +textureSampleLevel(t,linearClamp,uv+d*vec2f(.5,.2),0.)+textureSampleLevel(t,linearClamp,uv+d*vec2f(-.2,.5),0.))*.25;
+}
+fn backdrop(uv:vec2f)->vec3f{
+ let c=soft(cloudTotal,uv);
+ return textureSampleLevel(source,linearClamp,uv,0.).rgb*(1.-c.a)+c.rgb;
+}
+
+// Tapered afterburner volume marched in aircraft space.
+fn turbulence(p:vec3f)->f32{
+ let a=textureSampleLevel(grain,grainSampler,vec2f(p.x*.9+p.y*.37,p.z*.16),0.).a;
+ let b=textureSampleLevel(grain,grainSampler,vec2f(p.y*1.7-p.x*.53+.31,p.z*.43),0.).r;
+ return a*.65+b*.35;
+}
+struct Exhaust{fire:vec3f,haze:f32}
+fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
+ let boost=u.jetPos.w;
+ let reach=mix(2.6,12.5,boost);
+ let power=mix(.14,1.,boost);
+ let t=u.camPos.w;
+ var sum=vec3f(0);var haze=0.;
+ for(var k=0;k<2;k++){
+  let s=f32(k*2-1);
+  let q=o-vec3f(.74*s,0.,-8.2);
+  let a=dot(d.xy,d.xy);let b=dot(q.xy,d.xy);let c=dot(q.xy,q.xy)-1.;
+  let disc=b*b-a*c;
+  if(disc<=0.||a<1e-6){continue;}
+  var enter=(-b-sqrt(disc))/a;var leave=(-b+sqrt(disc))/a;
+  if(abs(d.z)>1e-5){
+   let x=(0.-q.z)/d.z;let y=(-reach-q.z)/d.z;
+   enter=max(enter,min(x,y));leave=min(leave,max(x,y));
+  }
+  enter=max(enter,0.);leave=min(leave,limit);
+  if(leave<=enter){continue;}
+  let stride=(leave-enter)/44.;
+  var emission=vec3f(0);
+  for(var j=0;j<44;j++){
+   let p=q+d*(enter+(f32(j)+dither)*stride);
+   let along=-p.z;let radius=length(p.xy);
+   let life=saturate(along/reach);
+   let fade=pow(1.-smoothstep(.5,1.,life),1.25)*smoothstep(0.,.12,along);
+   // The shear layer grows rougher and wider as it mixes with still air.
+   let n=turbulence(vec3f(p.xy*1.15+f32(k)*3.7,along-t*46.));
+   let shear=(n-.5)*(.06+.5*life);
+   let width=.4*(1.-.3*smoothstep(0.,.45,life))+.2*smoothstep(.35,1.,life);
+   let r=max(radius+shear*.55,0.)/width;
+   haze+=exp(-radius*radius*2.6/(width*width*3.))*fade*stride*.2;
+   if(r>1.6){continue;}
+   // Mach cells tighten and dim downstream.
+   let cell=(along-.5)/(.98-.018*along);
+   let wave=.5+.5*cos(cell*6.2832);
+   let disk=pow(wave,8.)*exp(-pow(r/(.2+.3*wave),2.))*exp(-along*.3)*smoothstep(.15,.45,along);
+   let cone=exp(-pow((r-abs(fract(cell)-.5)*1.5)/.13,2.))*exp(-along*.42);
+   let core=exp(-r*r*6.)*exp(-along*.34);
+   let body=exp(-r*r*1.7)*(.35+n*.9)*(.65+.7*wave);
+   let sheath=exp(-pow((r-.9)/.24,2.))*(.35+n*1.3);
+   // Violet holds the axis while amber burns in the shear layer, then takes the whole tail.
+   let violet=mix(vec3f(.2,.4,1.),vec3f(.5,.13,.98),smoothstep(.04,.3,life));
+   let ember=mix(vec3f(1.25,.47,.07),vec3f(1.2,.27,.05),smoothstep(.5,.95,life));
+   let rim=smoothstep(.42,1.1,r+(n-.5)*.5)*smoothstep(.03,.22,life)*.85;
+   let hue=mix(violet,ember,saturate(rim+smoothstep(.36,.74,life+(n-.5)*.2)));
+   let flicker=.9+.1*sin(t*131.+along*7.+f32(k)*2.);
+   emission+=(vec3f(.55,.72,1.)*core*.9+vec3f(.6,.72,1.)*disk*3.*boost+vec3f(.35,.45,1.)*cone*.9*boost
+     +hue*body*(.8+.5*smoothstep(.35,.7,life))+mix(vec3f(1.1,.42,.09),hue,smoothstep(0.,.18,life))*sheath*.55)*fade*flicker*power;
+  }
+  sum+=emission*stride;
+ }
+ return Exhaust(sum,saturate(haze)*boost);
+}
+
+@fragment fn composite(i:Screen)->@location(0) vec4f{
+ let uv=i.uv;let t=u.camPos.w;
+ let aspect=u.camUp.w;
+ let away=(uv-u.flow.xy)*vec2f(aspect,1.);
+ let radius=length(away);
+ let rush=u.jetUp.w;
+
+ let pixel=vec2i(i.p.xy);
+ let r=ray(uv);
+ let local=vec3f(dot(r,u.jetRight.xyz),dot(r,u.jetUp.xyz),dot(r,u.jetFwd.xyz));
+ let rel=u.camPos.xyz-u.jetPos.xyz;
+ let eye=vec3f(dot(rel,u.jetRight.xyz),dot(rel,u.jetUp.xyz),dot(rel,u.jetFwd.xyz));
+ let raw=textureLoad(jetDepth,pixel,0);
+ let limit=select(NEAR/raw/max(.05,dot(r,u.camFwd.xyz)),1e5,raw<=0.);
+ let exhaust=plume(eye,local,limit,hash(i.p.xy+fract(t*7.)));
+ let fire=exhaust.fire;
+
+ // Hot exhaust refracts whatever is behind it, well past the visible flame.
+ let ripple=textureSampleLevel(grain,grainSampler,uv*vec2f(aspect,1.)*3.1+vec2f(t*1.9,-t*2.7),0.).gb-.5;
+ let shimmer=ripple*.016*exhaust.haze*(1.-textureSampleLevel(jetLayer,linearClamp,uv,0.).a);
+
+ var bg=vec3f(0);
+ let smear=rush*smoothstep(.5,1.1,radius)*.009;
+ let jitter=hash(uv*977.+fract(t));
+ for(var k=0;k<9;k++){
+  let f=(f32(k)+jitter)/9.-.5;
+  bg+=backdrop(uv+shimmer-(uv-u.flow.xy)*smear*f);
+ }
+ bg/=9.;
+
+ let jet=textureSampleLevel(jetLayer,linearClamp,uv,0.);
+ let near=soft(cloudNear,uv);
+ var color=bg*(1.-jet.a)+jet.rgb*(1.-near.a)+near.rgb*jet.a;
+ // A little extinction keeps the flame's hues from washing out over sunlit rock.
+ color*=1.-.55*saturate(dot(fire,vec3f(.25,.5,.25)));
+ color+=fire*(1.-near.a*.6);
+
+ let angle=atan2(away.y,away.x)/6.2831853;
+ var streaks=0.;
+ for(var k=0;k<2;k++){
+  let bins=150.+f32(k)*90.;
+  let cell=floor(angle*bins);
+  let h=hash(vec2f(cell,f32(k)+4.));
+  let across=abs(fract(angle*bins)-.5)*2.;
+  let travel=fract(log(radius+.02)*(1.15+h*.5)-t*(2.6+h*2.2)+h*17.);
+  let dash=smoothstep(0.,.14,travel)*smoothstep(.34,.14,travel);
+  streaks+=step(.86,h)*dash*smoothstep(1.,.1,across);
+ }
+ let bright=dot(color,vec3f(.21,.72,.07));
+ color+=vec3f(.8,.88,1.)*streaks*smoothstep(.42,1.,radius)*rush*(.07+bright*.2)*(1.-jet.a);
+ return vec4f(color,1);
+}
+
+fn tap(uv:vec2f)->vec3f{return textureSampleLevel(source,linearClamp,uv,0.).rgb;}
+fn box(uv:vec2f,d:vec2f)->vec3f{
+ return (tap(uv+d*vec2f(-1,-1))+tap(uv+d*vec2f(1,-1))+tap(uv+d*vec2f(-1,1))+tap(uv+d))*.25;
+}
+@fragment fn threshold(i:Screen)->@location(0) vec4f{
+ let texel=1./vec2f(textureDimensions(source));
+ let c=box(i.uv,texel);
+ let l=max(c.r,max(c.g,c.b));
+ return vec4f(min(c*max(l-1.35,0.)/max(l,.001),vec3f(18.)),1);
+}
+@fragment fn shrink(i:Screen)->@location(0) vec4f{
+ return vec4f(box(i.uv,1./vec2f(textureDimensions(source))),1);
+}
+@fragment fn spread(i:Screen)->@location(0) vec4f{
+ let d=1./vec2f(textureDimensions(source));
+ return vec4f((box(i.uv,d*.7)+box(i.uv,d*1.6))*.5,1);
+}
+
+fn filmic(x:vec3f)->vec3f{return saturate((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14));}
+@fragment fn grade(i:Screen)->@location(0) vec4f{
+ let e=1./vec2f(textureDimensions(source));
+ let sharp=tap(i.uv);
+ let a=tap(i.uv+vec2f(e.x,0.));let b=tap(i.uv-vec2f(e.x,0.));
+ let g=tap(i.uv+vec2f(0.,e.y));let h=tap(i.uv-vec2f(0.,e.y));
+ // Unsharp mask limited to the local range, so silhouettes never ring.
+ let low=min(sharp,min(min(a,b),min(g,h)));let high=max(sharp,max(max(a,b),max(g,h)));
+ var c=clamp(sharp+(sharp-(a+b+g+h)*.25)*.55,low,high)+textureSampleLevel(glow,linearClamp,i.uv,0.).rgb*.17;
+ let d=i.uv-.5;
+ c*=1.-.34*dot(d,d);
+ c=filmic(c*.76);
+ let grey=dot(c,vec3f(.21,.72,.07));
+ c=saturate(mix(vec3f(grey),c,1.08));
+ c=pow(c,vec3f(1./2.2));
+ return vec4f(c+(hash(i.p.xy)-.5)/255.,1);
+}

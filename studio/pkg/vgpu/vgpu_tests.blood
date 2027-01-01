@@ -1,0 +1,66 @@
+/// What a caller sees: right answers from the GPU, and errors that name the edit.
+namespace vgpu
+
+priv const DOUBLE: str = "
+struct Params { offset: u32, scale: u32 }
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read_write> numbers: array<u32>;
+@compute @workgroup_size(4) fn apply(@builtin(global_invocation_id) id: vec3u) {
+  numbers[id.x] = numbers[id.x] * params.scale + params.offset;
+}"
+
+priv fn refusal(mut d: Device, shader: Shader, bind: Vec<Bind>) -> Option<Code> needs { bgpu.Gpu, std.Log } fails { Error } {
+    let apply = d.compute(shader, "apply")?
+    try {
+        d.frame([.Compute(.{ pipeline: apply, threads: .{ x: 4 }, bind: bind.clone() })])?
+        .None
+    } catch { e => .Some(e.code) }
+}
+
+test "passes run in order with their own uniforms" {
+    provide { std.Unsafe, std.sys.Host } { provide { bgpu.Gpu, std.Log.Null } {
+        let d = Device.open()?
+        defer d.close()
+        let shader = d.shader(DOUBLE)?
+        let apply = d.compute(shader, "apply")?
+        let numbers = d.buffer(16)?
+        d.write(numbers, [1u8, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0])?
+        d.frame([
+            .Compute(.{ pipeline: apply, threads: .{ x: 4 }, bind: [uniform("params", [uint("offset", 1), uint("scale", 2)]), storage("numbers", numbers)] })
+            .Compute(.{ pipeline: apply, threads: .{ x: 4 }, bind: [uniform("params", [uint("scale", 10), uint("offset", 5)]), storage("numbers", numbers)] })
+        ])?
+        assert d.read(numbers)? == [35u8, 0, 0, 0, 55, 0, 0, 0, 75, 0, 0, 0, 95, 0, 0, 0]
+    } }
+}
+
+test "a pass that does not match its shader is refused before it runs" {
+    provide { std.Unsafe, std.sys.Host } { provide { bgpu.Gpu, std.Log.Null } {
+        let d = Device.open()?
+        defer d.close()
+        let shader = d.shader(DOUBLE)?
+        let numbers = d.buffer(16)?
+        let image = d.target(4, 4)?
+        let good = uniform("params", [uint("offset", 1), uint("scale", 2)])
+        assert refusal(mut d, shader, [good.clone(), storage("numbers", numbers)])? == .None
+        assert refusal(mut d, shader, [good.clone()])? == .Some(.BindingMissing)
+        assert refusal(mut d, shader, [good.clone(), storage("numbers", numbers), storage("number", numbers)])? == .Some(.BindingUnknown)
+        assert refusal(mut d, shader, [good.clone(), sampled("numbers", image)])? == .Some(.BindingKind)
+        assert refusal(mut d, shader, [uniform("params", [uint("offset", 1)]), storage("numbers", numbers)])? == .Some(.FieldMissing)
+        assert refusal(mut d, shader, [uniform("params", [uint("offset", 1), num("scale", 2.0)]), storage("numbers", numbers)])? == .Some(.FieldType)
+        assert (try { let _ = d.compute(shader, "aply")?; "" } catch { e => e.fix.clone() }) == "use one of: apply"
+        assert (try { let _ = d.shader("fn broken( {")?; Option<Code>.None } catch { e => Option<Code>.Some(e.code) }) == .Some(.ShaderInvalid)
+    } }
+}
+
+test "invalid resource dimensions are refused without poisoning the device" {
+    provide { std.Unsafe, std.sys.Host } { provide { bgpu.Gpu, std.Log.Null } {
+        let d = Device.open()?
+        defer d.close()
+        assert (try d.buffer(0)).is_err()
+        assert (try d.buffer(std.u64.MAX)).is_err()
+        assert (try d.target(0, 1)).is_err()
+        assert (try d.depth(1, 0)).is_err()
+        assert (try d.volume(1, 1, 0)).is_err()
+        assert d.buffer(5)?.bytes == 8
+    } }
+}

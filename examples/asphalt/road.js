@@ -3,7 +3,7 @@ import {dolly,focusDistance} from '../../web/weather-camera.js'
 import {createShutter} from '../../web/weather-shutter.js'
 import {loadRelic} from '../../web/relic.js'
 import {wheelMesh} from './wheels.js'
-import {metropolis} from './traffic.js'
+import {slopCity} from './traffic.js'
 
 const $=s=>document.querySelector(s)
 const canvas=$('canvas'),pause=$('#pause'),view=$('#view'),slow=$('#slow')
@@ -28,7 +28,7 @@ async function main(){
   if(!context)throw Error('WebGPU required')
   const format=navigator.gpu.getPreferredCanvasFormat()
   context.configure({device,format})
-  const [field,fleet]=await Promise.all([loadRelic('./relief/relic.json',device),metropolis(device)])
+  const [field,fleet]=await Promise.all([loadRelic('./relief/relic.json',device),slopCity(device)])
   async function source(name){
     const res=await fetch(name+'.wgsl')
     if(!res.ok)throw Error('Missing '+name+' shader')

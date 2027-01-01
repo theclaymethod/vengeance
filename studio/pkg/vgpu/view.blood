@@ -1,0 +1,82 @@
+/// A perspective camera, and the WGSL that shaders and culling share to project with it.
+namespace vgpu
+
+@derive(Copy, Show)
+pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
+
+pub fn Vec3.plus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Vec3.times(a: Vec3, k: f32) -> Vec3 { Vec3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+pub fn Vec3.length(a: Vec3) -> f32 { a.dot(a).sqrt() }
+/// Scales to length 1. A zero vector stays zero.
+pub fn Vec3.unit(a: Vec3) -> Vec3 {
+    let n = a.length()
+    if n > 0.0 { a.times(1.0 / n) } else { a }
+}
+
+@derive(Copy)
+pub struct View {
+    pub eye: Vec3, pub right: Vec3, pub up: Vec3, pub forward: Vec3
+    pub near: f32, pub far: f32
+    /// 1 / tan(half the vertical field of view).
+    pub zoom: f32
+    pub width: u32, pub height: u32
+}
+
+/// Looks from `eye` to `target`, with `sky` pointing up the screen.
+pub fn View.look(eye: Vec3, target: Vec3, sky: Vec3, lens: Lens) -> View {
+    let forward = target.minus(eye).unit()
+    let right = forward.cross(sky).unit()
+    View { eye, right, up: right.cross(forward), forward, near: lens.near, far: lens.far, zoom: lens.zoom, width: lens.width, height: lens.height }
+}
+
+@derive(Copy)
+pub struct Lens { pub near: f32, pub far: f32, pub zoom: f32, pub width: u32, pub height: u32 }
+
+/// Binds the camera to a uniform of type `View` from `VIEW_WGSL`.
+pub fn View.bind(v: View, name: str) -> Bind {
+    uniform(name, [
+        vec3("eye", v.eye.x, v.eye.y, v.eye.z), num("near", v.near)
+        vec3("right", v.right.x, v.right.y, v.right.z), num("far", v.far)
+        vec3("up", v.up.x, v.up.y, v.up.z), num("zoom", v.zoom)
+        vec3("forward", v.forward.x, v.forward.y, v.forward.z)
+        vec2("size", v.width.to_f32(), v.height.to_f32())
+    ])
+}
+
+/// Prepend this to a shader that draws what a `Culler` tests, so that both place and project geometry the same way.
+pub const VIEW_WGSL: str = "
+struct View {
+  eye: vec3f, near: f32,
+  right: vec3f, far: f32,
+  up: vec3f, zoom: f32,
+  forward: vec3f,
+  size: vec2f,
+}
+
+struct Instance { position: vec3f, scale: f32, turn: vec2f, look: u32, seed: u32 }
+
+fn turned(i: Instance, v: vec3f) -> vec3f {
+  return vec3f(v.x * i.turn.x + v.z * i.turn.y, v.y, v.z * i.turn.x - v.x * i.turn.y);
+}
+
+// Clip space of an offset from the eye. Depth is reversed: 1 at near, 0 at far.
+fn project(view: View, offset: vec3f) -> vec4f {
+  let w = dot(offset, view.forward);
+  return vec4f(
+    dot(offset, view.right) * view.zoom * view.size.y / view.size.x,
+    dot(offset, view.up) * view.zoom,
+    (view.far - w) * view.near / (view.far - view.near),
+    w);
+}
+
+// Replace a meshlet only if its world-space displacement projects inside the pixel budget.
+// Bounding-sphere front depth keeps near-plane crossings at full detail.
+struct Bounds { center: vec3f, radius: f32, half: vec3f, cutoff: f32, axis: vec3f, error: f32 }
+
+fn coarse_lod(view: View, front: f32, error: f32, pixels: f32) -> bool {
+  return error > 0.0 && front > view.near && error * view.zoom * view.size.y <= 2.0 * pixels * front;
+}
+"

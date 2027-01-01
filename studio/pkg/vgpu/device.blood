@@ -1,0 +1,592 @@
+/// One device, named bindings, and frames described as data.
+namespace vgpu
+
+@derive(Copy)
+pub struct Compute { priv id: u64 }
+
+@derive(Copy)
+pub struct Render { priv id: u64 }
+
+@derive(Copy)
+pub struct Size { pub x: u32, pub y: u32 = 1, pub z: u32 = 1 }
+
+/// Runs at least `threads` invocations, rounded up to whole workgroups.
+pub struct ComputePass { pub pipeline: Compute, pub threads: Size, pub bind: Vec<Bind> }
+
+@derive(Copy)
+pub enum Blend { Opaque, Alpha, Premultiplied, Additive }
+
+@derive(Copy)
+pub enum Cull { None, Front, Back }
+
+@derive(Copy)
+pub struct DepthDesc { pub write: bool = true, pub compare: bgpu_types.CompareFunction = .Greater }
+
+pub struct VertexBufferLayout {
+    pub array_stride: u64
+    pub step_mode: bgpu_types.VertexStepMode = .Vertex
+    pub attributes: [bgpu_types.VertexAttribute]
+}
+
+pub struct RenderDesc {
+    pub blend: Blend = .Opaque
+    pub cull: Cull = .None
+    pub depth: Option<DepthDesc> = .None
+    pub targets: Vec<Format> = [.Rgba8Unorm]
+    pub msaa: bool = false
+    pub buffers: Vec<VertexBufferLayout> = []
+}
+
+/// Draws `vertices` as a triangle list over a cleared `target`.
+pub struct RenderPass {
+    pub pipeline: Render
+    pub target: Target
+    /// Fragment locations 1..N, following target at location zero.
+    pub additional_targets: Vec<Target> = []
+    /// One buffer per layout, in slot order.
+    pub buffers: Vec<Buffer> = []
+    pub clear: bgpu_types.Color = bgpu_types.Color.BLACK
+    pub vertices: u64 = 3
+    pub instances: u64 = 1
+    /// Must match the pipeline depth state.
+    pub depth: Option<Depth> = .None
+    /// Draws over what `target` and `depth` already hold instead of clearing them.
+    pub keep: bool = false
+    /// 32-bit indices. `vertices` then counts indices.
+    pub indices: Option<Buffer> = .None
+    /// Five 32-bit words that replace `vertices` and `instances`: index count, instances, first index, base vertex, first
+    /// instance. Needs `indices`.
+    pub indirect: Option<Buffer> = .None
+    /// Issue consecutive indexed draws in the same render pass (20 bytes per command).
+    pub indirect_count: u32 = 1
+    pub bind: Vec<Bind>
+}
+
+pub enum Pass { Compute(ComputePass), Render(RenderPass) }
+
+@derive(Copy)
+priv enum Raw { Compute(bgpu.ComputePipeline), Render(bgpu.RenderPipeline) }
+
+priv struct Pipeline {
+    label: str, raw: Raw, layout: bgpu.BindGroupLayout, workgroup: [u32; 3], slots: Vec<Slot>,
+    formats: Vec<Format> = [], msaa: bool = false, depth: Option<DepthDesc> = .None, buffer_count: u64 = 0
+}
+
+@derive(Copy)
+priv struct Timer { queries: bgpu.QuerySet, resolved: bgpu.Buffer, period_ns: f64 }
+
+/// When one run of compute passes or one render pass ran on the GPU, in milliseconds from the frame's first. Spans can
+/// overlap, since a render pass may shade vertices while the one before it still draws.
+@derive(Copy, Show)
+pub struct Span { pub start_ms: f64, pub end_ms: f64 }
+
+/// Owns every GPU object it creates. `close` releases them all.
+pub linear struct Device {
+    priv instance: bgpu.Instance
+    priv gpu: bgpu.Device
+    priv pipelines: Vec<Pipeline>
+    priv groups: Map<Vec<u64>, bgpu.BindGroup>
+    priv uniforms: bgpu.Buffer
+    priv smooth: bgpu.Sampler
+    priv timer: Option<Timer>
+    priv staging: Vec<bgpu.Buffer>
+    priv in_flight: Vec<u64>
+    priv next_id: u64
+    pub name: str
+}
+
+/// Frames the CPU may queue before `frame` waits for the oldest.
+pub const MAX_IN_FLIGHT: u64 = 3
+
+/// Compute runs and render passes that `timed_frame` can measure in one frame.
+pub const MAX_TIMED: u64 = 32
+
+priv const UNIFORM_ALIGN: u64 = 256
+priv const UNIFORM_START: u64 = 65_536
+/// Resource identities change when buffers are recreated, so old bind groups are dropped past this count.
+priv const GROUP_CACHE: u64 = 4096
+priv const STORAGE: u64 = bgpu_types.BufferUsages.STORAGE | bgpu_types.BufferUsages.VERTEX | bgpu_types.BufferUsages.INDEX | bgpu_types.BufferUsages.INDIRECT | bgpu_types.BufferUsages.COPY_SRC | bgpu_types.BufferUsages.COPY_DST
+
+pub fn Device.open() -> Device needs { bgpu.Gpu, std.Log } fails { Error } {
+    let instance = bgpu.Instance.new()
+    let timed = false
+    let gpu = try {
+        let adapter = instance.request_adapter()?
+        defer adapter.close()
+        timed = adapter.features().contains(bgpu_types.Features.TIMESTAMP_QUERY)
+        let features = if timed { bgpu_types.Features.TIMESTAMP_QUERY } else { bgpu_types.Features.empty() }
+        adapter.request_device(required_features: features, required_limits: adapter.limits().to_owned())?
+    } catch { e => {
+        instance.close()
+        fail Error { code: .NoDevice, at: "Device.open", message: e.text(), fix: "run on a machine with a Metal, Vulkan or Direct3D 12 GPU" }
+    } }
+    gpu.keep_errors()
+    let uniforms = gpu.create_buffer(label: "uniforms", size: UNIFORM_START, usage: bgpu_types.BufferUsages.UNIFORM | bgpu_types.BufferUsages.COPY_DST)
+    let smooth = gpu.create_sampler(.{ mag_filter: .Linear, min_filter: .Linear, mipmap_filter: .Linear })
+    let timer: Option<Timer> = if timed {
+        .Some(Timer {
+            queries: gpu.create_query_set(.{ ty: .Timestamp, count: (MAX_TIMED * 2).to_u32() })
+            resolved: gpu.create_buffer(label: "timestamps", size: MAX_TIMED * 16, usage: bgpu_types.BufferUsages.QUERY_RESOLVE | bgpu_types.BufferUsages.COPY_SRC)
+            period_ns: gpu.get_timestamp_period().to_f64()
+        })
+    } else { .None }
+    let name = gpu.adapter_info().name.clone()
+    Device { instance, gpu, pipelines: [], groups: Map.new(), uniforms, smooth, timer, staging: [], in_flight: [], next_id: 0, name }
+}
+
+pub fn Device.close(move d: Device) needs { bgpu.Gpu, std.Log } {
+    let Device { instance, gpu, .. } = d
+    gpu.close()
+    instance.close()
+}
+
+/// Turns anything the validator or driver rejected since the last call into an error.
+fn Device.check(d: Device, at: str) fails { Error } {
+    let errors = d.gpu.take_errors()
+    if errors.len() > 0 {
+        fail Error { code: .GpuRejected, at: at.clone(), message: errors[0].text(), fix: "correct the call the message names" }
+    }
+}
+
+priv fn Device.id(mut d: Device) -> u64 {
+    d.next_id += 1
+    d.next_id
+}
+
+/// Builds a compute pipeline. Bindings and workgroup size come from the shader.
+pub fn Device.compute(mut d: Device, shader: Shader, name: str) -> Compute needs { bgpu.Gpu, std.Log } fails { Error } {
+    let entry = shader.entry(name)?
+    let raw = d.gpu.create_compute_pipeline(label: name.clone(), module: shader.module, entry_point: name.clone())
+    d.check(name)?
+    let layout = d.gpu.get_bind_group_layout(raw, 0)
+    d.pipelines.push(Pipeline { label: name.clone(), raw: .Compute(raw), layout, workgroup: entry.workgroup, slots: entry.slots.clone() })
+    Compute { id: d.pipelines.len() - 1 }
+}
+
+/// Builds a pipeline that draws into an RGBA8 `Target`.
+pub fn Device.render(mut d: Device, shader: Shader, vertex: str, fragment: str) -> Render needs { bgpu.Gpu, std.Log } fails { Error } {
+    d.render_ext(shader, vertex, fragment, RenderDesc {})?
+}
+
+/// Builds a pipeline for closed meshes: the nearest surface wins, and triangles that run clockwise on screen are skipped.
+pub fn Device.render_solid(mut d: Device, shader: Shader, vertex: str, fragment: str) -> Render needs { bgpu.Gpu, std.Log } fails { Error } {
+    d.render_ext(shader, vertex, fragment, .{ cull: .Back, depth: .Some(.{}) })?
+}
+
+pub fn Device.render_ext(mut d: Device, shader: Shader, vertex: str, fragment: str, desc: RenderDesc) -> Render needs { bgpu.Gpu, std.Log } fails { Error } {
+    let primitive = bgpu_types.PrimitiveState { cull_mode: match desc.cull { .None => .None, .Front => .Some(.Front), .Back => .Some(.Back) } }
+    let depth_stencil: Option<bgpu_types.DepthStencilState> = if desc.depth is .Some(z) {
+        .Some(.{ format: .Depth32Float, depth_write_enabled: .Some(z.write), depth_compare: .Some(z.compare) })
+    } else { .None }
+    let blend: Option<bgpu_types.BlendState> = match desc.blend {
+        .Opaque => .None
+        .Alpha => .Some(bgpu_types.BlendState.ALPHA_BLENDING)
+        .Premultiplied => .Some(bgpu_types.BlendState.PREMULTIPLIED_ALPHA_BLENDING)
+        .Additive => .Some(bgpu_types.BlendState.ADDITIVE)
+    }
+    if desc.targets.len() == 0 {
+        fail Error { code: .GpuRejected, at: "Device.render_ext", message: "no color targets", fix: "supply a format for location zero" }
+    }
+    let targets: Vec<Option<bgpu_types.ColorTargetState>> = [.Some(.{ format: f.raw(), blend: blend }) for f in desc.targets]
+    let vs = bgpu.VertexState { module: shader.module, entry_point: vertex.clone() }
+    for layout in desc.buffers {
+        vs.buffers.push(.Some(.{ array_stride: layout.array_stride, step_mode: layout.step_mode, attributes: layout.attributes }))
+    }
+    let slots = shader.entry(vertex)?.slots.clone()
+    for s in shader.entry(fragment)?.slots {
+        let shared = false
+        for x in slots { if x.binding == s.binding { shared = true } }
+        if !shared { slots.push(s.clone()) }
+    }
+    let label = "$vertex+$fragment"
+    let raw = d.gpu.create_render_pipeline(
+        label: label.clone(),
+        vertex: vs,
+        multisample: .{ count: if desc.msaa { 4 } else { 1 } },
+        fragment: .Some(.{ module: shader.module, entry_point: fragment.clone(), targets: targets }),
+        primitive: primitive,
+        depth_stencil: depth_stencil,
+    )
+    d.check(label)?
+    let layout = d.gpu.get_bind_group_layout(raw, 0)
+    d.pipelines.push(Pipeline { label, raw: .Render(raw), layout, workgroup: [1, 1, 1], slots, formats: desc.targets.clone(), depth: desc.depth, msaa: desc.msaa, buffer_count: desc.buffers.len() })
+    Render { id: d.pipelines.len() - 1 }
+}
+
+/// Allocates zeroed storage. `bytes` is rounded up to a multiple of four.
+pub fn Device.buffer(mut d: Device, bytes: u64) -> Buffer needs { bgpu.Gpu, std.Log } fails { Error } {
+    if bytes == 0 || bytes > std.u64.MAX - 3 {
+        fail Error { code: .GpuRejected, at: "Device.buffer($bytes)", message: "invalid storage size", fix: "use a positive byte count that fits after rounding up to four bytes" }
+    }
+    let size = (bytes + 3) & ~3u64
+    let raw = d.gpu.create_buffer(size: size, usage: STORAGE)
+    d.check("Device.buffer($bytes)")?
+    Buffer { id: d.id(), raw, bytes: size }
+}
+
+pub fn Device.target(mut d: Device, width: u32, height: u32) -> Target needs { bgpu.Gpu, std.Log } fails { Error } {
+    d.texture(.{ width: width, height: height })?
+}
+
+priv fn Format.raw(f: Format) -> bgpu_types.TextureFormat {
+    match f { .Rgba8Unorm => .Rgba8Unorm, .Rgba16Float => .Rgba16Float }
+}
+
+priv fn Format.texel_bytes(f: Format) -> u64 {
+    match f { .Rgba8Unorm => 4, .Rgba16Float => 8 }
+}
+
+pub fn Device.texture(mut d: Device, desc: TargetDesc) -> Target needs { bgpu.Gpu, std.Log } fails { Error } {
+    let TargetDesc { width, height, format, mips, layers, msaa } = desc
+    if width == 0 || height == 0 || layers == 0 || mips == 0 || (msaa && (mips != 1 || layers != 1)) {
+        fail Error { code: .GpuRejected, at: "Device.texture", message: "invalid texture dimensions or sample layout", fix: "use positive dimensions and one mip and layer for MSAA" }
+    }
+    let usage = bgpu_types.TextureUsages.RENDER_ATTACHMENT | bgpu_types.TextureUsages.TEXTURE_BINDING | bgpu_types.TextureUsages.COPY_SRC | bgpu_types.TextureUsages.COPY_DST | bgpu_types.TextureUsages.STORAGE_BINDING
+    let texture = d.gpu.create_texture(size: .{ width: width, height: height, depth_or_array_layers: layers }, mip_level_count: mips, format: format.raw(), usage: usage)
+    d.check("Device.texture")?
+    let color = d.gpu.create_view(texture)
+    let multisample: Option<bgpu.TextureView> = if msaa {
+        let attachment = d.gpu.create_texture(size: .{ width: width, height: height }, sample_count: 4, format: format.raw(), usage: bgpu_types.TextureUsages.RENDER_ATTACHMENT)
+        .Some(d.gpu.create_view(attachment))
+    } else { .None }
+    d.check("Device.texture")?
+    Target { id: d.id(), texture, color, width, height, format, mips, layers, level: 0, multisample }
+}
+
+/// A single level. For non-array textures this can be a storage or render attachment.
+pub fn Device.mip(mut d: Device, t: Target, level: u32) -> Target needs { bgpu.Gpu, std.Log } fails { Error } {
+    if level >= t.mips {
+        fail Error { code: .GpuRejected, at: "Device.mip", message: "level $level outside ${t.mips} mips", fix: "choose a level starting at zero" }
+    }
+    if t.mips == 1 { return t }
+    let color = d.gpu.create_view(t.texture, .{ base_mip_level: level, mip_level_count: .Some(1) })
+    d.check("Device.mip")?
+    Target { id: d.id(), texture: t.texture, color, width: std.num.max(1u32, t.width >> level), height: std.num.max(1u32, t.height >> level), format: t.format, layers: t.layers, mips: 1, level, multisample: .None }
+}
+
+/// Upload the view's first mip, tightly packed rows in layer order.
+/// On MSAA targets this only updates the resolved texture, not retained samples.
+pub fn Device.upload_texture(mut d: Device, t: Target, bytes: [u8]) needs { bgpu.Gpu, std.Log } fails { Error } {
+    let row = t.width.to_u64() * t.format.texel_bytes()
+    let size = row * t.height.to_u64() * t.layers.to_u64()
+    if bytes.len() != size {
+        fail Error { code: .GpuRejected, at: "Device.upload_texture", message: "expected $size bytes, got ${bytes.len()}", fix: "supply every layer without row padding" }
+    }
+    d.gpu.write_texture(.{ texture: t.texture, mip_level: t.level }, bytes, .{ bytes_per_row: .Some(row.to_u32()), rows_per_image: .Some(t.height) }, .{ width: t.width, height: t.height, depth_or_array_layers: t.layers })
+    d.check("Device.upload_texture")?
+}
+
+pub fn Device.sampler(mut d: Device, desc: SamplerDesc) -> Sampler needs { bgpu.Gpu, std.Log } fails { Error } {
+    let raw = d.gpu.create_sampler(.{
+        address_mode_u: desc.address_u, address_mode_v: desc.address_v, address_mode_w: desc.address_w,
+        mag_filter: desc.mag, min_filter: desc.min, mipmap_filter: desc.mip,
+        compare: desc.compare, anisotropy_clamp: desc.anisotropy
+    })
+    d.check("Device.sampler")?
+    Sampler { id: d.id(), raw, comparison: desc.compare.is_some() }
+}
+
+pub fn Device.depth(mut d: Device, width: u32, height: u32, msaa: bool = false) -> Depth needs { bgpu.Gpu, std.Log } fails { Error } {
+    if width == 0 || height == 0 {
+        fail Error { code: .GpuRejected, at: "Device.depth", message: "empty texture", fix: "use positive dimensions or skip rendering while the surface is empty" }
+    }
+    let usage = bgpu_types.TextureUsages.RENDER_ATTACHMENT | bgpu_types.TextureUsages.TEXTURE_BINDING
+    let texture = d.gpu.create_texture(size: .{ width: width, height: height }, format: .Depth32Float, sample_count: if msaa { 4 } else { 1 }, usage: usage)
+    let texture_view = d.gpu.create_view(texture)
+    d.check("Device.depth(${width}x$height)")?
+    Depth { id: d.id(), texture_view, width, height, msaa }
+}
+
+/// Allocates a zeroed 3D grid of half-float RGBA cells.
+pub fn Device.volume(mut d: Device, width: u32, height: u32, depth: u32) -> Volume needs { bgpu.Gpu, std.Log } fails { Error } {
+    if width == 0 || height == 0 || depth == 0 {
+        fail Error { code: .GpuRejected, at: "Device.volume", message: "empty texture", fix: "use positive dimensions or skip rendering while the surface is empty" }
+    }
+    let usage = bgpu_types.TextureUsages.STORAGE_BINDING | bgpu_types.TextureUsages.TEXTURE_BINDING
+    let texture = d.gpu.create_texture(size: .{ width: width, height: height, depth_or_array_layers: depth }, dimension: .D3, format: .Rgba16Float, usage: usage)
+    let view_3d = d.gpu.create_view(texture)
+    d.check("Device.volume(${width}x${height}x$depth)")?
+    Volume { id: d.id(), view_3d, width, height, depth }
+}
+
+/// Finds or makes the bind group for these resources at these uniform offsets.
+priv fn Device.group(mut d: Device, pipeline: u64, inputs: Vec<Resolved>, mut packed: Vec<u8>) -> bgpu.BindGroup needs { bgpu.Gpu, std.Log } {
+    let key: Vec<u64> = [pipeline]
+    let entries: Vec<bgpu.BindGroupEntry> = []
+    for r in inputs {
+        match r.payload {
+            .Buffer(b) => {
+                key.push(b.id)
+                entries.push(.{ binding: r.binding, resource: b.raw.as_entire_binding() })
+            }
+            .Texture(t) => {
+                key.push(t.id)
+                entries.push(.{ binding: r.binding, resource: .TextureView(t.color) })
+            }
+            .Depth(t) => {
+                key.push(t.id)
+                entries.push(.{ binding: r.binding, resource: .TextureView(t.texture_view) })
+            }
+            .Volume(v) => {
+                key.push(v.id)
+                entries.push(.{ binding: r.binding, resource: .TextureView(v.view_3d) })
+            }
+            .LinearSampler => {
+                key.push(0)
+                entries.push(.{ binding: r.binding, resource: .Sampler(d.smooth) })
+            }
+            .Sampler(v) => {
+                key.push(v.id)
+                entries.push(.{ binding: r.binding, resource: .Sampler(v.raw) })
+            }
+            .Bytes(bytes) => {
+                let offset = packed.len()
+                for x in bytes { packed.push(x) }
+                while packed.len() % UNIFORM_ALIGN != 0 { packed.push(0) }
+                key.push(offset)
+                entries.push(.{ binding: r.binding, resource: .Buffer(.{ buffer: d.uniforms, offset: offset, size: .Some(bytes.len()) }) })
+            }
+        }
+    }
+    if d.groups.lookup(key) is .Some(found) { return found }
+    let made = d.gpu.create_bind_group(layout: d.pipelines[pipeline].layout, entries: entries)
+    d.groups.insert(move key, made)
+    made
+}
+
+/// Submitted frames retain their bind groups until completion.
+priv fn Device.forget_groups(mut d: Device) needs { bgpu.Gpu, std.Log } fails { Error } {
+    d.wait()?
+    for key in d.groups.keys_view() { if d.groups.lookup(key) is .Some(g) { d.gpu.drop(g) } }
+    d.groups = Map.new()
+}
+
+priv fn uniform_bytes(inputs: Vec<Vec<Resolved>>) -> u64 {
+    let total: u64 = 0
+    for list in inputs {
+        for r in list { if r.payload is .Bytes(b) { total += (b.len() + UNIFORM_ALIGN - 1) / UNIFORM_ALIGN * UNIFORM_ALIGN } }
+    }
+    total
+}
+
+/// Checks every pass, then encodes and submits them in order. An invalid pass submits nothing.
+pub fn Device.frame(mut d: Device, passes: Vec<Pass>) needs { bgpu.Gpu, std.Log } fails { Error } {
+    let _ = d.encode(passes, .None)?
+}
+
+/// Runs a frame alone and returns the GPU span of each run of compute passes and each render pass, in order.
+pub fn Device.timed_frame(mut d: Device, passes: Vec<Pass>) -> Vec<Span> needs { bgpu.Gpu, std.Log } fails { Error } {
+    let .Some(timer) = d.timer else {
+        fail Error { code: .NoTimestamps, at: "Device.timed_frame", message: "this GPU has no timestamp queries", fix: "time batches of frame and wait" }
+    }
+    if passes.len() > MAX_TIMED {
+        fail Error { code: .GpuRejected, at: "Device.timed_frame", message: "${passes.len()} passes exceed $MAX_TIMED", fix: "split the frame" }
+    }
+    d.wait()?
+    let spans = d.encode(passes, .Some(timer))?
+    let raw = d.read_buffer(timer.resolved, MAX_TIMED * 16, "Device.timed_frame")?
+    let ticks = little_endian_u64s(raw)
+    if spans == 0 { return [] }
+    let first = ticks[0]
+    for i in 0..spans { first = std.num.min(first, ticks[i * 2]) }
+    let ms = timer.period_ns / 1_000_000.0
+    [Span { start_ms: (ticks[i * 2] - first).to_f64() * ms, end_ms: (ticks[i * 2 + 1] - first).to_f64() * ms } for i in 0..spans]
+}
+
+priv fn little_endian_u64s(raw: Vec<u8>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..raw.len() / 8 {
+        let x: u64 = 0
+        for b in 0..8 { x = x | raw[i * 8 + b].to_u64() << (b * 8).to_u32() }
+        out.push(x)
+    }
+    out
+}
+
+priv fn stamps(timer: Option<Timer>, span: u64) -> Option<bgpu.PassTimestampWrites> {
+    let .Some(t) = timer else { return .None }
+    .Some(.{ query_set: t.queries, beginning_of_pass_write_index: .Some((span * 2).to_u32()), end_of_pass_write_index: .Some((span * 2 + 1).to_u32()) })
+}
+
+priv fn check_attachments(p: Pipeline, r: RenderPass) fails { Error } {
+    if r.additional_targets.len() + 1 != p.formats.len() || r.buffers.len() != p.buffer_count || r.depth.is_some() != p.depth.is_some() {
+        fail Error { code: .BindingMissing, at: p.label.clone(), message: "render inputs do not match the pipeline", fix: "supply ${p.formats.len()} colors, ${p.buffer_count} vertex buffers and depth=${p.depth.is_some()}" }
+    }
+    for i in 0..p.formats.len() {
+        let t = if i == 0 { r.target } else { r.additional_targets[i - 1] }
+        if t.format != p.formats[i] || t.multisample.is_some() != p.msaa || t.mips != 1 || t.layers != 1 || t.width != r.target.width || t.height != r.target.height {
+            fail Error { code: .BindingKind, at: p.label.clone(), message: "invalid color attachment $i", fix: "use a single ${p.formats[i]} level matching the first target size and pipeline MSAA" }
+        }
+    }
+    if r.depth is .Some(z) {
+        if z.msaa != p.msaa || z.width != r.target.width || z.height != r.target.height {
+            fail Error { code: .BindingKind, at: p.label.clone(), message: "depth attachment mismatch", fix: "match the color size and sample count" }
+        }
+    }
+}
+
+priv fn attachment(t: Target, load: bgpu_types.LoadOp<bgpu_types.Color>) -> Option<bgpu.RenderPassColorAttachment> {
+    let resolve_target: Option<bgpu.TextureView> = if t.multisample.is_some() { .Some(t.color) } else { .None }
+    .Some(.{ view: t.multisample ?? t.color, resolve_target: resolve_target, ops: .{ load: load, store: .Store } })
+}
+
+/// Returns how many GPU passes were encoded, which is how many spans `timer` recorded.
+priv fn Device.encode(mut d: Device, passes: Vec<Pass>, timer: Option<Timer>) -> u64 needs { bgpu.Gpu, std.Log } fails { Error } {
+    let inputs: Vec<Vec<Resolved>> = []
+    for p in passes {
+        if p is .Render(r) {
+            check_attachments(d.pipelines[r.pipeline.id], r)?
+            if r.indirect is .Some(args) {
+                if r.indirect_count == 0 || args.bytes < 20 * r.indirect_count.to_u64() {
+                    fail Error { code: .BindingMissing, at: d.pipelines[r.pipeline.id].label.clone(), message: "invalid indexed draw count", fix: "supply 20 bytes per indirect command" }
+                }
+            }
+            if r.indirect.is_some() && r.indices.is_none() {
+                fail Error { code: .BindingMissing, at: d.pipelines[r.pipeline.id].label.clone(), message: "an indirect draw has no indices", fix: "set indices on the render pass" }
+            }
+        }
+        let (id, bind) = match p { .Compute(c) => (c.pipeline.id, c.bind.view_of()), .Render(r) => (r.pipeline.id, r.bind.view_of()) }
+        inputs.push(resolve(d.pipelines[id].slots, bind.to_vec(), d.pipelines[id].label)?)
+    }
+    let needed = uniform_bytes(inputs)
+    let grow = needed > d.uniforms.size()
+    if grow || d.groups.len() > GROUP_CACHE { d.forget_groups()? }
+    if grow {
+        d.gpu.drop(d.uniforms)
+        d.uniforms = d.gpu.create_buffer(label: "uniforms", size: needed * 2, usage: bgpu_types.BufferUsages.UNIFORM | bgpu_types.BufferUsages.COPY_DST)
+    }
+    if d.in_flight.len() == MAX_IN_FLIGHT { d.drain(MAX_IN_FLIGHT - 1)? }
+
+    let packed: Vec<u8> = Vec.with_capacity(needed)
+    let groups: Vec<bgpu.BindGroup> = []
+    for i in 0..passes.len() {
+        let id = match passes[i] { .Compute(c) => c.pipeline.id, .Render(r) => r.pipeline.id }
+        groups.push(d.group(id, inputs[i], mut packed))
+    }
+    if packed.len() > 0 { d.gpu.write_buffer(d.uniforms, 0, packed) }
+
+    let encoder = d.gpu.create_command_encoder()
+    let spans: u64 = 0
+    let i: u64 = 0
+    while i < passes.len() {
+        match passes[i] {
+            .Compute(_) => {
+                let pass = encoder.begin_compute_pass(.{ timestamp_writes: stamps(timer, spans) })
+                while i < passes.len() {
+                    let .Compute(c) = passes[i] else { break }
+                    let p = d.pipelines[c.pipeline.id]
+                    if p.raw is .Compute(raw) { pass.set_pipeline(raw) }
+                    pass.set_bind_group(0, groups[i])
+                    pass.dispatch_workgroups(groups_for(c.threads.x, p.workgroup[0]), groups_for(c.threads.y, p.workgroup[1]), groups_for(c.threads.z, p.workgroup[2]))
+                    i += 1
+                }
+                pass.end(mut encoder)
+            }
+            .Render(r) => {
+                let load: bgpu_types.LoadOp<bgpu_types.Color> = if r.keep { .Load } else { .Clear(r.clear) }
+                let depth: Option<bgpu.RenderPassDepthStencilAttachment> = if r.depth is .Some(z) {
+                    let clear: f32 = match d.pipelines[r.pipeline.id].depth {
+                        .Some(state) if state.compare is .Less | .LessEqual => 1.0
+                        _ => 0.0
+                    }
+                    let far: bgpu_types.LoadOp<f32> = if r.keep { .Load } else { .Clear(clear) }
+                    .Some(.{ view: z.texture_view, depth_ops: .Some(.{ load: far, store: .Store }) })
+                } else { .None }
+                let colors: Vec<Option<bgpu.RenderPassColorAttachment>> = [attachment(r.target, load)]
+                for t in r.additional_targets { colors.push(attachment(t, load)) }
+                let pass = encoder.begin_render_pass(color_attachments: colors, depth_stencil_attachment: depth, timestamp_writes: stamps(timer, spans))
+                if d.pipelines[r.pipeline.id].raw is .Render(raw) { pass.set_pipeline(raw) }
+                pass.set_bind_group(0, groups[i])
+                for slot in 0..r.buffers.len() { pass.set_vertex_buffer(slot.to_u32(), r.buffers[slot].raw) }
+                if r.indices is .Some(indices) {
+                    pass.set_index_buffer(indices.raw, .Uint32)
+                    if r.indirect is .Some(args) {
+                        for command in 0..r.indirect_count.to_u64() { pass.draw_indexed_indirect(args.raw, command * 20) }
+                    } else { pass.draw_indexed(0..r.vertices, 0, 0..r.instances) }
+                } else { pass.draw(0..r.vertices, 0..r.instances) }
+                pass.end(mut encoder)
+                i += 1
+            }
+        }
+        spans += 1
+    }
+    if timer is .Some(t) { encoder.resolve_query_set(t.queries, 0..spans * 2, t.resolved, 0) }
+    d.submit(encoder.finish())
+    d.check("Device.frame")?
+    spans
+}
+
+priv fn groups_for(threads: u32, workgroup: u32) -> u32 { (threads + workgroup - 1) / workgroup }
+
+priv fn Device.submit(mut d: Device, commands: bgpu.CommandBuffer) needs { bgpu.Gpu, std.Log } {
+    if d.gpu.submit([commands]) is .Some(index) { d.in_flight.push(index) }
+}
+
+/// Waits until at most `keep` frames remain queued.
+priv fn Device.drain(mut d: Device, keep: u64) needs { bgpu.Gpu, std.Log } fails { Error } {
+    let done = d.in_flight.len().saturating_sub(keep)
+    if done == 0 { return }
+    try { d.gpu.poll(.Wait { submission_index: .Some(d.in_flight[done - 1]), timeout: .None })? } catch {
+        e => fail Error { code: .GpuRejected, at: "Device.wait", message: e.text(), fix: "shorten the dispatch or reopen the device" }
+    }
+    d.in_flight = d.in_flight.slice(done, d.in_flight.len())
+    d.check("Device.wait")?
+}
+
+/// Waits for every submitted frame and reports a GPU fault as an error.
+pub fn Device.wait(mut d: Device) needs { bgpu.Gpu, std.Log } fails { Error } { d.drain(0)? }
+
+/// A mappable buffer of exactly `bytes`, reused across reads.
+priv fn Device.staging_for(mut d: Device, bytes: u64) -> bgpu.Buffer needs { bgpu.Gpu, std.Log } {
+    for b in d.staging { if b.size() == bytes { return b } }
+    let made = d.gpu.create_buffer(label: "readback", size: bytes, usage: bgpu_types.BufferUsages.COPY_DST | bgpu_types.BufferUsages.MAP_READ)
+    d.staging.push(made)
+    made
+}
+
+priv fn Device.finish_read(mut d: Device, staging: bgpu.Buffer, at: str) -> Vec<u8> needs { bgpu.Gpu, std.Log } fails { Error } {
+    d.drain(0)?
+    let out = try { d.gpu.read_buffer(staging)? } catch {
+        e => fail Error { code: .GpuRejected, at: at.clone(), message: e.text(), fix: "correct the call the message names" }
+    }
+    d.check(at)?
+    out
+}
+
+/// Copies a buffer to the CPU after the frames that write it have finished.
+pub fn Device.read(mut d: Device, buffer: Buffer) -> Vec<u8> needs { bgpu.Gpu, std.Log } fails { Error } {
+    d.read_buffer(buffer.raw, buffer.bytes, "Device.read")?
+}
+
+priv fn Device.read_buffer(mut d: Device, source: bgpu.Buffer, bytes: u64, at: str) -> Vec<u8> needs { bgpu.Gpu, std.Log } fails { Error } {
+    let staging = d.staging_for(bytes)
+    let encoder = d.gpu.create_command_encoder()
+    encoder.copy_buffer_to_buffer(source, 0, staging, 0, .Some(bytes))
+    d.submit(encoder.finish())
+    d.finish_read(staging, at)?
+}
+
+/// Replaces the start of `buffer`, ordered before the next frame.
+pub fn Device.write(mut d: Device, buffer: Buffer, bytes: [u8]) needs { bgpu.Gpu, std.Log } fails { Error } {
+    if bytes.len() > buffer.bytes {
+        fail Error { code: .WriteTooLarge, at: "Device.write", message: "${bytes.len()} bytes do not fit in ${buffer.bytes}", fix: "allocate a larger buffer" }
+    }
+    d.gpu.write_buffer(buffer.raw, 0, bytes)
+    d.check("Device.write")?
+}
+
+/// Reads a target back at its first mip as tightly packed RGBA8 or RGBA16F, layer by layer.
+pub fn Device.read_pixels(mut d: Device, t: Target) -> Vec<u8> needs { bgpu.Gpu, std.Log } fails { Error } {
+    let tight = t.width.to_u64() * t.format.texel_bytes()
+    let rows = t.height.to_u64() * t.layers.to_u64()
+    let row = (tight + 255) & ~255u64
+    let staging = d.staging_for(row * rows)
+    let encoder = d.gpu.create_command_encoder()
+    encoder.copy_texture_to_buffer(.{ texture: t.texture, mip_level: t.level }, .{ buffer: staging, layout: .{ bytes_per_row: .Some(row.to_u32()), rows_per_image: .Some(t.height) } }, .{ width: t.width, height: t.height, depth_or_array_layers: t.layers })
+    d.submit(encoder.finish())
+    let padded = d.finish_read(staging, "Device.read_pixels")?
+    if row == tight { return padded }
+    let out: Vec<u8> = Vec.with_capacity(tight * rows)
+    for y in 0..rows { out.append_copy(padded.slice(y * row, y * row + tight)) }
+    out
+}

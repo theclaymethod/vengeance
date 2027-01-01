@@ -1,0 +1,13 @@
+/// `vgpu`: a declarative GPU layer over bgpu. Bindings by name, frames as data, errors that say what to change.
+Package {
+    name: "vgpu"
+    src: "."
+    deps: [
+        Dep { name: "bgpu", allow_ffi: true, caps: [.Env] }
+        Dep { name: "bgpu_types", caps: [.Env] }
+        Dep { name: "bnaga" }
+    ]
+    caps: [.Env]
+    test_caps: [.Env]
+    ffi: Ffi {}
+}

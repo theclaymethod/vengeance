@@ -16,6 +16,8 @@ The machine-readable directory lives in [`catalog.json`](catalog.json).
 | [Wet asphalt](asphalt/) | Steer through rain, switch cars, and pause to inspect tire wakes and reflections over a learned roadbed. | [README](asphalt/README.md) |
 | [Pool](pool/) | Make ripples, go underwater, and compare neural caustics against a traced reference. | [README](pool/README.md) |
 | [Statue](statue/) | Switch the floor between crimson and emerald and watch dynamic indirect color bounce onto the sculpture. | [README](statue/README.md) |
+| [Maverick](maverick/) | Fly a Super Hornet through a canyon and up through a cloud deck lit by a 4,920-byte INT8 scattering network. | [README](maverick/README.md) |
+| [Slop City](slop-city/) | Drive or web-swing down an avenue through rain, fog, neon and noir. | [README](slop-city/README.md) · needs `materials.bin` |
 | [Velvet and Silk](velvet-silk/) | Raise the wind on a velvet gown and silk sash, then turn the light across them. | [README](velvet-silk/README.md) |
 | [Paper Alchemy](origami/) | Fold one sheet between Butterfly, Lotus, Plane, and Cat with reversible scrubbing. | [README](origami/README.md) |
 | [Deformation](deformation/) | Pull and bend paper and titanium sheets with shared offsets and live light inspection. | [README](deformation/README.md) |
@@ -34,4 +36,3 @@ These live in their own repositories or on `claytonkim.com/experiments/*` and ar
 | Pocket Tokyo | [claytonkim.com/experiments/pocket-tokyo](https://claytonkim.com/experiments/pocket-tokyo) | `../neural-pocket-tokyo` | `python3 -m http.server 58263 --bind 127.0.0.1` |
 | Pillars of Creation | [claytonkim.com/experiments/pillars](https://claytonkim.com/experiments/pillars) | `../blood-pillars-of-creation` | `web/viewer.html` (after Blood build) |
 | Sunspire Citadel | [claytonkim.com/experiments/sunspire](https://claytonkim.com/experiments/sunspire) | `~/os/site/apps/portfolio/public/experiments/sunspire-webgpu` | Hosted in `os/site` at `/experiments/sunspire` |
-| Metropolis | — | `../blood-vgpu` | `python3 bench/metro/drive/serve.py` (`http://127.0.0.1:8917/`) |

@@ -1,4 +1,4 @@
-// The imported Metropolis car vertex and autoPaint functions use this
+// The imported Slop City car vertex and autoPaint functions use this
 // camera in avenue space. Reflect the camera for the road's planar pass.
 struct Camera {eye:vec4f,params:vec4f}
 @group(0) @binding(0) var<uniform> c:Camera;

@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta
+  name="viewport"
+  content="width=device-width, initial-scale=1, user-scalable=no"
+/>
+<link rel="icon" href="data:," />
+<title>Maverick · Canyon flight</title>
+<style>
+  body {
+    margin: 0;
+    background: #101923;
+    color: #fff;
+    font: 15px system-ui;
+    touch-action: none;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100dvh;
+  }
+  output {
+    position: absolute;
+    bottom: 2.5%;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: pre;
+    font:
+      500 clamp(12px, 1.2vw, 19px) ui-monospace,
+      monospace;
+    text-shadow:
+      0 1px 5px #091a28,
+      0 0 12px #000;
+  }
+  nav,
+  strong {
+    position: absolute;
+    top: 12px;
+    text-shadow: 0 1px 4px #081520;
+  }
+  nav {
+    left: 12px;
+  }
+  button {
+    color: inherit;
+    font: inherit;
+    background: #091a28a8;
+    border: none;
+    border-radius: 6px;
+    padding: 10px;
+    cursor: pointer;
+  }
+  strong {
+    top: 15%;
+    width: 100%;
+    text-align: center;
+    pointer-events: none;
+  }
+  output {
+    pointer-events: none;
+  }
+</style>
+<canvas
+  aria-label="Steer with arrows or drag. A/D roll, W nose down, S pull up, Q/E rudder, F/C throttle, Shift afterburner, Space cannon, M missile, X flares. P toggles autopilot, G toggles terrain recovery, R restarts, N mutes."
+></canvas>
+<canvas
+  id="sight"
+  aria-hidden="true"
+  style="position: absolute; inset: 0; pointer-events: none"
+></canvas>
+<nav>
+  <button id="pilot" disabled>Autopilot [P]</button>
+  <button id="safety" disabled>GCAS on [G]</button>
+  <button id="launch" disabled>Missile [M]</button>
+</nav>
+<strong role="alert"></strong>
+<output></output>
+<script type="module" src="flight.js"></script>

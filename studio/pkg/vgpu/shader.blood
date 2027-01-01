@@ -1,0 +1,101 @@
+/// WGSL in, named bindings out. bnaga parses and validates before the driver sees anything.
+namespace vgpu
+
+priv struct Entry { name: str, stage: bnaga.ShaderStage, workgroup: [u32; 3], slots: Vec<Slot> }
+
+pub struct Shader { priv module: bgpu.ShaderModule, priv entries: Vec<Entry> }
+
+priv fn type_text(m: bnaga.Module, ty: bnaga.TypeId) -> str {
+    match m.types.inner(ty) {
+        .Scalar(s) if s == bnaga.F32 => "f32"
+        .Scalar(s) if s == bnaga.U32 => "u32"
+        .Scalar(s) if s == bnaga.I32 => "i32"
+        .Vector { size, scalar } if scalar == bnaga.F32 => "vec${size.count()}f"
+        _ => "a type that only a storage buffer can carry"
+    }
+}
+
+priv fn slot_of(m: bnaga.Module, g: bnaga.GlobalVariable, at: str) -> Option<Slot> fails { Error } {
+    let .Some(place) = g.binding else { return .None }
+    let name = g.name.clone() ?? "binding${place.binding}"
+    if place.group != 0 {
+        fail Error { code: .UnsupportedBinding, at: "$at.$name", message: "it is in @group(${place.group})", fix: "move it to @group(0)" }
+    }
+    let inner = m.types.inner(g.ty)
+    let members: Vec<Member> = []
+    let kind: Kind = match g.space {
+        .Uniform => {
+            let .Struct { members: run, .. } = inner else {
+                fail Error { code: .UnsupportedBinding, at: "$at.$name", message: "the uniform is not a struct", fix: "wrap the value in a struct" }
+            }
+            for i in 0u32..run.len {
+                let x = m.types.member(run, i)
+                members.push(Member { name: x.name.clone() ?? "member$i", offset: x.offset.to_u64(), ty: type_text(m, x.ty) })
+            }
+            .Uniform
+        }
+        .Storage { .. } => .Storage
+        .Handle if inner is .Image { dim: .D3, .. } => .Volume
+        .Handle if inner is .Image { dim: .D2, arrayed: false, class: .Depth { multi: false } } => .Depth
+        .Handle if inner is .Image { dim: .D2, arrayed: false, class: .Storage { format: .Rgba16Float, .. } } => .Storage2D(.Rgba16Float)
+        .Handle if inner is .Image { dim: .D2, arrayed: false, class: .Storage { format: .Rgba8Unorm, .. } } => .Storage2D(.Rgba8Unorm)
+        .Handle if inner is .Image { dim: .D2, arrayed: true, class: .Sampled { kind: .Float, multi: false } } => .TextureArray
+        .Handle if inner is .Image { dim: .D2, arrayed: false, class: .Sampled { kind: .Float, multi: false } } => .Texture
+        .Handle if inner is .Sampler { comparison: true } => .CompareSampler
+        .Handle if inner is .Sampler { .. } => .Sampler
+        _ => fail Error { code: .UnsupportedBinding, at: "$at.$name", message: "unsupported shader resource", fix: "remove the binding" }
+    }
+    let bytes: u64 = match inner {
+        .Array { stride, .. } => stride.to_u64()
+        _ => if g.space is .Handle { 0 } else { m.type_size(inner).to_u64() }
+    }
+    .Some(Slot { name, binding: place.binding, kind, bytes, members })
+}
+
+/// Lists the bindings each entry point reaches, which is what an automatic layout contains.
+priv fn reflect(m: bnaga.Module, info: bnaga.ModuleInfo) -> Vec<Entry> fails { Error } {
+    let out: Vec<Entry> = []
+    for i in 0..m.entry_points.len() {
+        let e = m.entry_points[i]
+        let slots: Vec<Slot> = []
+        for g in 0..m.globals.len() {
+            if info.entry_points[i].global_uses[g] == 0 { continue }
+            if slot_of(m, m.globals[g], e.name)? is .Some(s) { slots.push(s.clone()) }
+        }
+        out.push(Entry { name: e.name.clone(), stage: e.stage, workgroup: [e.workgroup_size.x, e.workgroup_size.y, e.workgroup_size.z], slots })
+    }
+    out
+}
+
+priv fn invalid(message: str) -> Error {
+    Error { code: .ShaderInvalid, at: "Device.shader", message: message.clone(), fix: "correct the first reported line" }
+}
+
+priv fn read_wgsl(source: str) -> (bnaga.Module, Vec<Entry>) fails { Error } {
+    let module = try { bnaga.parse_str(source)? } catch { e => fail invalid(e.emit_to_string(source)) }
+    let info = try { bnaga.validate(module, bnaga.ValidationOptions {})? } catch { e => fail invalid(e.emit_to_string(source)) }
+    let entries = reflect(module, info)?
+    (module, entries)
+}
+
+/// Compiles WGSL with the bounds checks WebGPU requires.
+pub fn Device.shader(mut d: Device, source: str) -> Shader needs { bgpu.Gpu } fails { Error } {
+    let (module, entries) = read_wgsl(source)?
+    let raw = d.gpu.create_shader_module_from_naga("shader", move module)
+    d.check("Device.shader")?
+    Shader { module: raw, entries }
+}
+
+/// Compiles WGSL without bounds, loop or division checks. The caller guarantees every index is in range.
+pub fn Device.shader_unchecked(mut d: Device, source: str) -> Shader needs { bgpu.Gpu, std.Unsafe } fails { Error } {
+    let (module, entries) = read_wgsl(source)?
+    let raw = d.gpu.create_shader_module_from_naga_trusted("shader", move module, bgpu_types.ShaderRuntimeChecks.unchecked())
+    d.check("Device.shader_unchecked")?
+    Shader { module: raw, entries }
+}
+
+fn Shader.entry(s: Shader, name: str) -> view Entry from { s } fails { Error } {
+    for e in s.entries { if e.name == name { return e } }
+    let names: Vec<str> = [e.name.clone() for e in s.entries]
+    fail Error { code: .EntryMissing, at: name.clone(), message: "the shader has no entry point '$name'", fix: "use one of: ${std.text.join(names, ", ")}" }
+}

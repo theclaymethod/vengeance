@@ -1,0 +1,220 @@
+/// Bindings by shader name: what the shader declared, what the caller passed, and the difference.
+namespace vgpu
+
+@derive(Eq, Show, Copy)
+pub enum Code {
+    NoDevice, NoTimestamps, ShaderInvalid, EntryMissing, UnsupportedBinding,
+    BindingMissing, BindingUnknown, BindingKind, BufferTooSmall,
+    FieldMissing, FieldUnknown, FieldType, WriteTooLarge, GpuRejected,
+}
+
+/// Every failure names the operation, the cause and the edit that resolves it.
+@derive(Eq, Show)
+pub struct Error { pub code: Code, pub at: str, pub message: str, pub fix: str }
+
+pub fn Error.text(e: Error) -> str { "${e.code} at ${e.at}: ${e.message}\n  fix: ${e.fix}" }
+
+@derive(Copy)
+pub struct Buffer { priv id: u64, priv raw: bgpu.Buffer, pub bytes: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Format { Rgba8Unorm, Rgba16Float }
+
+pub struct TargetDesc {
+    pub width: u32
+    pub height: u32
+    pub format: Format = .Rgba8Unorm
+    pub mips: u32 = 1
+    pub layers: u32 = 1
+    /// Allocate a persistent 4x attachment and resolve into the sampled texture.
+    pub msaa: bool = false
+}
+
+@derive(Copy)
+pub struct Target {
+    priv id: u64
+    priv texture: bgpu.Texture
+    priv color: bgpu.TextureView
+    priv multisample: Option<bgpu.TextureView>
+    priv level: u32
+    pub width: u32
+    pub height: u32
+    pub format: Format
+    pub mips: u32
+    pub layers: u32
+}
+
+pub struct SamplerDesc {
+    pub address_u: bgpu_types.AddressMode = .ClampToEdge
+    pub address_v: bgpu_types.AddressMode = .ClampToEdge
+    pub address_w: bgpu_types.AddressMode = .ClampToEdge
+    pub mag: bgpu_types.FilterMode = .Linear
+    pub min: bgpu_types.FilterMode = .Linear
+    pub mip: bgpu_types.MipmapFilterMode = .Linear
+    pub compare: Option<bgpu_types.CompareFunction> = .None
+    pub anisotropy: u16 = 1
+}
+
+@derive(Copy)
+pub struct Sampler { priv id: u64, priv raw: bgpu.Sampler, priv comparison: bool }
+
+/// A 32-bit float depth buffer. Depth is reversed: 1 at the near plane, 0 at the far plane and in the cleared sky.
+@derive(Copy)
+pub struct Depth { priv id: u64, priv texture_view: bgpu.TextureView, priv msaa: bool, pub width: u32, pub height: u32 }
+
+/// A 3D grid of filterable half-float RGBA cells, written by compute and sampled by later passes.
+@derive(Copy)
+pub struct Volume { priv id: u64, priv view_3d: bgpu.TextureView, pub width: u32, pub height: u32, pub depth: u32 }
+
+@derive(Copy)
+pub enum Value { F32(f32), U32(u32), I32(i32), Vec2(f32, f32), Vec3(f32, f32, f32), Vec4(f32, f32, f32, f32) }
+
+pub struct Field { pub name: str, pub value: Value }
+
+pub enum Resource { Buffer(Buffer), Texture(Target), Depth(Depth), Volume(Volume), LinearSampler, Sampler(Sampler), Uniform(Vec<Field>) }
+
+pub struct Bind { pub name: str, pub to: Resource }
+
+pub fn num(name: str, x: f32) -> Field { Field { name: name.clone(), value: .F32(x) } }
+pub fn uint(name: str, x: u32) -> Field { Field { name: name.clone(), value: .U32(x) } }
+pub fn int(name: str, x: i32) -> Field { Field { name: name.clone(), value: .I32(x) } }
+pub fn vec2(name: str, x: f32, y: f32) -> Field { Field { name: name.clone(), value: .Vec2(x, y) } }
+pub fn vec3(name: str, x: f32, y: f32, z: f32) -> Field { Field { name: name.clone(), value: .Vec3(x, y, z) } }
+pub fn vec4(name: str, x: f32, y: f32, z: f32, w: f32) -> Field { Field { name: name.clone(), value: .Vec4(x, y, z, w) } }
+
+pub fn storage(name: str, buffer: Buffer) -> Bind { Bind { name: name.clone(), to: .Buffer(buffer) } }
+/// The shader selects sampled 2D, array, or single-mip storage access.
+pub fn sampled(name: str, target: Target) -> Bind { Bind { name: name.clone(), to: .Texture(target) } }
+/// Binds a depth buffer as `texture_depth_2d`. A pass cannot read the depth it draws into.
+pub fn depth(name: str, d: Depth) -> Bind { Bind { name: name.clone(), to: .Depth(d) } }
+/// Binds a volume as either `texture_storage_3d<rgba16float, write>` or `texture_3d<f32>`, whichever the shader declares.
+pub fn volume(name: str, v: Volume) -> Bind { Bind { name: name.clone(), to: .Volume(v) } }
+pub fn sampler(name: str, value: Sampler) -> Bind { Bind { name: name.clone(), to: .Sampler(value) } }
+/// Binds the device's trilinear, edge-clamped sampler.
+pub fn linear(name: str) -> Bind { Bind { name: name.clone(), to: .LinearSampler } }
+pub fn uniform(name: str, fields: Vec<Field>) -> Bind { Bind { name: name.clone(), to: .Uniform(fields.clone()) } }
+
+priv struct Member { name: str, offset: u64, ty: str }
+
+@derive(Eq, Copy, Show)
+priv enum Kind { Uniform, Storage, Texture, Depth, Volume, Sampler, Storage2D(Format), TextureArray, CompareSampler }
+
+priv struct Slot { name: str, binding: u32, kind: Kind, bytes: u64, members: Vec<Member> }
+
+/// A binding whose uniform bytes are packed but not yet placed in the frame's uniform buffer.
+priv enum Payload { Buffer(Buffer), Texture(Target), Depth(Depth), Volume(Volume), LinearSampler, Sampler(Sampler), Bytes(Vec<u8>) }
+
+priv struct Resolved { binding: u32, payload: Payload }
+
+priv fn Value.ty(v: Value) -> str {
+    match v { .F32(_) => "f32", .U32(_) => "u32", .I32(_) => "i32", .Vec2(_, _) => "vec2f", .Vec3(_, _, _) => "vec3f", .Vec4(_, _, _, _) => "vec4f" }
+}
+
+priv fn put(mut out: Vec<u8>, at: u64, bits: u32) {
+    for i in 0..4 { out[at + i] = (bits >> (i * 8).to_u32()).to_u8() }
+}
+
+priv fn Value.write(v: Value, mut out: Vec<u8>, at: u64) {
+    let lanes: Vec<u32> = match v {
+        .F32(x) => [x.to_bits()]
+        .U32(x) => [x]
+        .I32(x) => [x.to_u32()]
+        .Vec2(x, y) => [x.to_bits(), y.to_bits()]
+        .Vec3(x, y, z) => [x.to_bits(), y.to_bits(), z.to_bits()]
+        .Vec4(x, y, z, w) => [x.to_bits(), y.to_bits(), z.to_bits(), w.to_bits()]
+    }
+    for i in 0..lanes.len() { put(mut out, at + i * 4, lanes[i]) }
+}
+
+priv fn slot_names(slots: Vec<Slot>) -> str { std.text.join([s.name.clone() for s in slots], ", ") }
+
+/// Lays `fields` out as the shader's struct, refusing missing, misspelled or mistyped members.
+priv fn pack_fields(slot: Slot, fields: Vec<Field>, at: str) -> Vec<u8> fails { Error } {
+    let out = Vec.filled<u8>(slot.bytes, 0)
+    for f in fields {
+        let known = false
+        for m in slot.members { if m.name == f.name { known = true } }
+        if !known {
+            let names: Vec<str> = [m.name.clone() for m in slot.members]
+            fail Error { code: .FieldUnknown, at: "$at.${slot.name}", message: "the shader struct has no member '${f.name}'", fix: "use one of: ${std.text.join(names, ", ")}" }
+        }
+    }
+    for m in slot.members {
+        let found = false
+        for f in fields {
+            if f.name != m.name { continue }
+            if f.value.ty() != m.ty {
+                fail Error { code: .FieldType, at: "$at.${slot.name}.${m.name}", message: "got ${f.value.ty()}, the shader declares ${m.ty}", fix: "pass a ${m.ty} value" }
+            }
+            f.value.write(mut out, m.offset)
+            found = true
+        }
+        if !found {
+            fail Error { code: .FieldMissing, at: "$at.${slot.name}", message: "member '${m.name}' was never set", fix: "add '${m.name}' (${m.ty}) to the uniform list" }
+        }
+    }
+    out
+}
+
+priv fn wrong_kind(s: Slot, at: str) -> Error {
+    let call = match s.kind {
+        .Uniform => "vgpu.uniform"
+        .Storage => "vgpu.storage"
+        .Texture => "vgpu.sampled"
+        .TextureArray => "vgpu.sampled with layers > 1"
+        .Storage2D(_) => "vgpu.sampled with a single matching mip"
+        .CompareSampler => "vgpu.sampler with compare"
+        .Depth => "vgpu.depth with single-sample depth"
+        .Volume => "vgpu.volume"
+        .Sampler => "vgpu.linear or vgpu.sampler without compare"
+    }
+    Error { code: .BindingKind, at: "$at.${s.name}", message: "the shader declares ${s.kind}", fix: "bind it with $call" }
+}
+
+/// Matches `binds` to `slots` by name. A pass either resolves completely or fails before encoding.
+priv fn resolve(slots: Vec<Slot>, binds: Vec<Bind>, at: str) -> Vec<Resolved> fails { Error } {
+    for b in binds {
+        let known = false
+        for s in slots { if s.name == b.name { known = true } }
+        if !known {
+            fail Error { code: .BindingUnknown, at: at.clone(), message: "the shader has no binding '${b.name}'", fix: "use one of: ${slot_names(slots)}" }
+        }
+    }
+    let out: Vec<Resolved> = []
+    for s in slots {
+        let found = false
+        for b in binds {
+            if b.name != s.name { continue }
+            let payload: Payload = match b.to {
+                .Buffer(buffer) if s.kind is .Storage => {
+                    if buffer.bytes < s.bytes {
+                        fail Error { code: .BufferTooSmall, at: "$at.${s.name}", message: "the buffer holds ${buffer.bytes} bytes, one element needs ${s.bytes}", fix: "allocate at least ${s.bytes} bytes" }
+                    }
+                    .Buffer(buffer)
+                }
+                .Texture(t) => {
+                    let valid = match s.kind {
+                        .Texture => t.layers == 1
+                        .TextureArray => t.layers > 1
+                        .Storage2D(format) => t.layers == 1 && t.mips == 1 && t.format == format
+                        _ => false
+                    }
+                    if !valid { fail wrong_kind(s, at) }
+                    .Texture(t)
+                }
+                .Depth(d) if s.kind is .Depth && !d.msaa => .Depth(d)
+                .Volume(v) if s.kind is .Volume => .Volume(v)
+                .LinearSampler if s.kind is .Sampler => .LinearSampler
+                .Sampler(v) if (s.kind is .Sampler && !v.comparison) || (s.kind is .CompareSampler && v.comparison) => .Sampler(v)
+                .Uniform(fields) if s.kind is .Uniform => .Bytes(pack_fields(s, fields, at)?)
+                _ => fail wrong_kind(s, at)
+            }
+            out.push(Resolved { binding: s.binding, payload })
+            found = true
+        }
+        if !found {
+            fail Error { code: .BindingMissing, at: at.clone(), message: "'${s.name}' was never bound", fix: "add '${s.name}' to bind, expected: ${slot_names(slots)}" }
+        }
+    }
+    out
+}

@@ -82,12 +82,15 @@
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/statue"
     },
     {
-      "id": "metropolis",
-      "title": "Metropolis",
+      "id": "slop-city",
+      "title": "Slop City",
       "summary": "Drive or web-swing down a 182-metre avenue through rain, fog, neon and noir.",
       "alt": "A car waits at a wet intersection under a blood-red skyline and amber theatre signs.",
-      "thumb": "./examples/thumbs/metropolis.webp",
-      "still": "Metropolis runs from its own checkout, so this is a still from the WebGPU build.",
+      "thumb": "./examples/thumbs/slop-city.webp",
+      "embed": "./examples/slop-city/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/slop-city",
+      "requires": "./examples/slop-city/materials.bin",
+      "setup": "Bake the street materials first. The steps are in its source.",
       "credits": [
         {
           "before": "From a project modelled on ",
@@ -95,6 +98,15 @@
           "url": "https://github.com/vercel-labs/vgpu"
         }
       ]
+    },
+    {
+      "id": "maverick",
+      "title": "Maverick",
+      "summary": "Dive a Super Hornet into a canyon, light the burners and climb out through the clouds.",
+      "alt": "A grey fighter jet on afterburner heads into a snow-streaked red rock canyon.",
+      "thumb": "./examples/thumbs/maverick.webp",
+      "embed": "./examples/maverick/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/maverick"
     },
     {
       "id": "velvet-silk",

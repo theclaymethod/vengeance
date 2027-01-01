@@ -1,0 +1,361 @@
+import { shutterControls } from './shutter.js'
+import { Swing, facades } from './swing.js'
+import { Water, dt } from './water.js'
+import { replan } from './urban.js'
+import { renderer, reflectionBytes } from './gpu.js'
+const $ = (q) => document.querySelector(q)
+const modes = [...document.querySelectorAll('nav button')]
+const keys = new Set()
+const options = new URLSearchParams(location.search)
+const seed = options.get('seed')
+let playerSeed = /^\d+$/.test(seed) ? Number(seed) >>> 0 : 777
+const startZ = -468,
+  endZ = -286
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
+const ramp = (t) => Math.max(0, Math.min(3, t, 14 - t))
+function travel(t) {
+  const r = ramp(t)
+  const m = t < 3 || t > 11 ? (4 * r * r) / 3 : 8 * Math.min(t, 14 - t) - 12
+  return t < 7 ? m : 88 - m
+}
+class Drive {
+  constructor(data, weather, auto) {
+    this.weather = weather
+    const mode = [0, 1, 2, 1, 0, 1, 1][weather]
+    this.mode = mode
+    this.auto = auto
+    this.water = new Water(mode)
+    this.time = this.yaw = this.speed = this.tick = 0
+    this.x = 1.65
+    this.z = startZ
+    this.data = new Float32Array(data)
+    this.instances = new Float32Array(this.data.length + 8)
+    this.codes = new Uint32Array(this.instances.buffer)
+    this.codes.set(new Uint32Array(data))
+    this.spray = new Float32Array(16384 * 4)
+    this.n = 0
+    for (let i = 0; i < this.data.length; i += 8) {
+      if (this.data[i + 5] === 0) this.water.parked(this.data[i], this.data[i + 2])
+    }
+    this.traffic()
+  }
+  tires(x, z, v, cross = false) {
+    if (!this.mode || !v || Math.abs(x) > 10) return
+    for (const side of [-0.88, 0.88])
+      for (const axle of [-1.43, 1.43])
+        this.water.tire(x + (cross ? axle : side), z + (cross ? side : axle), v, cross)
+  }
+  traffic() {
+    const a = this.instances,
+      src = this.data
+    for (let i = 0; i < src.length; i += 8) {
+      const dir = src[i + 3],
+        kind = src[i + 5],
+        cross = kind === 2
+      const t = (this.time % 28) - (cross ? 14 : 0)
+      const distance = travel(t) + 88 * Math.floor(this.time / 28)
+      const d = kind ? distance * (cross ? 108 / 88 : 1) : 0
+      const x = (a[i] = src[i] + (cross ? dir * d : 0))
+      const z = (a[i + 2] = src[i + 2] + (cross ? 0 : dir * d))
+      a[i + 3] = cross ? (dir * Math.PI) / 2 : dir === 1 ? 0 : Math.PI
+      a[i + 4] = src[i + 4]
+      a[i + 5] = d / 0.344
+      this.codes[i + 6] = kind && (t <= 0.3 || t > 11) ? 1 : 0
+      if (kind) this.tires(x, z, ((ramp(t) * 8) / 3) * (cross ? 108 / 88 : 1), cross)
+    }
+    const j = src.length
+    a.set([this.x, 0, this.z, this.yaw, 0.22, (this.z - startZ) / 0.344], j)
+    this.codes[j + 6] = +this.brake
+    this.codes[j + 7] = playerSeed
+  }
+  step() {
+    if (this.finished) return
+    this.time = ++this.tick * (this.swing ? dt / 2 : dt)
+    if (this.swing) {
+      this.swing.step(dt / 2, keys, this.instances)
+      this.traffic()
+      if (this.tick % 2 === 0) this.water.advance()
+      this.finished = this.swing.p[2] >= endZ
+    } else {
+      const axis = (pos, neg) => +keys.has(pos) - keys.has(neg)
+      this.brake = keys.has('ArrowDown')
+      const gas = this.auto || keys.has('ArrowUp')
+      const steer = this.auto ? 0.16 * Math.sin(this.time * 1.95) : axis('ArrowRight', 'ArrowLeft')
+      this.yaw += (steer * 0.37 - this.yaw) * 0.21
+      const depth = this.water.a.h[this.water.index(this.x, this.z)] || 0
+      const acceleration = this.brake ? -10 : gas ? 5 : -2.2
+      // Replay uses cruise control for matched poses. Manual throttle feels water drag.
+      this.speed = clamp(
+        this.speed + dt * (acceleration - (this.auto ? 0 : depth * this.speed * 2)),
+        0,
+        14,
+      )
+      let x = clamp(this.x + Math.sin(this.yaw) * this.speed * dt, -5.5, 5.5)
+      let z = this.z + Math.cos(this.yaw) * this.speed * dt
+      for (let i = 0; i < this.data.length; i += 8) {
+        const cross = this.data[i + 5] === 2
+        const dx = Math.abs(this.instances[i] - x),
+          dz = this.instances[i + 2] - z
+        if (dx < (cross ? 3.35 : 2.02) && Math.abs(dz) < (cross ? 3.45 : 4.78)) {
+          x = this.x
+          if (dz > 0) {
+            z = this.z
+            this.speed = 0
+          }
+        }
+      }
+      this.x = x
+      this.z = Math.min(z, endZ)
+      this.traffic()
+      this.tires(this.x, this.z, this.speed)
+      this.water.advance()
+      this.finished = this.z >= endZ
+      if (this.finished) this.speed = 0
+    }
+    this.n = 0
+    const add = (x, y, z, r) => {
+      if (this.n < 16384) this.spray.set([x, y, z, r], 4 * this.n++)
+    }
+    for (const d of this.water.drops) add(d.x, d.y, d.z, 0.016 + 0.009 * d.y)
+    if (this.mode === 1)
+      for (let i = 0; i < 6200; i++) {
+        const h = (i * 0.61803399 + this.time * (.78 + .38 * ((i * .75487766) % 1))) % 1
+        add(
+          (this.swing?.p[0] ?? this.x) + ((i * 17.732155) % 30) - 15 + 2.3 * h,
+          (this.swing?.p[1] ?? 0) + 19 * (1 - h) - (this.swing ? 6 : 0),
+          (this.swing?.p[2] ?? this.z) - 6 + ((i * 13.758) % 37),
+          -1,
+        )
+      }
+  }
+}
+let stopped = false
+function fail(e) {
+  stopped = true
+  $('main').hidden = true
+  $('#msg').hidden = false
+  $('#msg').textContent = e.message
+  console.error(e)
+}
+async function run() {
+  shutterControls()
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
+  if (!adapter) throw Error('WebGPU required')
+  const device = await adapter.requestDevice()
+  device.onuncapturederror = (e) => fail(e.error)
+  device.lost.then((e) => fail(Error(e.message || 'GPU disconnected. Reload to resume.')))
+  const baking = options.has('measure') && options.has('probe')
+  const optional = new Map([
+    ['avenue.bin', [0, 1, 2, 4]],
+    ['night.bin', [3]],
+    ['signs.png', [5, 6]],
+    ['neon.bin', [5]],
+    ['noir.bin', [6]],
+  ])
+  const missing = []
+  async function load(path) {
+    if (baking && path.endsWith('.bin') && path !== 'materials.bin') return null
+    const r = await fetch(path, optional.has(path) ? { signal: AbortSignal.timeout(12000) } : {})
+    if (!r.ok) throw Error('Could not load ' + path + ' (' + r.status + ')')
+    if (path === 'signs.png') return createImageBitmap(await r.blob(), { colorSpaceConversion: 'none' })
+    return path === 'drive.wgsl' ? r.text() : r.arrayBuffer()
+  }
+  const [grid, shader, materials, day, night, signs, neon, noir] = await Promise.all(
+    ['avenue', 'drive.wgsl', 'materials.bin', ...optional.keys()].map(async path => {
+      try {
+        const asset = await load(path)
+        if (optional.has(path) && path.endsWith('.bin') && !baking && asset.byteLength !== reflectionBytes)
+          throw Error('Invalid reflection field ' + path)
+        return asset
+      } catch (error) {
+        if (baking || !optional.has(path))
+          throw Error('Could not load ' + path + '. Reload to retry.', { cause: error })
+        console.warn(path, error)
+        missing.push(path)
+        for (const i of optional.get(path)) modes[i].disabled = true
+        return null
+      }
+    }),
+  )
+  if (missing.length) {
+    if (modes.every(b => b.disabled)) throw Error('No city lighting loaded. Reload to retry.')
+    const names = new Intl.ListFormat('en').format(modes.filter(b => b.disabled).map(b => b.textContent))
+    $('#unavailable').textContent = names + ' unavailable. Reload to retry ' + missing.join(', ') + '.'
+    $('#unavailable').hidden = false
+  }
+  const fields = [day, night, neon, noir]
+  const pack = replan(grid)
+  const { draw, carData, nextBody } = await renderer($('canvas'), device, pack, shader, materials, signs, fields)
+  const walls = facades(pack)
+  let s,
+    last = 0,
+    debt = 0
+  const action = $('#action')
+  const hint = $('#hint').textContent
+  const gas = $('[data-key="ArrowUp"]')
+  const brake = $('[data-key="ArrowDown"]')
+  function swingMode(active) {
+    keys.clear()
+    s.swing = active ? new Swing(s, walls) : null
+    s.tick = Math.round(s.time / (active ? dt / 2 : dt))
+    if (active) {
+      s.speed = 0
+      s.brake = true
+    }
+    s.finished = false
+    $('#swing').textContent = active ? 'Back to car' : 'Swing'
+    $('#car').hidden = active
+    gas.dataset.key = active ? 'Space' : 'ArrowUp'
+    gas.textContent = active ? 'Web' : 'Gas'
+    brake.textContent = active ? 'Dive' : 'Brake'
+    $('#hint').textContent = active
+      ? 'Hold Space to swing · Release to fly · A/D steer · S dive · W pump'
+      : hint
+  }
+  function reset(mode, auto = true, swinging = !!s?.swing) {
+    if (modes[mode]?.disabled) mode = modes.findIndex(b => !b.disabled)
+    s = new Drive(carData, mode, auto)
+    swingMode(swinging)
+    keys.clear()
+    debt = last = 0
+    modes.forEach((b, i) => b.setAttribute('aria-pressed', i === mode))
+  }
+  function show() {
+    draw(s)
+    if (s.swing) {
+      $('output').value = Math.round(Math.hypot(...s.swing.v) * 3.6) + ' km/h'
+      $('#distance').textContent = s.finished
+        ? 'Finish'
+        : Math.ceil(endZ - s.swing.p[2]) + ' m left'
+      action.textContent = 'Replay'
+      return
+    }
+    $('output').value = Math.round(s.speed * 3.6) + ' km/h'
+    $('#distance').textContent = s.finished ? 'Finish' : Math.ceil(endZ - s.z) + ' m left'
+    action.textContent = s.auto && !s.finished ? 'Drive' : 'Replay'
+  }
+  const manual = () => {
+    if (s.finished) reset(s.weather, false)
+    s.auto = false
+  }
+  modes.forEach((b, i) => (b.onclick = () => reset(i)))
+  $('#swing').onclick = () => {
+    if (s.finished && !s.swing) reset(s.weather)
+    swingMode(!s.swing)
+    show()
+    $('#swing').blur()
+  }
+  $('#car').onclick = () => {
+    const model = nextBody()
+    playerSeed = (Math.imul(playerSeed, 1664525) + 1013904223) >>> 0
+    s.codes[s.codes.length - 1] = playerSeed
+    const url = new URL(location.href)
+    url.searchParams.set('car', model)
+    url.searchParams.set('seed', playerSeed)
+    history.replaceState(null, '', url)
+    show()
+  }
+  action.onclick = () => (!s.swing && s.auto && !s.finished ? manual() : reset(s.weather))
+  const key = (e) =>
+    ({ KeyW: 'ArrowUp', KeyS: 'ArrowDown', KeyA: 'ArrowLeft', KeyD: 'ArrowRight' })[e.code] ||
+    e.code
+  onkeydown = (e) => {
+    if (e.key === 'Escape' && $('#camera').open) {
+      $('#camera').open = false
+      document.activeElement.blur()
+      return
+    }
+    if (e.target.closest?.('details') && ($('#camera').open || e.code === 'Space')) return
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    if (e.code === 'KeyR') reset(s.weather)
+    if (e.code === 'Space' && e.target.tagName === 'BUTTON') return
+    if (e.code === 'Space') {
+      e.preventDefault()
+      if (e.repeat) return
+      if (!s.swing) $('#swing').click()
+      if (s.finished) reset(s.weather)
+      s.swing.auto = false
+      keys.add('Space')
+    }
+    if (key(e).startsWith('Arrow')) {
+      e.preventDefault()
+      if (!s.swing) manual()
+      keys.add(key(e))
+    }
+  }
+  document.addEventListener('pointerdown', (event) => {
+    if (!event.target.closest('details')) $('#camera').open = false
+  })
+  $('#camera').ontoggle = () => {
+    if (!$('#camera').open && $('#camera').contains(document.activeElement)) document.activeElement.blur()
+  }
+  onkeyup = (e) => keys.delete(key(e))
+  onblur = () => keys.clear()
+  for (const b of document.querySelectorAll('[data-key]')) {
+    b.onpointerdown = (e) => {
+      b.setPointerCapture(e.pointerId)
+      if (!s.swing) manual()
+      if (s.swing && b.dataset.key === 'Space') {
+        if (s.finished) reset(s.weather)
+        s.swing.auto = false
+      }
+      keys.add(b.dataset.key)
+    }
+    b.onlostpointercapture = () => keys.delete(b.dataset.key)
+  }
+  // Keep the playfield ready for Space after a pointer presses a control.
+  for (const button of document.querySelectorAll('button')) {
+    button.addEventListener('click', (e) => {
+      if (e.detail) button.blur()
+    })
+  }
+  const initial = { dry: 0, rain: 1, pool: 2, night: 3, fog: 4, neon: 5, noir: 6 }[options.get('road')]
+  reset(Number.isInteger(initial) ? initial : 2, true, options.has('swing'))
+  show()
+  await device.queue.onSubmittedWorkDone()
+  if (stopped) return
+  $('#msg').hidden = true
+  $('main').hidden = false
+  if (options.has('measure')) {
+    window.drive = {
+      reset,
+      show,
+      get state() {
+        return s
+      },
+      done: () => device.queue.onSubmittedWorkDone(),
+      cold: performance.now(),
+    }
+    return
+  }
+  document.addEventListener('visibilitychange', () => {
+    last = 0
+    keys.clear()
+  })
+  let lastFrame, lastTick
+  async function frame(t) {
+    if (stopped) return
+    debt += last ? Math.min(0.12, (t - last) / 1000) : 0
+    last = t
+    const changed = lastFrame !== s || lastTick !== s.tick
+    const interval = s.swing ? dt / 2 : dt
+    while (debt >= interval) {
+      s.step()
+      debt -= interval
+    }
+    if (
+      changed ||
+      lastTick !== s.tick ||
+      innerWidth * devicePixelRatio !== $('canvas').width ||
+      innerHeight * devicePixelRatio !== $('canvas').height
+    ) {
+      show()
+      lastFrame = s
+      lastTick = s.tick
+    }
+    await device.queue.onSubmittedWorkDone()
+    requestAnimationFrame((t) => frame(t).catch(fail))
+  }
+  requestAnimationFrame((t) => frame(t).catch(fail))
+}
+run().catch(fail)

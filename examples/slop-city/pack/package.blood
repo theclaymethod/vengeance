@@ -1,0 +1,5 @@
+Package {
+    name: "metro"
+    entry: "metro.main"
+    src: "."
+}

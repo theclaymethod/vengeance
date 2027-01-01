@@ -1,0 +1,67 @@
+# Slop City
+
+A WebGPU drive down a 182 m avenue. From the Relic root
+
+```sh
+python3 -m http.server 17907 --bind 127.0.0.1
+```
+
+Open [Slop City](http://127.0.0.1:17907/examples/slop-city/).
+
+## Set up
+
+`materials.bin` is 8,393,784 bytes and is not committed. Bake it on Apple Silicon with MLX and NumPy.
+
+```sh
+uv run --with mlx --with numpy python examples/slop-city/materials.py
+```
+
+`avenue` is the committed corridor cut from the seed 3107 city pack. Regenerate it only after changing [the Blood generator](pack/main.blood) or [the vehicle mesh](mesh.cpp). It needs Blood 0.0.30, Xcode Clang and about 3 GB in `.scratch`.
+
+```sh
+python3 examples/slop-city/prepare.py
+```
+
+## Drive
+
+Choose Dry, Rain, Puddles, Night rain, Fog, Neon or Noir to replay the same 182 m drive through two junctions. Press Drive or steer to take over. Use WASD, arrows or the touch pedals and steering buttons. R replays the current weather. Manual acceleration includes water drag. The replay holds the same speed profile in all seven modes for comparison. Night rain uses the rain simulation, a separate nighttime reflection field, moving headlight and brake-light pools, and live wet-road reflections. Fog uses dry-road handling.
+
+The browser replans the packed grid into neighborhoods when it loads. The drive passes walk-ups and corner shops, a garden court, an arcaded transit hall with a clock tower facing a sunken plaza, then a park with a pond before downtown. Courtyard blocks, long slabs, brownstone rows, stepped and brutalist towers, a spire and twin towers vary the skyline. Edit the block table in [urban.js](urban.js) to change a district, then regenerate all four reflection fields. Trees, swing anchors and both alternate skylines follow the new layout.
+
+Choose **Neon** (`?road=neon`) for stacked Japanese signs, cantilevered towers and elevated crossings. **Noir** (`?road=noir`) uses stepped crowns, amber marquees, black wet asphalt and a low ember at the end of the avenue. Both use rain physics and the same attachment walls. The additional architecture is visual scenery.
+
+Shops, a cinema, a hotel, the terminal, kiosks and bus shelters line the route. The `businesses` and `leases` tables in [signage.js](signage.js) set each tenant's name, trade, awning, signs and position. All names are invented. Some shops stay dark in Noir. To add lettering, edit [signs.py](signs.py) and run `uv run --with pillow python examples/slop-city/signs.py` on macOS. It uses system fonts and writes both `signs.png` and its index, `signs.json`. If `signs.png` fails to load, Neon and Noir are disabled and the other modes show painted signs without words. [people.js](people.js) places the pedestrians, who stay on the pavement and do not collide with anything. Regenerate all four reflection fields after changing shops or signs.
+
+Choose **Swing** to launch from the car and automatically chain lines between building façades. Hold **Space** (touch **Web**) to take over, release to coast and tuck, and hold again to catch the next wall. A/D steer, W pumps and S dives. **Back to car** returns to the parked vehicle. Use `?swing` to start in the air.
+
+The swing follows the same 182 m corridor. Two 120 Hz physics substeps per 60 Hz pose update preserve tangential velocity when the line tightens. The lock ranks reachable façades by heading, steering input, distance and height. It checks the cable against building volumes and keeps the chosen point fixed until release. A spring and damper apply tension along the line, with powered take-up for low catches. The chase camera trails acceleration and banks under load. Speed widens the lens and adds peripheral blur and a vignette. The system reduced-motion setting disables these camera effects. The character uses two-link arm and leg solutions, velocity-driven lean, a procedural tuck and a trailing scarf. The street bounds and approximate vehicle roofs constrain movement. There is no free-roaming building collision or cable wrapping.
+
+Open **Camera** to adjust motion blur, focus and bloom. The default retains the original speed effect while swinging. Off (0°), Crisp (90°), Cinematic (180°), Smooth (270°), Full (360°) and custom angles replace it. For example, open `/examples/slop-city/?road=neon&shutter=180`. The shutter exposes `angle / (360 × frame rate)` seconds of the last simulated frame interval. Reduced motion disables both motion effects. Optics are off by default.
+
+For a scripted moving shot, set these values before drawing. Distances are camera-space metres. Aperture is an artistic blur multiplier from 0 to 16.
+
+```js
+window.shutterAngle = 180 // 0 disables motion blur, undefined restores the default
+const lens = window.cinema_post
+lens.dof('follow', 4) // track the car or swinging subject
+lens.bloom(0.72, 0.45) // threshold 0–1, intensity 0–2
+lens.grade({ exposure: 0.15, vignette: 0.2, grain: 0.04 })
+```
+
+Use `lens.dof([x, y, z], 4)` to track a world point or `lens.dof(25, 4)` for a fixed plane. `lens.rack_focus(6, 90, 0.2, 0.8)` pulls focus between those distances over the middle 60% of the drive. `lens.shot(t)` overrides route progress with normalized shot time, and `lens.shot(null)` restores the route clock. Calling `dof` cancels the pull. `lens.reset()` invalidates motion history for a manual cut. Reset the optics with `lens.dof(8, 0)`, `lens.bloom(0.72, 0)` and `lens.grade()`.
+
+WebGPU reconstructs positions from the main depth buffer, applies the previous camera and rigid traffic poses, and rejects samples across depth and object boundaries. It preserves the rig, cable and player car during motion blur. All filtering precedes the HTML controls. The single-frame approximation caps trails at 64 pixels and defocus at 19 pixels. It cannot reveal occluded surfaces or recover independent motion in reflections, wheels, rain or leaves. Bloom uses the resolved display colors. In measurement mode, inspect `drive.state.shutterSeconds`, `shutterHistoryValid` and `focusDistance` after drawing.
+
+This street view draws a subset of the city with a WebGPU material pass, 4× MSAA, one shadow map and wet-only half-resolution planar reflections. It uses the Blood city pack, wheel geometry and signal timing. Traffic follows scripted lanes. Contact with another car limits forward travel, with no rigid-body crash model.
+
+Use **Next car** to cycle through fastback, saloon, hatch and touring bodies without restarting. The URL records the current model and seed, for example `?car=saloon&seed=221`. The seed varies width, roof height, rake, overhang, paint, finish and wheels. Traffic uses the same generator.
+
+The WebGPU avenue grows trees from the city pack’s trunk positions. Each seed controls branching, crown shape, leaf distribution and color. The renderer builds four twig textures at startup and uses the same wind motion for the main camera, shadow map and wet reflections.
+
+Brick, limestone, cast concrete, paving, asphalt and window glass use neural textures. Run `python3 examples/slop-city/materials.py` with MLX and NumPy to regenerate `materials.bin` from seamless procedural examples. Each material has its own 4 → 16 → 8 decoder. WebGPU expands the learned codes at startup into ten mip levels starting at 512 × 512 with color, two surface slopes, roughness, occlusion and deposits. Storefronts, signs and awnings draw in their own pipelines, so their shading does not slow the rest of the city. Each window traces a shallow room with stock, a counter and staff. After changing the materials, regenerate the reflection field below.
+
+Paint and glass sample a baked field along the 182 m route. A small neural decoder reconstructs sharp and soft reflections from four channels per sample. This captures static surroundings including the sky overhead. For nearby traffic, the shader traces a single reflected ray against simplified bodies and sloped cabins from the live vehicle stream. It uses the closest hit, fades it out between 9 and 13 m, and keeps the baked field beyond that. The wet road still reflects the full vehicle meshes. To regenerate [the field](avenue.bin) for a different city pack, run `python3 examples/slop-city/reflections.py` with the Relic root served on port 17907, Chrome installed and MLX, NumPy, Pillow and Playwright available. Pass `--url` for a custom port. Repeat with `--night` to regenerate `night.bin`. Use `--district neon` and `--district noir` for the two alternate skylines. The game loads all four fields and switches the active decoder when the lighting changes.
+
+The street plan and joint-first weathering take inspiration from [maxliebscher/GroundsJS](https://github.com/maxliebscher/GroundsJS) (Apache-2.0). The avenue falls 2% from its crown into gutter strips with recessed inlets. The inlets collect water in the closed simulation. A camera-centred 192 × 320 RG8 texture carries swept tire paths and expanding rain rings over a static far surface. The WGSL shader uses the same surface labels to place grit, wear and damp edges.
+
+The CPU advances paired water buffers at 30 Hz on a 68 × 896 grid of 25 cm cells. Moving tires push water across cell faces. Parked tire patches and the grid perimeter block flux. A five-unit ReLU fit estimates hydrostatic pressure with a residual capped at 4% of analytic pressure. Upwind transfers debit and credit the same volume and limit each face to 24% of its donor depth. Spray follows the velocity field as visual tracers, without removing liquid. The GPU samples depth, slope and foam for the road.

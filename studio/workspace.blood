@@ -1,0 +1,9 @@
+Workspace {
+    toolchain: "0.0.30",
+    members: [
+        "pkg/*",
+        ".scratch/refs/bgpu/pkg/bgpu", ".scratch/refs/bgpu/pkg/bgpu-core", ".scratch/refs/bgpu/pkg/bgpu-types",
+        ".scratch/refs/bgpu/pkg/bgpu-hal", ".scratch/refs/bgpu/pkg/bgpu-metal", ".scratch/refs/bgpu/pkg/bgpu-vk",
+        ".scratch/refs/bgpu/pkg/bgpu-d3d12", ".scratch/refs/bgpu/pkg/bgpu-gl", ".scratch/refs/bgpu/pkg/bnaga",
+    ]
+}

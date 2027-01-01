@@ -1,0 +1,1297 @@
+import { fight, patrol, trigger, geometry } from './combat.js'
+import { sight } from './hud.js'
+import { createEngine } from './audio.js'
+import { hornet } from './hornet.js'
+import { felon, formation } from './bandit.js'
+
+const canvas = document.querySelector('canvas'),
+  hud = document.querySelector('output')
+const LOOP = 2000 * Math.PI,
+  MISSION = LOOP / 3,
+  ROWS = 431,
+  COLUMNS = 481,
+  MAP = [2048, 3072],
+  HIGH = 500,
+  LOW = 42
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
+const mod = (x, n) => x - Math.floor(x / n) * n
+const path = (z) => 92 * Math.sin(z * 0.004) + 49 * Math.sin(z * 0.007 + 1)
+const slope = (z) =>
+  0.368 * Math.cos(z * 0.004) + 0.343 * Math.cos(z * 0.007 + 1)
+const ramp = (x) => {
+  const t = clamp(x, 0, 1)
+  return t * t * t * (t * (t * 6 - 15) + 10)
+}
+// High dive, canyon run, pull-up through the cloud bank, repeat.
+function profile(z) {
+  const m = mod(z, MISSION)
+  return (
+    LOW +
+    (HIGH - LOW) * (1 - ramp(m / 560) + ramp((m - 850) / 600)) +
+    3 * Math.sin((z * Math.PI * 22) / MISSION)
+  )
+}
+const add = (a, b, s = 1) => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const unit = (a) => {
+  const l = Math.hypot(...a) || 1
+  return [a[0] / l, a[1] / l, a[2] / l]
+}
+const cross = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+]
+const heading = (yaw, pitch) => [
+  Math.sin(yaw) * Math.cos(pitch),
+  Math.sin(pitch),
+  Math.cos(yaw) * Math.cos(pitch),
+]
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+let yoke = null
+const keys = new Set(),
+  pointers = new Map()
+const emitters = [
+  { at: [-6.66, 0.06, -2.5], width: [0.07, 1.5], lex: false },
+  { at: [6.66, 0.06, -2.5], width: [0.07, 1.5], lex: false },
+  { at: [-2.05, 0.42, 1.5], width: [0.16, 1.9], lex: true },
+  { at: [2.05, 0.42, 1.5], width: [0.16, 1.9], lex: true },
+]
+const TRAIL = 34
+const SHEET = [10, 12, 4]
+const wake = new Float32Array(64 * 4)
+const S = {}
+let stick = [0, 0],
+  ground = () => 0,
+  engine,
+  muted = false
+
+const vertical = [0, 1, 0]
+const reject = (v, normal) => unit(add(v, normal, -dot(v, normal)))
+const rotate = (v, tangent, angle) =>
+  add(
+    v.map((x) => x * Math.cos(angle)),
+    tangent,
+    Math.sin(angle),
+  )
+
+// The opening fly-through is also the deterministic replay track.
+function route(z) {
+  return unit([slope(z), (profile(z + 1) - profile(z - 1)) / 2, 1])
+}
+
+function reset(at = 40) {
+  const z = at - 200
+  Object.assign(S, {
+    z,
+    distance: 0,
+    x: path(z),
+    y: profile(z),
+    direction: route(z),
+    right: unit(cross(vertical, route(z))),
+    pitchRate: 0,
+    rollRate: 0,
+    yawRate: 0,
+    aoa: 0,
+    roll: 0,
+    pitch: 0,
+    yaw: 0,
+    throttle: 0.78,
+    speed: 270,
+    boost: 0,
+    g: 1,
+    time: 0,
+    auto: true,
+    tour: true,
+    gcas: S.gcas ?? true,
+    recovery: 0,
+    recovering: false,
+    warning: false,
+    impact: false,
+    surf: [0, 0, 0, 0],
+    trails: emitters.map(() => []),
+    boom: null,
+    boomVelocity: null,
+    cameraRight: null,
+    pull: [0, 0],
+    kick: [0, 0],
+  })
+  S.combat = null
+  wake.fill(0)
+  while (S.z < at) step(1 / 60)
+  S.time = 0
+  S.combat = patrol(Math.floor(S.z / MISSION) * MISSION, path)
+}
+
+function basis() {
+  const up = cross(S.direction, S.right)
+  const nose = rotate(S.direction, up, S.aoa)
+  return [S.right, cross(nose, S.right), nose]
+}
+
+function manual() {
+  if (S.tour) {
+    S.pitchRate = clamp(S.pitchRate, -0.2, 0.3)
+    S.rollRate = clamp(S.rollRate, -1, 1)
+  }
+  S.auto = S.tour = false
+}
+
+function togglePilot() {
+  if (S.impact) return reset()
+  if (S.auto) return manual()
+  S.auto = true
+  S.hold = S.y
+}
+
+function toggleSafety() {
+  S.gcas = !S.gcas
+}
+
+// Probe the actual velocity vector. Allow for the distance lost while
+// arresting a descent, even if the aircraft is inverted.
+function terrain(dt) {
+  const f = S.direction
+  let hit = Infinity
+  for (let i = 1; i <= 48; i++) {
+    const d = (S.speed * i) / 32
+    if (S.y + f[1] * d < ground(S.x + f[0] * d, S.z + f[2] * d) + 9) {
+      hit = i / 32
+      break
+    }
+  }
+  const deadline = 0.32 + (Math.max(0, -f[1]) * S.speed) / 155
+  // Stay engaged until the nose clears the hazard. Separate entry and
+  // exit thresholds prevent a sustained stick input from pulsing the assist.
+  S.recovering =
+    S.gcas &&
+    (hit < deadline ||
+      (S.recovering && (hit < deadline + 0.22 || f[1] < 0.015)))
+  S.recovery +=
+    (Number(S.recovering) - S.recovery) *
+    (1 - Math.exp(-dt * (S.recovering ? 19 : 4)))
+  S.warning = hit < 1.5 || S.recovery > 0.08
+}
+
+function fly(dt, axis, ease) {
+  terrain(dt)
+  const f = S.direction,
+    r = S.right,
+    u = cross(f, r)
+  const authority = clamp(S.speed / 210, 0.32, 1) * Math.min(1, 300 / S.speed)
+  const bank = Math.atan2(-r[1], u[1])
+  const roll = S.auto
+    ? clamp(-bank * 1.7, -1, 1)
+    : clamp(
+        axis('KeyD', 'KeyA') + axis('ArrowRight', 'ArrowLeft') + stick[0],
+        -1,
+        1,
+      )
+  const pitch = S.auto
+    ? clamp(((S.hold - S.y) * 0.003 - f[1]) * 3, -1, 1) * u[1]
+    : clamp(
+        axis('KeyS', 'KeyW') + axis('ArrowUp', 'ArrowDown') + stick[1],
+        -1,
+        1,
+      )
+  const rudder = axis('KeyE', 'KeyQ')
+  const maxPitch = Math.min(0.66 * authority, 82 / S.speed)
+  S.rollRate += (roll * 2.55 * authority - S.rollRate) * ease(9)
+  S.pitchRate +=
+    (pitch * maxPitch * (pitch < 0 ? 0.68 : 1) - S.pitchRate) * ease(7)
+  S.yawRate += (rudder * 0.28 * authority - S.yawRate) * ease(6)
+  // Integrate in the aircraft frame, then re-orthogonalize. No Euler
+  // angle limits or horizon reference is needed to go over the top.
+  const turn = (-r[1] * 9.81) / (S.speed * Math.max(0.32, u[1]))
+  let delta = add(
+    u.map((v) => v * S.pitchRate),
+    r,
+    S.yawRate,
+  )
+  delta = add(delta, cross(vertical, f), turn)
+  const rescue = S.recovery
+  const escape = add(vertical, f, -f[1])
+  delta = add(
+    delta.map((v) => v * (1 - rescue)),
+    Math.hypot(...escape) > 0.01 ? unit(escape) : u,
+    (rescue * 102) / S.speed,
+  )
+  S.direction = unit(add(f, delta, dt))
+  S.right = reject(rotate(r, u, -S.rollRate * dt), S.direction)
+  const load = u[1] + (dot(delta, u) * S.speed) / 9.81
+  S.g += (load - S.g) * ease(6)
+  S.aoa +=
+    (clamp((load - 1) * 0.011 * (255 / S.speed) ** 2, -0.08, 0.17) - S.aoa) *
+    ease(5)
+  const thrust = 1 + 15 * S.throttle + 22 * S.boost
+  const drag = 0.000166 * S.speed ** 2 + 0.15 * S.g ** 2
+  S.speed = Math.max(58, S.speed + dt * (thrust - drag - 9.81 * S.direction[1]))
+  ;[S.x, S.y, S.z] = add([S.x, S.y, S.z], S.direction, S.speed * dt)
+  S.impact = S.y <= ground(S.x, S.z) + 2
+}
+
+// Underdamped spring, so the camera overshoots once when the burners light.
+function spring(state, target, stiffness, damping, dt) {
+  state[1] += (stiffness * (target - state[0]) - damping * state[1]) * dt
+  state[0] += state[1] * dt
+}
+
+function step(dt) {
+  const axis = (a, b) => Number(keys.has(a)) - Number(keys.has(b))
+  const ease = (k) => 1 - Math.exp(-dt * k)
+  if (S.impact) return
+  S.time += dt
+  S.throttle = clamp(S.throttle + axis('KeyF', 'KeyC') * dt * 0.48, 0, 1)
+  const leg = mod(S.z, MISSION)
+  const burn =
+    keys.has('ShiftLeft') ||
+    keys.has('ShiftRight') ||
+    pointers.size > 1 ||
+    (S.tour && leg > 700 && leg < 1570)
+  S.boost += (Number(burn) - S.boost) * ease(burn ? 10 : 5)
+  const start = [S.x, S.y, S.z]
+  if (S.tour) {
+    S.speed += (125 + 186 * S.throttle + S.boost * 95 - S.speed) * ease(1.8)
+    S.z += S.speed * S.direction[2] * dt
+    S.x = path(S.z)
+    S.y = profile(S.z)
+    const next = route(S.z)
+    const level = unit(cross(vertical, next))
+    const bank = clamp((slope(S.z + 90) - slope(S.z)) * 2.1, -0.72, 0.72)
+    S.rollRate = (bank - S.roll) * 4
+    S.pitchRate = (Math.asin(next[1]) - S.pitch) / dt
+    S.right = rotate(level, cross(next, level), -S.roll - S.rollRate * dt)
+    S.direction = next
+    S.g += (clamp(1 + (S.pitchRate * S.speed) / 9.81, 0.2, 9) - S.g) * ease(3)
+  } else fly(dt, axis, ease)
+  S.pitch = Math.asin(S.direction[1])
+  S.yaw = Math.atan2(S.direction[0], S.direction[2])
+  S.roll = Math.atan2(-S.right[1], cross(S.direction, S.right)[1])
+
+  // Record every four metres along the track, including reverse passes.
+  const segment = add([S.x, S.y, S.z], start, -1)
+  const length = Math.hypot(...segment)
+  const end = S.distance + length
+  for (let k = Math.floor(S.distance / 4) + 1; k <= Math.floor(end / 4); k++) {
+    wake.set(add(start, segment, (k * 4 - S.distance) / length), (k & 63) * 4)
+  }
+  S.distance = end
+  wake[3] = mod(end / 4, 64)
+
+  S.surf = [
+    clamp(S.pitchRate * 0.32, -0.28, 0.28),
+    clamp(S.yawRate * 0.6, -0.3, 0.3),
+    clamp(S.rollRate * 0.24, -0.35, 0.35),
+    clamp((260 - S.speed) * 0.002, 0, 0.18),
+  ].map((v, i) => S.surf[i] + (v - S.surf[i]) * ease(8))
+
+  const [right, up, forward] = basis()
+  emitters.forEach((e, i) => {
+    let p = [S.x, S.y, S.z]
+    p = add(add(add(p, right, e.at[0]), up, e.at[1]), forward, e.at[2])
+    const strength = e.lex
+      ? clamp((S.g - 3) * 0.045, 0, 0.2)
+      : clamp(0.08 + (S.g - 1) * 0.055 + Math.abs(S.roll) * 0.1, 0, 0.46)
+    S.trails[i].unshift({ p, strength })
+    S.trails[i].length = Math.min(S.trails[i].length, TRAIL)
+  })
+
+  const still = calm.matches
+  spring(S.pull, S.boost, 60, still ? 15.5 : 8.4, dt)
+  spring(S.kick, S.boost, 80, still ? 18 : 9.6, dt)
+  // Transport the camera frame through vertical flight. A weak horizon
+  // spring levels it afterwards, without flipping at the poles.
+  S.boom ??= [...S.direction]
+  S.boomVelocity ??= [0, 0, 0]
+  S.boom = unit(
+    S.boom.map((value, i) => {
+      const state = [value, S.boomVelocity[i]]
+      spring(state, S.direction[i], 196, 27, dt)
+      S.boomVelocity[i] = state[1]
+      return state[0]
+    }),
+  )
+  const side = reject(S.cameraRight ?? right, S.boom)
+  const top = cross(S.boom, side)
+  const levelRate = -side[1] * 2.2 - S.rollRate * 0.23
+  S.cameraRight = rotate(side, top, levelRate * dt)
+  if (S.combat) {
+    const base = Math.floor(S.z / MISSION) * MISSION
+    if (base !== S.combat.base) {
+      const next = patrol(base, path)
+      Object.assign(S.combat, {
+        base,
+        targets: next.targets,
+        target: null,
+        lock: 0,
+      })
+    }
+    fight(S, dt, keys.has('Space'), ground)
+  }
+  engine?.set(S.impact ? { throttle: 0, speed: 0, boost: 0 } : S)
+}
+
+function view(aspect) {
+  const jet = [S.x, S.y, S.z]
+  const [jr, ju, jf] = basis()
+  let position, forward, right, up, tan
+  const orbit = window.view
+  if (orbit) {
+    const local = heading(orbit.azimuth, orbit.elevation)
+    const out = add(
+      add(add([0, 0, 0], jr, local[0]), ju, local[1]),
+      jf,
+      local[2],
+    )
+    position = add(jet, out, orbit.distance)
+    const aim = add(add(jet, jf, orbit.aim ?? 0), ju, 0.3)
+    forward = unit(add(aim, position, -1))
+    right = unit(cross([0, 1, 0], forward))
+    up = cross(forward, right)
+    tan = Math.tan((orbit.fov * Math.PI) / 360)
+  } else {
+    right = S.cameraRight
+    up = cross(S.boom, right)
+    position = add(jet, S.boom, -(20 + 4.8 * S.pull[0]))
+    position = add(add(position, up, 4.5), right, -2.4)
+    position[1] = Math.max(position[1], ground(position[0], position[2]) + 4, 5)
+    const lead = add(S.direction, S.boom, -1)
+    const aim = add(add(jet, lead, 5), up, 3)
+    forward = unit(add(aim, position, -1))
+    right = reject(right, forward)
+    up = cross(forward, right)
+    const shake = calm.matches
+      ? 0
+      : clamp((S.speed - 220) / 130, 0, 1) * 0.022 +
+        S.boost * 0.035 +
+        clamp(S.g - 1.5, 0, 6) * 0.006
+    const wobble = (a, b) =>
+      Math.sin(S.time * a) * 0.6 + Math.sin(S.time * b + 1.7) * 0.4
+    position = add(position, right, wobble(71, 113) * shake)
+    position = add(position, up, wobble(89, 137) * shake)
+    forward = unit(add(forward, up, wobble(97, 61) * shake * 0.012))
+    right = unit(add(right, forward, -dot(right, forward)))
+    up = cross(forward, right)
+    tan = Math.tan(((54 + 9.5 * S.kick[0]) * Math.PI) / 360)
+  }
+  const travel = S.direction
+  const depth = Math.max(dot(travel, forward), 0.2)
+  const vanishing = [
+    clamp(
+      0.5 + (dot(travel, right) / depth / (tan * aspect)) * 0.5,
+      0.25,
+      0.75,
+    ),
+    clamp(0.5 - (dot(travel, up) / depth / tan) * 0.5, 0.2, 0.8),
+  ]
+  const rush =
+    calm.matches || orbit
+      ? 0
+      : clamp((S.speed - 215) / 150, 0, 1) * 0.55 + S.boost * 0.45
+  return { position, forward, right, up, tan, vanishing, rush, jet, jr, ju, jf }
+}
+
+function ribbons(out, eye) {
+  let n = 0
+  S.trails.forEach((trail, k) => {
+    const { width } = emitters[k]
+    const edges = trail.map(({ p, strength }, i) => {
+      const a = trail[Math.max(i - 1, 0)].p,
+        b = trail[Math.min(i + 1, trail.length - 1)].p
+      const side = unit(cross(add(a, b, -1), add(p, eye, -1)))
+      const age = i / (TRAIL - 1)
+      const half = width[0] + (width[1] - width[0]) * Math.sqrt(age)
+      return {
+        left: add(p, side, -half),
+        right: add(p, side, half),
+        age,
+        alpha: strength * (1 - age) ** 1.6 * Math.min(1, i / 3),
+      }
+    })
+    for (let i = 0; i < edges.length - 1; i++) {
+      const a = edges[i],
+        b = edges[i + 1]
+      for (const [e, side] of [
+        [a, -1],
+        [a, 1],
+        [b, -1],
+        [b, -1],
+        [a, 1],
+        [b, 1],
+      ]) {
+        out.set([...(side < 0 ? e.left : e.right), side, e.age, e.alpha], n * 6)
+        n++
+      }
+    }
+  })
+  // Condensation over the wings under load.
+  const load = clamp((S.g - 3) * 0.07, 0, 0.25)
+  if (load > 0 && !S.impact) {
+    const [right, up, forward] = basis()
+    const jet = [S.x, S.y, S.z]
+    const [spans, chords, layers] = SHEET
+    const point = (side, s, t, layer) => {
+      const x = 1.2 + 4.8 * s
+      const leading = 1.9 - (x - 1.5) * 0.49
+      const z = leading + (-3.4 + (x - 1.5) * 0.055 - leading) * t
+      const y = 0.32 - (x - 1.5) * 0.038 + (0.12 + 0.2 * layer) * Math.sin(Math.PI * t ** 0.6) * (1.15 - 0.5 * s)
+      return add(add(add(jet, right, x * side), up, y), forward, z)
+    }
+    for (let layer = 0; layer < layers; layer++)
+      for (const side of [-1, 1])
+        for (let i = 0; i < spans; i++)
+          for (let j = 0; j < chords; j++)
+            for (const [a, b] of [
+              [0, 0],
+              [1, 0],
+              [0, 1],
+              [0, 1],
+              [1, 0],
+              [1, 1],
+            ]) {
+              const span = (i + a) / spans,
+                chord = (j + b) / chords
+              out.set(
+                [
+                  ...point(side, span, chord, layer),
+                  4 + 2 * layer + chord,
+                  span,
+                  load,
+                ],
+                n * 6,
+              )
+              n++
+            }
+  }
+  return n
+}
+
+const launch = document.querySelector('#launch')
+launch.onclick = () => {
+  sound()
+  trigger(S, 'KeyM')
+  launch.blur()
+}
+const pilot = document.querySelector('#pilot')
+const safety = document.querySelector('#safety')
+const warning = document.querySelector('strong')
+function label(node, value) {
+  if (node.textContent !== value) node.textContent = value
+}
+pilot.onclick = () => {
+  togglePilot()
+  pilot.blur()
+}
+safety.onclick = () => {
+  toggleSafety()
+  safety.blur()
+}
+onkeydown = (e) => {
+  if (!window.ready) return
+  if (e.code === 'Space' && e.target instanceof HTMLButtonElement) return
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault()
+  sound()
+  keys.add(e.code)
+  if (e.code === 'KeyP' && !e.repeat) togglePilot()
+  if (e.code === 'KeyG' && !e.repeat) toggleSafety()
+  if (e.code === 'KeyR' && !e.repeat) reset()
+  if (!e.repeat) trigger(S, e.code)
+  if (e.code === 'KeyN' && !e.repeat && engine) {
+    muted = !muted
+    engine.master.gain.value = muted ? 0 : 0.55
+  }
+  if (
+    /Arrow|Key[WASDQE]/.test(e.code) ||
+    (S.tour && /Key[FC]|Shift/.test(e.code))
+  )
+    manual()
+}
+onkeyup = (e) => keys.delete(e.code)
+onblur = () => {
+  keys.clear()
+  yoke = null
+  pointers.clear()
+  stick = [0, 0]
+}
+function sound() {
+  if (engine || location.search === '?replay') return
+  const context = new AudioContext()
+  context.resume()
+  engine = createEngine(context)
+}
+canvas.onpointerdown = (e) => {
+  sound()
+  canvas.setPointerCapture(e.pointerId)
+  if (yoke === null) yoke = e.pointerId
+  pointers.set(e.pointerId, [e.clientX, e.clientY])
+  if (pointers.size === 2 && S.tour) manual()
+}
+canvas.onpointermove = (e) => {
+  if (!pointers.has(e.pointerId)) return
+  if (e.pointerId !== yoke) {
+    const [, previous] = pointers.get(e.pointerId)
+    S.throttle = clamp(S.throttle + (previous - e.clientY) / 180, 0, 1)
+    pointers.set(e.pointerId, [e.clientX, e.clientY])
+    return
+  }
+  const [a, b] = pointers.get(e.pointerId)
+  const radius = Math.min(115, Math.min(innerHeight, innerWidth) * 0.22)
+  stick = [e.clientX - a, b - e.clientY].map((delta) => {
+    const v = clamp((Math.abs(delta) - 4) / radius, 0, 1)
+    return Math.sign(delta) * v * (0.45 + 0.55 * v)
+  })
+  if (stick.some(Boolean)) manual()
+}
+canvas.onpointerup =
+  canvas.onpointercancel =
+  canvas.onlostpointercapture =
+    (e) => {
+      const start = pointers.get(e.pointerId)
+      if (
+        e.type === 'pointerup' &&
+        start &&
+        pointers.size === 1 &&
+        Math.hypot(start[0] - e.clientX, start[1] - e.clientY) < 4
+      )
+        trigger(S, 'KeyM')
+      if (e.pointerId === yoke) {
+        yoke = null
+        stick = [0, 0]
+      }
+      pointers.delete(e.pointerId)
+    }
+
+async function start() {
+  const adapter = await navigator.gpu?.requestAdapter({
+    powerPreference: 'high-performance',
+  })
+  if (!adapter) {
+    hud.value = 'WebGPU required'
+    return
+  }
+  const timed = adapter.features.has('timestamp-query')
+  const device = await adapter.requestDevice({
+    requiredFeatures: timed ? ['timestamp-query'] : [],
+  })
+  const ctx = canvas.getContext('webgpu')
+  device.lost.then((info) => {
+    hud.value = 'WebGPU device lost. Reload to resume.'
+    console.error(info.message)
+  })
+  device.onuncapturederror = (e) => console.error(e.error.message)
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  ctx.configure({ device, format, alphaMode: 'opaque' })
+  hud.value = 'Building canyon'
+
+  const source = async (name) => {
+    const response = await fetch(name)
+    if (!response.ok) throw Error(`${name}: ${response.status}`)
+    return response.text()
+  }
+  const compile = async (code, label) => {
+    const module = device.createShaderModule({ code, label })
+    for (const m of (await module.getCompilationInfo()).messages)
+      if (m.type === 'error')
+        throw Error(`${label}:${m.lineNum}:${m.linePos} ${m.message}`)
+    return module
+  }
+  const common = await source('common.wgsl')
+  const [bake, world, clouds, jet, post, combat, hostile] = await Promise.all(
+    ['bake', 'world', 'clouds', 'jet', 'post', 'combat', 'bandit'].map(async (name) => {
+      const code =
+        (name === 'clouds' ? await source('cloud-light.wgsl') : '') +
+        (await source(name + '.wgsl'))
+      return compile(name === 'bake' ? code : common + code, name)
+    }),
+  )
+
+  const buffer = (data, usage) => {
+    const b = device.createBuffer({
+      size: data.byteLength,
+      usage: usage | GPUBufferUsage.COPY_DST,
+    })
+    device.queue.writeBuffer(b, 0, data)
+    return b
+  }
+  const texture = (size, format, usage, extra = {}) =>
+    device.createTexture({ size, format, usage, ...extra })
+  const SAMPLED = GPUTextureUsage.TEXTURE_BINDING
+  const TARGET = GPUTextureUsage.RENDER_ATTACHMENT
+  const BAKED = SAMPLED | GPUTextureUsage.STORAGE_BINDING
+  const surfaceMap = texture(MAP, 'rgba16float', BAKED, { mipLevelCount: 6 })
+  const lightMap = texture(MAP, 'rgba8unorm', BAKED, { mipLevelCount: 6 })
+  const detail = texture([1024, 1024], 'rgba8unorm', BAKED, {
+    mipLevelCount: 9,
+  })
+  const gravel = texture([1024, 1024], 'rgba8unorm', BAKED, {
+    mipLevelCount: 9,
+  })
+  const heights = device.createBuffer({
+    size: MAP[0] * MAP[1] * 4,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+  })
+  const readback = device.createBuffer({
+    size: heights.size,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  })
+
+  // One-time compute bake of the canyon, its sun shadows and rock grain.
+  {
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    const run = (entryPoint, resources, size) => {
+      const pipeline = device.createComputePipeline({
+        layout: 'auto',
+        compute: { module: bake, entryPoint },
+      })
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(
+        0,
+        device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: Object.entries(resources).map(([binding, resource]) => ({
+            binding: Number(binding),
+            resource,
+          })),
+        }),
+      )
+      pass.dispatchWorkgroups(Math.ceil(size[0] / 8), Math.ceil(size[1] / 8))
+    }
+    const level = (t, i) => t.createView({ baseMipLevel: i, mipLevelCount: 1 })
+    run('elevate', { 0: { buffer: heights } }, MAP)
+    run(
+      'shade',
+      {
+        0: { buffer: heights },
+        1: level(surfaceMap, 0),
+        2: level(lightMap, 0),
+      },
+      MAP,
+    )
+    run('grain', { 3: level(detail, 0) }, [1024, 1024])
+    run('talus', { 3: level(gravel, 0) }, [1024, 1024])
+    for (const [t, entry, binding] of [
+      [surfaceMap, 'halveFloat', 5],
+      [lightMap, 'halveByte', 6],
+      [detail, 'halveByte', 6],
+      [gravel, 'halveByte', 6],
+    ])
+      for (let i = 1; i < t.mipLevelCount; i++)
+        run(entry, { 4: level(t, i - 1), [binding]: level(t, i) }, [
+          t.width >> i,
+          t.height >> i,
+        ])
+    pass.end()
+    encoder.copyBufferToBuffer(heights, 0, readback, 0, heights.size)
+    device.queue.submit([encoder.finish()])
+    await readback.mapAsync(GPUMapMode.READ)
+    const field = new Float32Array(readback.getMappedRange().slice(0))
+    readback.destroy()
+    heights.destroy()
+    ground = (x, z) => {
+      const tile = mod(x + 2048, 8192)
+      const i = Math.min(2047, Math.floor(Math.min(tile, 8192 - tile) / 2))
+      const j = Math.floor((mod(z, LOOP) / LOOP) * MAP[1]) % MAP[1]
+      return Math.max(0, field[j * MAP[0] + i])
+    }
+  }
+
+  const noise = texture(
+    [128, 128, 128],
+    'r8unorm',
+    SAMPLED | GPUTextureUsage.COPY_DST,
+    { dimension: '3d' },
+  )
+  let seed = 187
+  device.queue.writeTexture(
+    { texture: noise },
+    Uint8Array.from(
+      { length: 128 ** 3 },
+      () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24,
+    ),
+    { bytesPerRow: 128, rowsPerImage: 128 },
+    [128, 128, 128],
+  )
+  const linear = { magFilter: 'linear', minFilter: 'linear' }
+  const repeat = device.createSampler({
+    ...linear,
+    mipmapFilter: 'linear',
+    addressModeU: 'repeat',
+    addressModeV: 'repeat',
+    addressModeW: 'repeat',
+    maxAnisotropy: 8,
+  })
+  const terrainSampler = device.createSampler({
+    ...linear,
+    addressModeU: 'mirror-repeat',
+    mipmapFilter: 'linear',
+    addressModeV: 'repeat',
+    maxAnisotropy: 8,
+  })
+  const edge = device.createSampler(linear)
+  const compare = device.createSampler({ ...linear, compare: 'less-equal' })
+
+  const params = new Float32Array(44 + 64 * 4 + 36)
+  const uniform = buffer(params, GPUBufferUsage.UNIFORM)
+  const particles = new Float32Array(4096 * 6 * 9)
+  const contacts = buffer(particles, GPUBufferUsage.VERTEX)
+  const lut = texture([32, 16, 64], 'rgba16float', BAKED, { dimension: '3d' })
+  const packed = new Uint8Array(
+    await (await fetch('weights.int8.bin')).arrayBuffer(),
+  )
+  if (packed.length !== 4920) throw Error('Invalid cloud weights')
+  const weights = buffer(
+    Float32Array.from(packed, (x) => (x - 128) / 160),
+    GPUBufferUsage.UNIFORM,
+  )
+  const scatter = await device.createComputePipelineAsync({
+    layout: 'auto',
+    compute: {
+      module: await compile(await source('scatter.wgsl'), 'scatter'),
+      entryPoint: 'bakeCloudLut',
+    },
+  })
+  const bakeLut = device.createCommandEncoder()
+  const compute = bakeLut.beginComputePass()
+  compute.setPipeline(scatter)
+  compute.setBindGroup(
+    0,
+    device.createBindGroup({
+      layout: scatter.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: weights } },
+        { binding: 1, resource: lut.createView() },
+      ],
+    }),
+  )
+  compute.dispatchWorkgroups(8, 4, 16)
+  compute.end()
+  device.queue.submit([bakeLut.finish()])
+  weights.destroy()
+  const mesh = hornet()
+  const plane = buffer(mesh.data, GPUBufferUsage.VERTEX)
+  const enemy = felon()
+  const enemyMesh = buffer(enemy.data, GPUBufferUsage.VERTEX)
+  const poses = new Float32Array(3 * 16)
+  const poseBuffer = buffer(poses, GPUBufferUsage.VERTEX)
+  const vapour = new Float32Array(
+    (emitters.length * (TRAIL - 1) + 2 * SHEET[0] * SHEET[1] * SHEET[2]) * 6 * 6,
+  )
+  const vapourBuffer = buffer(vapour, GPUBufferUsage.VERTEX)
+  const indices = new Uint32Array((ROWS - 1) * (COLUMNS - 1) * 6)
+  for (let j = 0, n = 0; j < ROWS - 1; j++)
+    for (let i = 0; i < COLUMNS - 1; i++, n += 6) {
+      const k = j * COLUMNS + i
+      indices.set(
+        [k, k + 1, k + COLUMNS, k + COLUMNS, k + 1, k + COLUMNS + 1],
+        n,
+      )
+    }
+  const grid = buffer(indices, GPUBufferUsage.INDEX)
+  const shadow = texture([2048, 2048], 'depth32float', SAMPLED | TARGET)
+
+  const meshLayout = {
+    arrayStride: 40,
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x4' },
+    ],
+  }
+  const vapourLayout = {
+    arrayStride: 24,
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+    ],
+  }
+  const over = {
+    color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+    alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+  }
+  const additive = {
+    color: { srcFactor: 'one', dstFactor: 'one' },
+    alpha: { srcFactor: 'one', dstFactor: 'one' },
+  }
+  const HDR = 'rgba16float'
+  const pipeline = ({
+    module,
+    vertex = 'quad',
+    fragment,
+    targets = [HDR],
+    buffers = [],
+    depth,
+    samples = 1,
+    blend,
+  }) =>
+    device.createRenderPipelineAsync({
+      layout: 'auto',
+      vertex: { module, entryPoint: vertex, buffers },
+      fragment: fragment && {
+        module,
+        entryPoint: fragment,
+        targets: targets.map((format) => ({ format, blend })),
+      },
+      primitive: { cullMode: 'none' },
+      multisample: { count: samples },
+      depthStencil: depth && {
+        format: 'depth32float',
+        depthWriteEnabled: depth.write,
+        depthCompare: depth.compare,
+      },
+    })
+  const solid = { write: true, compare: 'greater-equal' }
+  const sheer = { write: false, compare: 'greater-equal' }
+  const contact = {
+    module: combat,
+    vertex: 'contact',
+    samples: 4,
+    buffers: [
+      {
+        arrayStride: 36,
+        attributes: [0, 1, 2].map((i) => ({
+          shaderLocation: i,
+          offset: i * 12,
+          format: 'float32x3',
+        })),
+      },
+    ],
+  }
+  const poseLayout = {
+    arrayStride: 64,
+    stepMode: 'instance',
+    attributes: [0, 1, 2, 3].map((i) => ({
+      shaderLocation: 3 + i,
+      offset: i * 16,
+      format: 'float32x4',
+    })),
+  }
+  const felonPart = {
+    module: hostile,
+    vertex: 'airframe',
+    fragment: 'lacquer',
+    buffers: [meshLayout, poseLayout],
+    samples: 4,
+  }
+  const P = {}
+  await Promise.all(
+    Object.entries({
+      hull: { ...contact, fragment: 'hull', depth: solid },
+      plume: { ...contact, fragment: 'plume', depth: sheer, blend: over },
+      bandit: { ...felonPart, depth: solid },
+      banditGlass: { ...felonPart, depth: sheer, blend: over },
+      banditPlume: {
+        ...felonPart,
+        fragment: 'exhaust',
+        depth: sheer,
+        blend: over,
+      },
+      caster: {
+        module: jet,
+        vertex: 'caster',
+        buffers: [meshLayout],
+        depth: { write: true, compare: 'less' },
+      },
+      sky: {
+        module: world,
+        fragment: 'heavens',
+        samples: 4,
+        depth: { write: false, compare: 'always' },
+      },
+      terrain: {
+        module: world,
+        vertex: 'terrain',
+        fragment: 'ground',
+        samples: 4,
+        depth: solid,
+      },
+      jet: {
+        module: jet,
+        vertex: 'skin',
+        fragment: 'lacquer',
+        buffers: [meshLayout],
+        samples: 4,
+        depth: solid,
+      },
+      glass: {
+        module: jet,
+        vertex: 'skin',
+        fragment: 'bubble',
+        buffers: [meshLayout],
+        samples: 4,
+        depth: sheer,
+        blend: over,
+      },
+      vapour: {
+        module: jet,
+        vertex: 'ribbon',
+        fragment: 'vapour',
+        buffers: [vapourLayout],
+        samples: 4,
+        depth: sheer,
+        blend: over,
+      },
+      clouds: { module: clouds, fragment: 'march', targets: [HDR, HDR] },
+      composite: { module: post, fragment: 'composite' },
+      threshold: { module: post, fragment: 'threshold' },
+      shrink: { module: post, fragment: 'shrink' },
+      spread: { module: post, fragment: 'spread', blend: additive },
+      grade: { module: post, fragment: 'grade', targets: [format] },
+    }).map(async ([name, options]) => {
+      P[name] = await pipeline(options)
+    }),
+  )
+  const group = (p, resources) =>
+    device.createBindGroup({
+      layout: p.getBindGroupLayout(0),
+      entries: Object.entries(resources).map(([binding, resource]) => ({
+        binding: Number(binding),
+        resource,
+      })),
+    })
+
+  let targets = [],
+    T,
+    G
+  function resize() {
+    for (const t of targets) t.destroy()
+    targets = []
+    const scale = Math.min(
+      devicePixelRatio,
+      Math.sqrt((1920 * 1200) / (innerWidth * innerHeight)),
+    )
+    const w = (canvas.width = Math.round(innerWidth * scale)),
+      h = (canvas.height = Math.round(innerHeight * scale))
+    const make = (
+      format,
+      divide = 1,
+      samples = 1,
+      usage = SAMPLED | TARGET,
+    ) => {
+      const t = texture(
+        [Math.max(1, w >> (divide - 1)), Math.max(1, h >> (divide - 1))],
+        format,
+        usage,
+        { sampleCount: samples },
+      )
+      targets.push(t)
+      return t.createView()
+    }
+    T = {
+      worldColor: make(HDR, 1, 4, TARGET),
+      worldDepth: make('depth32float', 1, 4),
+      world: make(HDR),
+      jetColor: make(HDR, 1, 4, TARGET),
+      jetDepth: make('depth32float', 1, 4),
+      jet: make(HDR),
+      total: make(HDR, 3),
+      near: make(HDR, 3),
+      hdr: make(HDR),
+      bloom: [2, 3, 4, 5, 6].map((d) => make(HDR, d)),
+      shadow: shadow.createView(),
+    }
+    const frame = { buffer: uniform }
+    const maps = {
+      1: surfaceMap.createView(),
+      3: detail.createView(),
+    }
+    G = {
+      hull: group(P.hull, { 0: frame }),
+      plume: group(P.plume, { 0: frame }),
+      ...Object.fromEntries(
+        ['bandit', 'banditGlass', 'banditPlume'].map((name) => [
+          name,
+          group(P[name], { 0: frame, 1: maps[3], 2: repeat }),
+        ]),
+      ),
+      caster: group(P.caster, { 0: frame }),
+      sky: group(P.sky, { 0: frame, 3: maps[3], 5: repeat }),
+      terrain: group(P.terrain, {
+        0: frame,
+        1: maps[1],
+        2: lightMap.createView(),
+        3: maps[3],
+        4: terrainSampler,
+        5: repeat,
+        6: T.shadow,
+        7: compare,
+        8: gravel.createView(),
+      }),
+      jet: group(P.jet, {
+        0: frame,
+        1: maps[3],
+        2: repeat,
+        3: T.shadow,
+        4: compare,
+      }),
+      glass: group(P.glass, { 0: frame, 3: T.shadow, 4: compare }),
+      vapour: group(P.vapour, { 0: frame, 1: maps[3], 2: repeat }),
+      clouds: group(P.clouds, {
+        0: frame,
+        1: noise.createView(),
+        2: repeat,
+        3: lut.createView(),
+        5: edge,
+        4: T.worldDepth,
+      }),
+      composite: group(P.composite, {
+        0: frame,
+        1: T.world,
+        2: edge,
+        3: T.total,
+        4: T.near,
+        5: T.jet,
+        6: T.jetDepth,
+        8: maps[3],
+        9: repeat,
+      }),
+      threshold: group(P.threshold, { 1: T.hdr, 2: edge }),
+      shrink: T.bloom.map((view) => group(P.shrink, { 1: view, 2: edge })),
+      spread: T.bloom.map((view) => group(P.spread, { 1: view, 2: edge })),
+      grade: group(P.grade, { 1: T.hdr, 2: edge, 7: T.bloom[0] }),
+    }
+  }
+
+  const queries =
+    timed && device.createQuerySet({ type: 'timestamp', count: 2 })
+  const resolve =
+    timed &&
+    device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+    })
+  const spare =
+    timed &&
+    Array.from({ length: 4 }, () =>
+      device.createBuffer({
+        size: 16,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      }),
+    )
+  const stats = (window.stats = { frames: [], gpu: [], adapter: adapter.info })
+
+  function draw() {
+    const V = view(canvas.width / canvas.height)
+    params.set([
+      ...V.position,
+      S.time,
+      ...V.right,
+      V.tan,
+      ...V.up,
+      canvas.width / canvas.height,
+      ...V.forward,
+      S.speed,
+      ...V.jet,
+      S.boost,
+      ...V.jr,
+      S.g,
+      ...V.ju,
+      V.rush,
+      ...V.jf,
+      S.throttle,
+      canvas.width,
+      canvas.height,
+      1 / canvas.width,
+      1 / canvas.height,
+      ...S.surf,
+      ...V.vanishing,
+      MISSION,
+      980,
+    ])
+    params.set(wake, 44)
+    for (const [i, offset] of [825, 1090, 1400].entries()) {
+      const z = S.combat.base + offset,
+        f = route(z),
+        r = unit(cross(vertical, f))
+      params.set([path(z), profile(z), z, i, ...f, 0, ...r, 0], 300 + i * 12)
+    }
+    const [hulls, plumes] = geometry(S.combat, V, particles)
+    device.queue.writeBuffer(contacts, 0, particles, 0, (hulls + plumes) * 9)
+    const bandits = formation(S.combat.targets, poses)
+    device.queue.writeBuffer(poseBuffer, 0, poses)
+    sight(S, V, canvas.width, canvas.height, path, profile, ground)
+    launch.disabled = S.combat.lock < 1 || S.combat.cooldown > 0 || S.impact
+    device.queue.writeBuffer(uniform, 0, params)
+    const count = ribbons(vapour, V.position)
+    device.queue.writeBuffer(vapourBuffer, 0, vapour)
+
+    const encoder = device.createCommandEncoder()
+    const color = (view, extra = {}) => ({
+      view,
+      loadOp: 'clear',
+      storeOp: 'store',
+      ...extra,
+    })
+    const stamp = spare && spare.find((b) => b.mapState === 'unmapped')
+    const pass = (colorAttachments, depth, work, timestampWrites) => {
+      const p = encoder.beginRenderPass({
+        colorAttachments,
+        depthStencilAttachment: depth
+          ? {
+              view: depth[0],
+              depthLoadOp: 'clear',
+              depthClearValue: depth[1],
+              depthStoreOp: 'store',
+            }
+          : undefined,
+        timestampWrites,
+      })
+      work(p)
+      p.end()
+    }
+    const draw = (p, name, count, bindings = G[name]) => {
+      p.setPipeline(P[name])
+      p.setBindGroup(0, bindings)
+      p.draw(count)
+    }
+    pass(
+      [],
+      [T.shadow, 1],
+      (p) => {
+        p.setVertexBuffer(0, plane)
+        draw(p, 'caster', mesh.opaque)
+      },
+      stamp && { querySet: queries, beginningOfPassWriteIndex: 0 },
+    )
+    pass(
+      [
+        color(T.worldColor, {
+          resolveTarget: T.world,
+          storeOp: 'discard',
+        }),
+      ],
+      [T.worldDepth, 0],
+      (p) => {
+        draw(p, 'sky', 3)
+        p.setPipeline(P.terrain)
+        p.setBindGroup(0, G.terrain)
+        p.setIndexBuffer(grid, 'uint32')
+        p.drawIndexed(indices.length)
+        if (bandits) {
+          p.setVertexBuffer(0, enemyMesh)
+          p.setVertexBuffer(1, poseBuffer)
+          let first = 0
+          for (const [name, count] of [
+            ['bandit', enemy.solid],
+            ['banditGlass', enemy.glass],
+            ['banditPlume', enemy.plume],
+          ]) {
+            p.setPipeline(P[name])
+            p.setBindGroup(0, G[name])
+            p.draw(count, bandits, first)
+            first += count
+          }
+        }
+        p.setVertexBuffer(0, contacts)
+        if (hulls) draw(p, 'hull', hulls)
+        p.setPipeline(P.plume)
+        p.setBindGroup(0, G.plume)
+        if (plumes) p.draw(plumes, 1, hulls)
+      },
+    )
+    pass(
+      [color(T.jetColor, { resolveTarget: T.jet, storeOp: 'discard' })],
+      [T.jetDepth, 0],
+      (p) => {
+        p.setVertexBuffer(0, plane)
+        draw(p, 'jet', mesh.opaque)
+        p.setPipeline(P.glass)
+        p.setBindGroup(0, G.glass)
+        p.draw(mesh.glass, 1, mesh.opaque)
+        p.setVertexBuffer(0, vapourBuffer)
+        draw(p, 'vapour', count)
+      },
+    )
+    pass([color(T.total), color(T.near)], null, (p) => draw(p, 'clouds', 3))
+    pass([color(T.hdr)], null, (p) => draw(p, 'composite', 3))
+    pass([color(T.bloom[0])], null, (p) => draw(p, 'threshold', 3))
+    for (let i = 1; i < 5; i++)
+      pass([color(T.bloom[i])], null, (p) =>
+        draw(p, 'shrink', 3, G.shrink[i - 1]),
+      )
+    for (let i = 3; i >= 0; i--)
+      pass([color(T.bloom[i], { loadOp: 'load' })], null, (p) =>
+        draw(p, 'spread', 3, G.spread[i + 1]),
+      )
+    pass(
+      [color(ctx.getCurrentTexture().createView())],
+      null,
+      (p) => draw(p, 'grade', 3),
+      stamp && { querySet: queries, endOfPassWriteIndex: 1 },
+    )
+    if (stamp) {
+      encoder.resolveQuerySet(queries, 0, 2, resolve, 0)
+      encoder.copyBufferToBuffer(resolve, 0, stamp, 0, 16)
+    }
+    device.queue.submit([encoder.finish()])
+    stamp?.mapAsync(GPUMapMode.READ).then(() => {
+      const [a, b] = new BigUint64Array(stamp.getMappedRange())
+      stats.gpu.push(Number(b - a) / 1e6)
+      if (stats.gpu.length > 600) stats.gpu.shift()
+      stamp.unmap()
+    })
+    hud.value =
+      Math.round(S.speed * 1.944) +
+      ' KT     ' +
+      Math.round(S.y * 3.281) +
+      ' FT     ' +
+      S.g.toFixed(1) +
+      ' G   ' +
+      (S.boost > 0.5 ? 'AB' : Math.round(S.throttle * 100) + '%')
+    label(
+      pilot,
+      S.impact ? 'Restart [R]' : S.auto ? 'Autopilot [P]' : 'Free flight [P]',
+    )
+    label(safety, 'GCAS ' + (S.gcas ? 'on' : 'off') + ' [G]')
+    label(
+      warning,
+      S.impact
+        ? 'Impact · Restart [R]'
+        : S.recovery > 0.08
+          ? 'GCAS · Pull up'
+          : S.warning
+            ? 'Terrain · Pull up'
+            : '',
+    )
+  }
+
+  resize()
+  onresize = resize
+  reset()
+  window.flight = S
+  pilot.disabled = safety.disabled = false
+
+  if (location.search === '?replay') {
+    window.seek = (z) => {
+      reset(z)
+      draw()
+    }
+    window.advance = async (frames = 1) => {
+      for (let i = 0; i < frames; i++) step(1 / 60)
+      draw()
+      await device.queue.onSubmittedWorkDone()
+    }
+    draw()
+    window.ready = true
+    return
+  }
+  let last = 0
+  function frame(t) {
+    const elapsed = last ? t - last : 1000 / 60
+    if (last) stats.frames.push(elapsed)
+    if (stats.frames.length > 600) stats.frames.shift()
+    last = t
+    const dt = clamp(elapsed / 1000, 0.001, 0.1)
+    const steps = Math.ceil(dt / 0.018)
+    for (let i = 0; i < steps; i++) step(dt / steps)
+    draw()
+    requestAnimationFrame(frame)
+  }
+  requestAnimationFrame(frame)
+  window.ready = true
+}
+start().catch((e) => {
+  hud.value = e.message
+  console.error(e)
+})

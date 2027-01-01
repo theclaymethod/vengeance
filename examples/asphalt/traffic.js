@@ -1,6 +1,6 @@
-// The four meshes, body profiles and avenue probes come from Metropolis.
+// The four meshes, body profiles and avenue probes come from Slop City.
 import {bodies,envelope,shapeBody} from './bodies.js'
-export async function metropolis(device){
+export async function slopCity(device){
   async function asset(name){
     const response=await fetch('./metro/'+name)
     if(!response.ok)throw Error('Missing '+name+'. Run python3 examples/asphalt/prepare.py.')
@@ -26,7 +26,7 @@ export async function metropolis(device){
     return {profile,count,vertices}
   })
   const size=[192,80,24],bytes=192*80*24*4
-  if(offset!==pack.byteLength||field.byteLength!==bytes+560)throw Error('Invalid Metropolis assets')
+  if(offset!==pack.byteLength||field.byteLength!==bytes+560)throw Error('Invalid Slop City assets')
   const probes=device.createTexture({size,dimension:'3d',format:'rgba8unorm',
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
   queue.writeTexture({texture:probes},new Uint8Array(field,0,bytes),{bytesPerRow:768,rowsPerImage:80},size)

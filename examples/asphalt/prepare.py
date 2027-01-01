@@ -1,4 +1,4 @@
-"""Import the actual Metropolis street fleet and trained probe decoder."""
+"""Import the actual Slop City street fleet and trained probe decoder."""
 import argparse
 from pathlib import Path
 import struct
@@ -7,11 +7,9 @@ import tempfile
 
 root = Path(__file__).resolve().parents[2]
 cli = argparse.ArgumentParser(description=__doc__)
-cli.add_argument('--city', type=Path, default=root.parent / 'blood-vgpu',
-                 help='Blood GPU checkout containing bench/metro/drive')
-cli.add_argument('--night', type=Path, help='Night probe bake from the Metropolis trainer')
+cli.add_argument('--night', type=Path, help='Night probe bake from the Slop City trainer')
 args = cli.parse_args()
-drive = args.city.resolve() / 'bench/metro/drive'
+drive = root / 'examples/slop-city'
 dest = Path(__file__).resolve().parent / 'metro'
 dest.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=dest) as temp:
@@ -26,10 +24,10 @@ for name in ('fastback', 'saloon', 'hatch', 'touring'):
     print(name, count // 3, 'triangles')
     offset += 36 + count * 28
 if offset != len(cars):
-    raise ValueError('Unexpected Metropolis fleet format')
+    raise ValueError('Unexpected Slop City fleet format')
 probes = (args.night or drive / 'night.bin').read_bytes()
 if len(probes) != 192 * 80 * 24 * 4 + 560:
-    raise ValueError('Unexpected Metropolis probe grid or decoder size')
+    raise ValueError('Unexpected Slop City probe grid or decoder size')
 source = (drive / 'drive.wgsl').read_text()
 # Retain the upstream WGSL verbatim. Wet Asphalt supplies its camera and
 # night lighting, without importing the drive's terrain or shadow system.

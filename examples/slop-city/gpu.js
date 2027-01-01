@@ -1,0 +1,593 @@
+import { peopleBytes, posePeople } from './people.js'
+import { createShutter } from './shutter.js'
+import { splitStorefronts, streetMap, streetSize } from './signage.js'
+import { district } from './districts.js'
+import { growTrees, leafAtlas, visibleTrees } from './trees.js'
+import { W, H, nearSize } from './water.js'
+
+const probeSize = [192, 80, 24]
+const bytes = probeSize[0] * probeSize[1] * probeSize[2] * 4
+export const reflectionBytes = bytes + 560
+
+// Order boxes by their far edge along the avenue. Every game camera faces +Z
+// with less than a quarter turn of yaw and lens, so passed blocks form a prefix.
+function alongAvenue(mesh) {
+  const data = new Float32Array(mesh.buffer, mesh.byteOffset, mesh.length)
+  const words = new Uint32Array(mesh.buffer, mesh.byteOffset, mesh.length)
+  const n = mesh.length / 8
+  const reach = new Float32Array(n)
+  for (let i = 0; i < n; i++) reach[i] = data[i * 8 + 2] + Math.hypot(data[i * 8 + 3], data[i * 8 + 5]) / 2
+  const order = Uint32Array.from(reach.keys()).sort((a, b) => reach[a] - reach[b])
+  const sorted = new Uint32Array(mesh.length)
+  order.forEach((from, to) => sorted.set(words.subarray(from * 8, from * 8 + 8), to * 8))
+  return { boxes: sorted, edges: reach.sort() }
+}
+function firstAhead(edges, z) {
+  let low = 0, high = edges.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (edges[middle] < z) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+export async function renderer(canvas, device, pack, code, materials, signs, fields) {
+  const [day, night, neon, noir] = fields
+  const lighting = [day, day, day, night, day, neon, noir]
+  const context = canvas.getContext('webgpu')
+  if (!context) throw Error('WebGPU required')
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  context.configure({ device, format })
+  const U = GPUBufferUsage,
+    T = GPUTextureUsage,
+    q = device.queue
+  const [count, cars, meshBytes] = new Uint32Array(pack, 0, 3)
+  const carData = pack.slice(16 + 32 * count, 16 + 32 * (count + cars))
+  const buffer = (size, usage) => device.createBuffer({ size, usage: usage | U.COPY_DST })
+  function upload(data, usage = U.VERTEX) {
+    const out = buffer(data.byteLength, usage)
+    q.writeBuffer(out, 0, data)
+    return out
+  }
+  const forest = growTrees(pack, count)
+  const { ranges } = forest
+  // Walls, storefronts and awning cloth, each in order along the avenue.
+  const blocks = (mesh) => splitStorefronts(mesh).map((part) => {
+    const { boxes, edges } = alongAvenue(part)
+    return { buffer: upload(boxes), edges }
+  })
+  const districts = [false, true].map(noir => blocks(district(forest.city, noir)))
+  const city = blocks(forest.city)
+  // Without its atlas a sign keeps its paint and shape but carries no words.
+  const signSize = [signs?.width ?? 1, signs?.height ?? 1]
+  const signMap = device.createTexture({
+    size: signSize, format: 'rgba8unorm', mipLevelCount: signs ? 7 : 1,
+    usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT,
+  })
+  if (signs) {
+    for (let mipLevel = 0; mipLevel < signMap.mipLevelCount; mipLevel++) {
+      const [resizeWidth, resizeHeight] = signSize.map(side => side >> mipLevel)
+      const level = await createImageBitmap(signs, { resizeWidth, resizeHeight, resizeQuality: 'high', colorSpaceConversion: 'none' })
+      q.copyExternalImageToTexture({ source: level }, { texture: signMap, mipLevel }, [resizeWidth, resizeHeight])
+      level.close()
+    }
+    signs.close()
+  }
+  const street = device.createTexture({ size: streetSize, format: 'rgba8unorm', usage: T.TEXTURE_BINDING | T.COPY_DST })
+  q.writeTexture({ texture: street }, streetMap(forest.city), { bytesPerRow: streetSize[0] * 4 }, streetSize)
+  const branches = upload(forest.wood)
+  const sprays = upload(forest.leaves)
+  const leafView = leafAtlas(device)
+  const leafFilter = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' })
+  // Keep simulation order stable. Batch the draw stream by generated body.
+  const source = new Float32Array(carData)
+  const stream = new Uint32Array((cars + 1) * 8)
+  const batches = []
+  const models = ['fastback', 'saloon', 'hatch', 'touring']
+  let player = Math.max(0, models.indexOf(new URLSearchParams(location.search).get('car')))
+  let offset = pack.byteLength - meshBytes
+  for (let family = 0; family < models.length; family++) {
+    const vertices = new Uint32Array(pack, offset, 1)[0]
+    offset += 4
+    const profile = new Float32Array(pack, offset, 8)
+    offset += profile.byteLength
+    const mesh = upload(pack.slice(offset, offset + vertices * 28))
+    offset += vertices * 28
+    const ids = []
+    for (let i = 0; i < cars; i++) {
+      if (Math.min(models.length - 1, Math.floor(source[8 * i + 4] * models.length)) === family) ids.push(i)
+    }
+    if (family === player) ids.push(cars)
+    batches.push({ profile, mesh, vertices, ids })
+  }
+  const vehicles = buffer(carData.byteLength + 32, U.VERTEX)
+  // The draw stream and reflection lists share instance indices, even after a
+  // body change. Each entry holds pose, profile, seed, brake state and span.
+  const total = cars + 1
+  const proxies = new Float32Array(total * 16)
+  const meta = new Uint32Array(proxies.buffer)
+  const links = new Uint32Array(total * (total - 1))
+  const traffic = buffer(proxies.byteLength, U.STORAGE)
+  const neighbors = buffer(links.byteLength, U.STORAGE)
+  function updateReflections() {
+    let end = 0
+    for (let i = 0; i < total; i++) {
+      const base = i * 16
+      meta[base + 14] = end
+      for (let j = 0; j < total; j++) {
+        if (i === j) continue
+        const dx = proxies[base] - proxies[j * 16]
+        const dz = proxies[base + 1] - proxies[j * 16 + 1]
+        // 13 m ray plus up to 3 m from each center to the body.
+        if (dx * dx + dz * dz < 19 * 19) links[end++] = j
+      }
+      meta[base + 15] = end
+    }
+    q.writeBuffer(traffic, 0, proxies)
+    if (end) q.writeBuffer(neighbors, 0, links, 0, end)
+  }
+  const points = buffer(16384 * 16, U.VERTEX)
+  const indices = []
+  for (let i = 0; i < 24; i += 4) indices.push(i, i + 1, i + 2, i + 2, i + 1, i + 3)
+  const index = upload(new Uint16Array(indices), U.INDEX)
+  const module = device.createShaderModule({ code })
+  const info = await module.getCompilationInfo()
+  for (const m of info.messages) if (m.type === 'error') throw Error(m.lineNum + ' ' + m.message)
+  // Expand the four-channel latent mip chain once. The material pass then
+  // needs just two filtered texture fetches, including in the wet mirror.
+  function decodeMaterials() {
+    const layers = 6, levels = 10, side = 512
+    const header = layers * (16 * 4 + 16 + 8 * 16 + 8) * 4
+    const texels = layers * (4 ** levels - 1) / 3
+    if (materials.byteLength !== header + texels * 4) throw Error('Invalid material field')
+    const coefficients = upload(materials.slice(0, header), U.STORAGE)
+    const latent = upload(materials.slice(header), U.STORAGE)
+    const atlas = device.createTexture({
+      size: [side, side, layers * 2], format: 'rgba8unorm', mipLevelCount: levels,
+      usage: T.STORAGE_BINDING | T.TEXTURE_BINDING,
+    })
+    const pipeline = device.createComputePipeline({
+      layout: 'auto', compute: { module, entryPoint: 'decodeMaterial' },
+    })
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(pipeline)
+    for (let level = 0; level < levels; level++) {
+      const view = atlas.createView({ dimension: '2d-array', baseMipLevel: level, mipLevelCount: 1 })
+      pass.setBindGroup(0, device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 16, resource: { buffer: coefficients } },
+          { binding: 17, resource: { buffer: latent } },
+          { binding: 18, resource: view },
+        ],
+      }))
+      const groups = Math.ceil((side >> level) / 8)
+      pass.dispatchWorkgroups(groups, groups, layers)
+    }
+    pass.end()
+    q.submit([encoder.finish()])
+    coefficients.destroy()
+    latent.destroy()
+    return atlas.createView({ dimension: '2d-array' })
+  }
+  const atlas = decodeMaterials()
+  const tile = device.createSampler({
+    addressModeU: 'repeat', addressModeV: 'repeat',
+    minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 4,
+  })
+  const layout = (arrayStride, stepMode, first, ...formats) => {
+    let offset = 0
+    const attributes = formats.map((format, i) => {
+      const entry = { shaderLocation: first + i, format, offset }
+      offset += format.endsWith('4') ? 16 : format.endsWith('3') ? 12 : format.endsWith('2') ? 8 : 4
+      return entry
+    })
+    return { arrayStride, stepMode, attributes }
+  }
+  const boxes = layout(32, 'instance', 0, 'float32x3', 'float32x3', 'uint32x2')
+  const body = layout(28, 'vertex', 3, 'float32x3', 'float32x3', 'float32')
+  const limbs = buffer(96 * 48, U.VERTEX)
+  const walkers = buffer(peopleBytes, U.VERTEX)
+  const gaits = new Float32Array(peopleBytes / 4)
+  const segment = layout(48, 'instance', 0, 'float32x4', 'float32x4', 'float32x4')
+  const particles = layout(16, 'instance', 6, 'float32x4')
+  const pipe = (entryPoint, buffers, fragment, samples, constants) =>
+    device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module, entryPoint, buffers },
+      fragment: fragment
+        ? {
+            module,
+            entryPoint: fragment,
+            constants,
+            targets: fragment === 'cutLeaves' ? [] : [
+              {
+                format,
+                blend:
+                  fragment === 'splash' || fragment === 'lightPool'
+                    ? {
+                        color: { srcFactor: 'src-alpha', dstFactor: fragment === 'lightPool' ? 'one' : 'one-minus-src-alpha' },
+                        alpha: { srcFactor: 'zero', dstFactor: 'one' },
+                      }
+                    : undefined,
+              },
+            ],
+          }
+        : undefined,
+      depthStencil: {
+        format: 'depth32float',
+        depthCompare: 'less-equal',
+        depthWriteEnabled: fragment !== 'splash' && fragment !== 'lightPool',
+      },
+      multisample: { count: samples, alphaToCoverageEnabled: samples > 1 && entryPoint === 'sprig' },
+    })
+  const tex = (size, format, sampleCount = 1) =>
+    device.createTexture({
+      size,
+      format,
+      sampleCount,
+      usage: T.RENDER_ATTACHMENT | (sampleCount === 1 || format === 'depth32float' ? T.TEXTURE_BINDING : 0),
+    })
+  const reactions = device.createTexture({
+    size: nearSize, format: 'rg8unorm', usage: T.TEXTURE_BINDING | T.COPY_DST,
+  })
+  const water = device.createTexture({
+    size: [W, H],
+    format: 'rgba8unorm',
+    usage: T.TEXTURE_BINDING | T.COPY_DST,
+  })
+  const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
+  const size = probeSize
+  if (fields.some(f => f && f.byteLength !== reflectionBytes)) throw Error('Invalid avenue reflection field')
+  const probes = device.createTexture({
+    size, dimension: '3d', format: 'rgba8unorm', usage: T.TEXTURE_BINDING | T.COPY_DST,
+  })
+  const weights = buffer(560, U.STORAGE)
+  let activeField
+  function selectLighting(next) {
+    if (!next || next === activeField) return
+    q.writeTexture({ texture: probes }, new Uint8Array(next, 0, bytes),
+      { bytesPerRow: size[0] * 4, rowsPerImage: size[1] }, size)
+    q.writeBuffer(weights, 0, next, bytes, 560)
+    activeField = next
+  }
+  const wrap = device.createSampler({ addressModeU: 'repeat', minFilter: 'linear', magFilter: 'linear' })
+  const compare = device.createSampler({
+    compare: 'less-equal',
+    minFilter: 'linear',
+    magFilter: 'linear',
+  })
+  const shadow = tex([2048, 2048], 'depth32float')
+  const fallback = tex([1, 1], format)
+  const passes = [0, 1, 2].map((id) => {
+    const samples = id === 0 ? 4 : 1
+    const fragment = id === 2 ? undefined : 'paint'
+    const solid = { mirrored: +(id === 1), cutout: 0 }
+    const cut = { ...solid, cutout: 1 }
+    return {
+      uniform: buffer(64, U.UNIFORM),
+      samples,
+      storefronts: id === 2 ? [] : [solid, cut].map(constants => pipe('box', [boxes], 'storefront', samples, constants)),
+      pipelines: [
+        pipe('box', [boxes], fragment, samples, solid),
+        pipe('car', [boxes, body], fragment, samples, cut),
+        ...(id === 2 ? [] : [pipe('sky', [], 'horizon', samples)]),
+        ...(id === 0 ? [pipe('spray', [particles], 'splash', samples)] : []),
+        ...(id === 0 ? [pipe('beam', [boxes], 'lightPool', samples)] : []),
+        pipe('branch', [segment], id === 2 ? undefined : 'foliage', samples),
+        pipe('sprig', [segment], id === 2 ? 'cutLeaves' : 'foliage', samples),
+        pipe('limb', [segment], id === 2 ? undefined : 'suit', samples),
+      ],
+    }
+  })
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+  const tunnel = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module, entryPoint: 'sky' },
+    fragment: { module, entryPoint: 'shutter', targets: [{ format }] },
+  })
+  const shutter = createShutter(device, module, format, total)
+  const lens = buffer(16, U.UNIFORM)
+  let finishGroup
+  let targets = [],
+    width,
+    height
+  function resize() {
+    width = canvas.width = Math.round(innerWidth * devicePixelRatio)
+    height = canvas.height = Math.round(innerHeight * devicePixelRatio)
+    for (const t of targets) t.destroy()
+    const half = [Math.ceil(width / 2), Math.ceil(height / 2)]
+    targets = [
+      tex([width, height], format, 4),
+      tex([width, height], 'depth32float', 4),
+      tex(half, format),
+      tex(half, 'depth32float'),
+    ]
+    finishGroup = null
+    shutter.resize()
+    passes.forEach(({ pipelines, uniform, storefronts }, id) => {
+      passes[id].storefrontGroups = storefronts.map(storefront => {
+        const resources = { 0: { buffer: uniform }, 3: sampler, 4: shadow.createView(), 5: compare, 6: probes.createView(),
+          7: { buffer: weights }, 8: wrap, 12: tile, 22: signMap.createView(), 26: street.createView() }
+        return device.createBindGroup({
+          layout: storefront.getBindGroupLayout(0),
+          entries: Object.entries(resources).map(([binding, resource]) => ({ binding: Number(binding), resource })),
+        })
+      })
+      passes[id].groups = pipelines.map((pipeline, k) => {
+        const resources = [{ buffer: uniform }]
+        if (id !== 2 && k < 2)
+          resources.push(
+            water.createView(),
+            (id === 1 ? fallback : targets[2]).createView(),
+            sampler,
+            shadow.createView(),
+            compare,
+            probes.createView(),
+            { buffer: weights },
+            wrap,
+            { buffer: traffic },
+            { buffer: neighbors },
+            atlas,
+            tile,
+          )
+        const entries = resources.map((resource, binding) => ({ resource, binding }))
+        if (id !== 2 && k < 2) entries.push(
+          { binding: 22, resource: signMap.createView() },
+          { binding: 26, resource: street.createView() },
+          { binding: 27, resource: reactions.createView() },
+        )
+        const tree = k === pipelines.length - 3 || k === pipelines.length - 2
+        if (tree && (id !== 2 || k === pipelines.length - 2)) {
+          entries.push({ binding: 20, resource: leafView }, { binding: 21, resource: leafFilter })
+          if (id !== 2) entries.push({ binding: 4, resource: shadow.createView() }, { binding: 5, resource: compare })
+        }
+        return device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries,
+        })
+      })
+    })
+  }
+  resize()
+  const uniforms = new Float32Array(16)
+  function draw(s) {
+    if (
+      width !== Math.round(innerWidth * devicePixelRatio) ||
+      height !== Math.round(innerHeight * devicePixelRatio)
+    )
+      resize()
+    const districtMesh = districts[s.weather - 5]
+    selectLighting(lighting[s.weather])
+    const swing = s.swing
+    const motion = swing && !reducedMotion.matches && !s.probe
+    const degrees = s.probe || reducedMotion.matches ? 0 : window.shutterAngle
+    const exposure = shutter.begin(s, degrees, !!s.probe)
+    const speed = motion && degrees === undefined && !s.finished ? Math.min(1, swing.follow[2]) : 0
+    const post = speed > .01 || exposure
+    if (post) targets[4] ??= tex([width, height], format)
+    if (speed > .01 && !finishGroup) {
+      finishGroup = device.createBindGroup({
+        layout: tunnel.getBindGroupLayout(0),
+        entries: [
+          { binding: 13, resource: targets[4].createView() },
+          { binding: 14, resource: sampler },
+          { binding: 15, resource: { buffer: lens } },
+        ],
+      })
+    }
+    const segments = swing?.pose() || 0
+    if (segments) q.writeBuffer(limbs, 0, swing.rig, 0, segments * 12)
+    const strides = s.probe ? 0 : posePeople(gaits, s.time, swing ? swing.p[2] - 8 : s.z - 10)
+    if (strides) q.writeBuffer(walkers, 0, gaits, 0, strides * 12)
+    let hero = 0
+    let dst = 0
+    for (const batch of batches) {
+      batch.first = dst / 8
+      for (const i of batch.ids) {
+        if (i === cars) hero = dst / 8
+        const base = dst * 2
+        const yaw = s.instances[i * 8 + 3]
+        proxies[base] = s.instances[i * 8]
+        proxies[base + 1] = s.instances[i * 8 + 2]
+        proxies[base + 2] = Math.cos(yaw)
+        proxies[base + 3] = Math.sin(yaw)
+        proxies.set(batch.profile, base + 4)
+        meta[base + 12] = s.codes[i * 8 + 7]
+        meta[base + 13] = s.codes[i * 8 + 6]
+        for (let j = 0; j < 8; j++) stream[dst++] = s.codes[i * 8 + j]
+      }
+    }
+    updateReflections()
+    q.writeBuffer(vehicles, 0, stream)
+    q.writeBuffer(points, 0, s.spray, 0, s.n * 4)
+    if (s.mode)
+      q.writeTexture({ texture: water }, s.water.texture(), { bytesPerRow: W * 4 }, [W, H])
+    const encoder = device.createCommandEncoder()
+    for (const id of s.mode ? [2, 1, 0] : [2, 0]) {
+      const { pipelines, groups, uniform, storefronts, storefrontGroups } = passes[id]
+      const follow = width < height ? 9 : 7.4
+      uniforms.set([
+        s.x - s.yaw * 3,
+        2.95,
+        s.z - follow,
+        width / height,
+        s.yaw * 0.46,
+        width < height ? 1.12 : 1.58,
+        s.weather,
+        id,
+        width,
+        height,
+        s.x,
+        s.z,
+        s.time,
+      ])
+      uniforms[13] = uniforms[14] = uniforms[15] = 0
+      const staged = [0, 2, 5, 6].includes(s.weather) && !s.probe
+      if (staged) {
+        // A low chase car on a longer lens, with the weight of a stabilised head.
+        const sway = reducedMotion.matches ? 0 : 1
+        const chase = width < height ? 9.8 : 8.9
+        uniforms.set([
+          s.x - s.yaw * 3.6 + sway * 0.035 * Math.sin(s.time * 0.83),
+          1.92 + sway * 0.022 * Math.sin(s.time * 1.31 + 0.6),
+          s.z - chase,
+        ])
+        uniforms[5] = width < height ? 1.3 : 1.86
+        uniforms[14] = 0.018 + sway * 0.0022 * Math.sin(s.time * 0.59)
+        uniforms[15] = sway * (s.yaw * 0.035 + 0.0018 * Math.sin(s.time * 0.71))
+      }
+      if (swing) {
+        const [x, y, z] = swing.p
+        const [trail, lift, zoom, roll] = motion ? swing.follow : [0, 0, 0, 0]
+        const distance = (width < height ? 6.7 : 5.1) * (staged ? 1.32 : 1) + zoom * 0.64
+        const rise = 1.17 + lift
+        // Leave from the driving camera, keep its momentum for a beat and let
+        // the swinger pull away before the follow camera takes over.
+        const t = Math.min(1, swing.time / 1.1)
+        const blend = t * t * (3 - 2 * t)
+        const lag = swing.time * Math.exp(-5 * swing.time)
+        const mix = (a, b) => a + (b - a) * blend
+        uniforms.set([
+          x + mix(uniforms[0] - s.x, -trail),
+          y + mix(uniforms[1] - 2.8, rise) - 13 * lag,
+          z + mix(uniforms[2] - s.z, -distance) - 8 * lag,
+        ])
+        uniforms[4] = mix(uniforms[4], Math.atan2(trail, distance) * 1.12)
+        uniforms[5] = mix(uniforms[5], (width < height ? 1.14 : 1.58) * (staged ? 1.12 : 1) * (1 - 0.17 * zoom))
+        uniforms[14] = mix(uniforms[14] || Math.atan2(0.089, 0.996), Math.atan2(rise, distance) - 0.103)
+        uniforms[15] = mix(uniforms[15], roll)
+      }
+      if (s.probe) {
+        uniforms.set([0, 1.4, s.probe.z, 1, s.probe.yaw, 1])
+        uniforms.set([0, s.probe.z, 0, s.probe.up ? 2 : 1], 10)
+      }
+      if (!id && exposure) uniforms[13] = -1
+      if (!id && s.mode)
+        q.writeTexture({ texture: reactions }, s.water.near.texture(uniforms[0], uniforms[2]),
+          { bytesPerRow: nearSize[0] * 2 }, nearSize)
+      q.writeBuffer(uniform, 0, uniforms)
+      const pass = encoder.beginRenderPass({
+        colorAttachments:
+          id === 2
+            ? []
+            : [
+                {
+                  view: targets[id * 2].createView(),
+                  loadOp: 'clear',
+                  storeOp: id ? 'store' : 'discard',
+                  resolveTarget: id ? undefined : (post ? targets[4] : context.getCurrentTexture()).createView(),
+                },
+              ],
+        depthStencilAttachment: {
+          view: (id === 2 ? shadow : targets[id * 2 + 1]).createView(),
+          depthClearValue: 1,
+          depthLoadOp: 'clear',
+          depthStoreOp: id === 2 || (!id && exposure) ? 'store' : 'discard',
+        },
+      })
+      function use(k) {
+        pass.setPipeline(pipelines[k])
+        pass.setBindGroup(0, groups[k])
+      }
+      if (id !== 2) {
+        use(2)
+        pass.draw(3)
+      }
+      use(0)
+      pass.setIndexBuffer(index, 'uint16')
+      // Probes look every way. An overcast sun behind the camera casts forward.
+      const everything = s.probe || (id === 2 && s.weather !== 0 && s.weather !== 2)
+      const meshes = districtMesh ? [city, districtMesh] : [city]
+      for (const part of [0, 1, 2]) {
+        if (part && storefronts.length) {
+          pass.setPipeline(storefronts[part - 1])
+          pass.setBindGroup(0, storefrontGroups[part - 1])
+        }
+        for (const { buffer, edges } of meshes.map((mesh) => mesh[part])) {
+          const first = everything ? 0 : firstAhead(edges, uniforms[2] - 4)
+          pass.setVertexBuffer(0, buffer)
+          if (first < edges.length) pass.drawIndexed(36, edges.length - first, 0, 0, first)
+        }
+      }
+      const runs = visibleTrees(ranges, uniforms)
+      use(pipelines.length - 3)
+      pass.setVertexBuffer(0, branches)
+      for (const { start, end } of runs) pass.draw(42, end.branch - start.branch, 0, start.branch)
+      use(pipelines.length - 2)
+      pass.setVertexBuffer(0, sprays)
+      for (const { start, end } of runs) pass.draw(6, end.leaf - start.leaf, 0, start.leaf)
+      use(1)
+      pass.setVertexBuffer(0, vehicles)
+      // Cull only raster work. Off-camera vehicles still contribute to paint and glass.
+      const sin = Math.sin(uniforms[4]), cos = Math.cos(uniforms[4])
+      const pitch = uniforms[14] || Math.atan2(.089, .996)
+      const sp = Math.sin(pitch), cp = Math.cos(pitch)
+      const sr = Math.sin(uniforms[15]), cr = Math.cos(uniforms[15])
+      const slope = uniforms[3] / uniforms[5]
+      const margin = 4 * Math.hypot(1, slope)
+      function inView(i) {
+        const x = proxies[i * 16], dz = proxies[i * 16 + 1] - uniforms[2]
+        if (id === 2) return Math.abs(x) < 85 && Math.abs(dz - 42) < 110
+        const dx = x - uniforms[0], dy = (id === 1 ? -1 : 1) - uniforms[1]
+        const z = dx * sin + dz * cos
+        const depth = z * cp - dy * sp
+        const side = (dx * cos - dz * sin) * cr - (dy * cp + z * sp) * sr
+        // A four-metre sphere encloses even the longest touring body at any yaw.
+        return depth > -4 && Math.abs(side) < slope * depth + margin
+      }
+      for (const { mesh, vertices, ids, first } of batches) {
+        if (s.probe) break
+        pass.setVertexBuffer(1, mesh)
+        let start = first
+        for (let i = first; i <= first + ids.length; i++) {
+          if (i < first + ids.length && inView(i)) continue
+          if (i > start) pass.draw(vertices, i - start, 0, start)
+          start = i + 1
+        }
+      }
+      if (!id && (s.weather === 3 || districtMesh) && !s.probe) {
+        use(4)
+        pass.draw(36, total)
+      }
+      if (!id && s.n) {
+        use(3)
+        pass.setVertexBuffer(0, points)
+        pass.draw(3, s.n)
+      }
+      if (segments || strides) use(pipelines.length - 1)
+      for (const [rig, n] of [[walkers, strides], [limbs, segments]]) {
+        if (!n) continue
+        pass.setVertexBuffer(0, rig)
+        pass.draw(12 * 7 * 6, n)
+      }
+      pass.end()
+    }
+    if (post) {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }],
+      })
+      if (exposure) {
+        shutter.finish(pass, targets, passes[0].uniform, traffic, hero, s, uniforms)
+      } else {
+        q.writeBuffer(lens, 0, new Float32Array([speed, swing.follow[0], swing.follow[1], swing.time]))
+        pass.setPipeline(tunnel)
+        pass.setBindGroup(0, finishGroup)
+        pass.draw(3)
+      }
+      pass.end()
+    }
+    shutter.remember(uniforms, proxies)
+    q.submit([encoder.finish()])
+  }
+  function nextBody() {
+    shutter.reset()
+    batches[player].ids.pop()
+    player = (player + 1) % models.length
+    batches[player].ids.push(cars)
+    return models[player]
+  }
+  return { draw, carData, nextBody }
+}

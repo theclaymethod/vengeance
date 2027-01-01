@@ -85,11 +85,11 @@ same transfers, adds rain and drains water at the verges and through a
 distributed sink. Local depth, road height, surface dampness and recent
 disturbance share a texture. The app caps catch-up at five ticks per frame.
 
-Traffic uses Metropolis body meshes, seeded proportions and car paint.
+Traffic uses Slop City body meshes, seeded proportions and car paint.
 One instanced wheel mesh supplies the beveled spokes, rim, lugs and
 drilled rotor in both the street and mirror passes. Distance traveled
 sets the spin angle. The brake caliper stays fixed to the axle. A neural decoder fitted to nighttime views from 18 of 24 positions
-along the Metropolis avenue supplies reflections on the cars. Nearby moving cars contribute
+along the Slop City avenue supplies reflections on the cars. Nearby moving cars contribute
 through the city shader’s vehicle proxies. The shader adds direct street lighting and
 headlights separately so they move with the traffic.
 
@@ -134,12 +134,12 @@ separate cost. The road relief is evaluated once during startup.
 
 ## Rebuild the assets
 
-The original Metropolis checkout is optional. To recapture the night street,
-use its `bench/metro/drive` folder with the generated city pack and serve it
-with `python3 serve.py`. Run `uv run --with mlx --with numpy --with pillow --with playwright python reflections.py --night`
-on Apple Silicon with Chrome installed. From the Relic root, use
-`python3 examples/asphalt/prepare.py --city /path/to/blood-vgpu` with
-`clang++` to refresh the fleet, probe field and shared WGSL.
+To recapture the night street, serve the Relic root on port 17907 with
+[Slop City](../slop-city/README.md) set up. Run
+`uv run --with mlx --with numpy --with pillow --with playwright python examples/slop-city/reflections.py --night`
+on Apple Silicon with Chrome installed. Then run
+`python3 examples/asphalt/prepare.py` with `clang++` to refresh the fleet,
+probe field and shared WGSL.
 
 The capture excludes moving cars. Each of 24 positions contributes a
 192 × 80 panorama with sharp and blurred targets. The trainer reserves two
