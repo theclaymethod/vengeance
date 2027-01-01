@@ -207,10 +207,11 @@ export function createColossus() {
   }
 
   pose(0)
-  return Object.assign(self, {
-    bones, begin, update,
+  Object.assign(self, {bones, begin, update})
+  // Copy descriptors so the follow camera samples the current pose every frame.
+  return Object.defineProperties(self, Object.getOwnPropertyDescriptors({
     get count() { return count },
     get chest() { return toWorld([0, 6, 0]) },
     get mouth() { return toWorld([0, 6.9 + self.roar * 1.4, 6]) },
-  })
+  }))
 }

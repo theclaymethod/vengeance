@@ -55,7 +55,7 @@ async function capture(shot) {
     try {
       const path = await realpath(root+decodeURIComponent(url.pathname.slice(1)))
       if (!['examples/'+scene+'/', 'web/', 'dist/', '.relic/runtime.wasm'].some(prefix=>path.startsWith(root+prefix)) ||
-          path.includes('/.scratch/') || !(await stat(path)).isFile()) throw Error('Outside scene')
+          path.slice(root.length).split('/').includes('.scratch') || !(await stat(path)).isFile()) throw Error('Outside scene')
       res.writeHead(200,{'Content-Type':types[extname(path)]||'application/octet-stream'})
       createReadStream(path).on('error',e=>res.destroy(e)).pipe(res)
     } catch {
