@@ -1,4 +1,4 @@
-import {loadVengeance} from './vengeance.js'
+import {loadRelic} from './relic.js'
 
 // Immutable input binding, mutable contents. Encode once per submission.
 export async function createVolumeLight(device,density,{size=32}={}){
@@ -8,7 +8,7 @@ export async function createVolumeLight(device,density,{size=32}={}){
   const url=path=>new URL('./volume/'+path,import.meta.url)
   const response=await fetch(url('scatter.wgsl'))
   if(!response.ok)throw Error('Missing volume/scatter.wgsl')
-  const model=await loadVengeance(url('model/vengeance.json'),device)
+  const model=await loadRelic(url('model/relic.json'),device)
   if(!model.tally||!model.code.startsWith(model.tally))throw Error('Mismatched scattering shader')
   const module=device.createShaderModule({code:model.tally+'\n'+await response.text()})
   const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'illuminate'}})

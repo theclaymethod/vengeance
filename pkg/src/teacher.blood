@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 priv const METAL: str = "#include <metal_stdlib>\nusing namespace metal;\n"
 priv const MARK: str = "// --- teacher ---"

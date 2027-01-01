@@ -1,0 +1,35 @@
+# Relic examples
+
+Serve the repository root with a local HTTP server and open `/` in a WebGPU browser to view the homepage and all in-repo examples:
+
+```sh
+python3 -m http.server 17907 --bind 127.0.0.1
+```
+
+The machine-readable directory lives in [`catalog.json`](catalog.json).
+
+## In this repository
+
+| Example | Summary | Notes |
+|---|---|---|
+| [Tide and Cloud](tide/) | Stir a glowing shoreline or move a light through a cloud using reusable Relic passes. | [README](tide/README.md) |
+| [Wet asphalt](asphalt/) | Steer through rain, switch cars, and pause to inspect tire wakes and reflections over a learned roadbed. | [README](asphalt/README.md) |
+| [Pool](pool/) | Make ripples, go underwater, and compare neural caustics against a traced reference. | [README](pool/README.md) |
+| [Statue](statue/) | Switch the floor between crimson and emerald and watch dynamic indirect color bounce onto the sculpture. | [README](statue/README.md) |
+| [Velvet and Silk](velvet-silk/) | Raise the wind on a velvet gown and silk sash, then turn the light across them. | [README](velvet-silk/README.md) |
+| [Paper Alchemy](origami/) | Fold one sheet between Butterfly, Lotus, Plane, and Cat with reversible scrubbing. | [README](origami/README.md) |
+| [Deformation](deformation/) | Pull and bend paper and titanium sheets with shared offsets and live light inspection. | [README](deformation/README.md) |
+| [Tidal glaze](relief/) | Drag light across a Blood reference and a typed neural shader, inspecting normal, height, and roughness maps. | [README](relief/README.md) |
+| [Changing the glaze](metal-fit/) | Refit 80 roughness coefficients in Tidal Glaze on Apple Silicon and compare Metal against Core ML. | [README](metal-fit/README.md) · run `examples/metal-fit/run.sh` first |
+
+## Sibling and hosted showcase demos
+
+These live in their own repositories or on `claytonkim.com/experiments/*` and are referenced here without duplicating their engines or trained weights.
+
+| Demo | Live URL | Local repo | Local dev |
+|---|---|---|---|
+| Arrow over Black Sand | [claytonkim.com/experiments/arrow](https://claytonkim.com/experiments/arrow) | `../arrow-neural-webgpu` | `python3 -m http.server 8000 --bind 127.0.0.1` |
+| Pocket Tokyo | [claytonkim.com/experiments/pocket-tokyo](https://claytonkim.com/experiments/pocket-tokyo) | `../neural-pocket-tokyo` | `python3 -m http.server 58263 --bind 127.0.0.1` |
+| Pillars of Creation | [claytonkim.com/experiments/pillars](https://claytonkim.com/experiments/pillars) | `../blood-pillars-of-creation` | `web/viewer.html` (after Blood build) |
+| Sunspire Citadel | [claytonkim.com/experiments/sunspire](https://claytonkim.com/experiments/sunspire) | `~/os/site/apps/portfolio/public/experiments/sunspire-webgpu` | Hosted in `os/site` at `/experiments/sunspire` |
+| Metropolis | — | `../blood-vgpu` | `python3 bench/metro/drive/serve.py` (`http://127.0.0.1:8917/`) |

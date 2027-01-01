@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 priv const HOLD:u64 = 8192
 
@@ -146,7 +146,7 @@ priv fn field_run(m:FieldManifest,w:[u8],metal:str,p:[f32],raw:[u8],wasm:[u8])
         native_crc32:std.hash.crc32(output),max_error:peak,psnr:-10.0*std.num.max(1e-20,mse/(HOLD*channels).to_f64()).log10() }
 }
 
-pub fn Vengeance.bakeStruct(b:Vengeance,path:str)
+pub fn Relic.bakeStruct(b:Relic,path:str)
     needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,vgpu_metal.Metal,Blas }
     fails { std.sys.IoError,std.Malformed,GpuError }
 {
@@ -175,25 +175,25 @@ pub fn Vengeance.bakeStruct(b:Vengeance,path:str)
     std.sys.Fs.make_dir_all(dir)?
     check_bundle(b,dir,false)?
     integrations(dir,b.exports,wgsl,metal,true,false)?
-    save(".vengeance/${m.teacher_crc32}.blood",code)?
-    std.sys.Fs.write_atomic(".vengeance/${m.teacher_crc32}.holdout",raw)?
+    save(".relic/${m.teacher_crc32}.blood",code)?
+    std.sys.Fs.write_atomic(".relic/${m.teacher_crc32}.holdout",raw)?
     std.sys.Fs.write_atomic("$dir/weights.int8.bin",w)?
     std.sys.Fs.write_atomic("$dir/runtime.wasm",wasm)?
     save("$dir/shader.wgsl",wgsl)?
     save("$dir/shader.metal",metal)?
-    save("$dir/vengeance.json",std.json.encode(m))?
+    save("$dir/relic.json",std.json.encode(m))?
     save("$dir/certificate.json",std.json.encode(cert))?
     save(".scratch/struct.json",std.json.encode(cert))?
-    std.sys.Stdio.write_out("${s.input.name} → ${s.output.name} · ${m.count} B INT8 · ${cert.psnr} dB held out · $dir/vengeance.json\n")?
+    std.sys.Stdio.write_out("${s.input.name} → ${s.output.name} · ${m.count} B INT8 · ${cert.psnr} dB held out · $dir/relic.json\n")?
 }
 
 // Replay recorded labels without ever executing a source path from a manifest.
 pub fn replayStruct(dir:str) needs { std.sys.Fs,std.sys.Stdio,vgpu_metal.Metal }
     fails { std.sys.IoError,std.Malformed,std.json.Bad,GpuError }
 {
-    let text = std.sys.Fs.read_text("$dir/vengeance.json")?
+    let text = std.sys.Fs.read_text("$dir/relic.json")?
     let saved:FieldManifest = std.json.decode(text)?
-    let local = ".vengeance/${saved.teacher_crc32}"
+    let local = ".relic/${saved.teacher_crc32}"
     if !std.sys.Fs.exists("$local.holdout")? || !std.sys.Fs.exists("$local.blood")? {
         reject("The local Blood teacher or reference is missing. Re-bake with --struct in this project")?
     }

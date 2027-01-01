@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 // One bit per lattice region, in row-major order. Each quadrant can run
 // entirely on the network, entirely on the teacher, or split between them.
@@ -146,7 +146,7 @@ priv fn frontier(mut report:Plan) needs { std.sys.Stdio } fails { GpuError } {
 
 // Bounded search: first vary width, then promote the highest-loss cells of
 // the smallest and most accurate models. Measure each mixed kernel, never add tile timings.
-pub fn Vengeance.plan(move b:Vengeance,min_psnr:f64,max_ms:f64)
+pub fn Relic.plan(move b:Relic,min_psnr:f64,max_ms:f64)
     needs { vgpu_metal.Metal,Blas,std.sys.Fs,std.sys.Stdio }
     fails { GpuError,std.sys.IoError,std.Malformed,std.json.Bad }
 {

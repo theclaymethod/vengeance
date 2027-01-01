@@ -13,7 +13,7 @@ kernel void samples(device const float4 *weights [[buffer(0)]],
 }
 
 // One group maintains the gradient of 1/2 ||Xw-y||². Each coordinate
-// minimizes the quadratic directly on the Vengeance INT8 lattice.
+// minimizes the quadratic directly on the Relic INT8 lattice.
 kernel void fit(device const float *gram [[buffer(0)]],
                 device float *head [[buffer(1)]],
                 uint j [[thread_index_in_threadgroup]]) {

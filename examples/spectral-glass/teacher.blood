@@ -1,0 +1,27 @@
+namespace prism
+
+@derive(Copy)
+pub struct Beam { across:f32, spread:f32 }
+@derive(Copy)
+pub struct Focus { rgb:[f32;3] }
+
+// Integrate the finite aperture over 32 bands. The violet end bends furthest.
+pub fn teacher(p:Beam) -> Focus {
+    let r:f32 = 0.0
+    let g:f32 = 0.0
+    let b:f32 = 0.0
+    let i:i32 = 0
+    while i < 32 {
+        let w = (i.to_f32()+0.5)/32.0
+        let x = (p.across-0.5-0.76*p.spread*(w-0.5))*11.0
+        let f = 1.0/(1.0+x*x*x*x)
+        let a = (w-0.16)*5.0
+        let m = (w-0.48)*6.5
+        let c = (w-0.83)*5.0
+        r = r+f/(1.0+a*a*a*a)
+        g = g+f/(1.0+m*m*m*m)
+        b = b+f/(1.0+c*c*c*c)
+        i = i+1
+    }
+    Focus { rgb:[r/13.0,g/11.0,b/13.0] }
+}

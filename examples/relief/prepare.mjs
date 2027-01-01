@@ -4,11 +4,11 @@ import {existsSync, readFileSync, writeFileSync, statSync} from 'node:fs'
 import {crc32} from 'node:zlib'
 
 const dir = 'dist/relief'
-const model = JSON.parse(readFileSync(dir+'/vengeance.json'))
+const model = JSON.parse(readFileSync(dir+'/relic.json'))
 const cert = JSON.parse(readFileSync(dir+'/certificate.json'))
 const teacher = readFileSync('teachers/relief.blood')
 const prediction = readFileSync('.scratch/struct.rgba')
-const labels = readFileSync(`.vengeance/${model.teacher_crc32}.holdout`)
+const labels = readFileSync(`.relic/${model.teacher_crc32}.holdout`)
 const {samples} = cert
 if (crc32(teacher) !== model.teacher_crc32 || model.teacher_crc32 !== cert.teacher_crc32 ||
     model.crc32 !== cert.weights_crc32 || prediction.length !== samples * 16 ||
@@ -50,11 +50,11 @@ pub fn main() fails { std.sys.IoError } {
     }
 }
 `)
-const pinned = process.env.HOME+'/.blood/toolchains/v0.0.28/blood'
+const pinned = process.env.HOME+'/.blood/toolchains/v0.0.30/blood'
 const compiler = process.env.BLOOD || (existsSync(pinned) ? pinned : 'blood')
 execFileSync(compiler, ['run','.scratch/relief-tile.blood'], {stdio:'inherit'})
 
-const files = ['vengeance.json','runtime.wasm','weights.int8.bin','shader.wgsl','tally.wgsl']
+const files = ['relic.json','runtime.wasm','weights.int8.bin','shader.wgsl','tally.wgsl']
 const metrics = {
   weightsCRC: model.crc32, teacherCRC: model.teacher_crc32, size, samples,
   normalMeanDeg: errors.reduce((a,b) => a+b) / samples,

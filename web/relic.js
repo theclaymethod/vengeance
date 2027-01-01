@@ -41,12 +41,16 @@ function checkDevice(device) {
   if (deviceLost.get(device)) throw Error('WebGPU device lost. Reload the field on a new device.')
 }
 
-export async function loadVengeance(path, device) {
+export async function loadRelic(path, device) {
+  const ownedDevice = !device
   if (!device) {
     const adapter = await navigator.gpu?.requestAdapter()
     if (!adapter) throw Error('WebGPU required')
     device = await adapter.requestDevice()
   }
+  let uniform
+  try {
+  checkDevice(device)
   const url = new URL(path, document.baseURI)
   async function fetchBytes(file) {
     const res = await fetch(new URL(file, url), {cache:'no-store'})
@@ -63,7 +67,7 @@ export async function loadVengeance(path, device) {
   const typed = meta.version === 2 && meta.target === 'struct'
   if (!Number.isInteger(ir.width) || ir.width < 4 || ir.width % 4 || ir.quant !== 0 ||
       !Number.isInteger(meta.budget) || meta.budget < 1024 || count > meta.budget || meta.budget > 8192)
-    throw Error('Invalid Vengeance model dimensions')
+    throw Error('Invalid Relic model dimensions')
   if (typed) {
     const {input,output} = meta.schema
     if (![input,output].every(r=>Number.isInteger(r.lanes) && r.lanes>=1 && r.lanes<=32 &&
@@ -76,7 +80,7 @@ export async function loadVengeance(path, device) {
       count !== ir.width*(ir.width+22) ||
       !Number.isInteger(pitch) || pitch < 1 || pitch > 32 ||
       typeof meta.adapter !== 'boolean' || meta.adapter_bytes !== (meta.adapter ? 6*ir.width : 0))
-    throw Error('Invalid Vengeance manifest')
+    throw Error('Invalid Relic manifest')
   const [wasm,shader,trunk,room,snippet] = await Promise.all([
     fetchBytes('runtime.wasm'),fetchBytes('shader.wgsl'),fetchBytes(shared?'../weights.int8.bin':'weights.int8.bin'),
     meta.adapter ? fetchBytes('adapter.int8.bin') : new Uint8Array(),
@@ -104,8 +108,9 @@ export async function loadVengeance(path, device) {
   input.set(room,trunk.length)
   if ((e.checksum(src,count)>>>0) !== meta.crc32 || e.decode(src,count,dst,count) !== 1)
     throw Error('Invalid INT8 weights')
+  checkDevice(device)
   const decodedCRC = e.checksum(dst,size)>>>0
-  const uniform = device.createBuffer({size:size+(planned?16:0),usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+  uniform = device.createBuffer({size:size+(planned?16:0),usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
   device.queue.writeBuffer(uniform,0,e.memory.buffer,dst,size)
   e.blood_free(dst,size)
   e.blood_free(src,capacity)
@@ -118,11 +123,15 @@ export async function loadVengeance(path, device) {
       code = tally + tail
     }
     const evaluate = createEvaluator(device,code,uniform,meta.schema)
-    return {device,uniform,meta,code,tally,evaluate,decodedCRC,bytes:count}
+    function destroy() {
+      uniform.destroy()
+      if (ownedDevice) device.destroy()
+    }
+    return {device,uniform,meta,code,tally,evaluate,destroy,decodedCRC,bytes:count}
   }
-  checkDevice(device)
   const groups = Math.ceil(1920/(7*pitch))*Math.ceil(1080/(7*pitch))
   function setView(z,w) {
+    checkDevice(device)
     if (!planned || ![z,w].every(x=>Number.isFinite(x) && x>=0 && x<=1))
       throw Error('Use a planned field and normalized z,w')
     device.queue.writeBuffer(uniform,size,new Float32Array([z,w,0,0]))
@@ -161,7 +170,7 @@ export async function loadVengeance(path, device) {
       device.createRenderPipelineAsync({layout:'auto',
         vertex:{module:screen},fragment:{module:screen,targets:[{format}]}})
     ])
-    if (destroyed) throw Error('Vengeance field destroyed')
+    if (destroyed) throw Error('Relic field destroyed')
     checkDevice(device)
     const buffer = device.createBuffer({size:nodes*16,usage:GPUBufferUsage.STORAGE})
     const bind = (pipeline,...buffers) => device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
@@ -176,13 +185,13 @@ export async function loadVengeance(path, device) {
     if (renderState) renderState.z = undefined
   }
   async function render(canvas,z=0.43,w=0.57) {
-    if (destroyed) throw Error('Vengeance field destroyed')
+    if (destroyed) throw Error('Relic field destroyed')
     checkDevice(device)
     if (!planned && (z!==0.43 || w!==0.57)) throw Error('Variable views require a planned field')
     if (!renderState) {
       pending ??= prepareScreen().finally(()=>{ pending=undefined })
       await pending
-      if (destroyed) throw Error('Vengeance field destroyed')
+      if (destroyed) throw Error('Relic field destroyed')
       checkDevice(device)
     }
     // Write the view after compilation so overlapping first draws cannot
@@ -220,8 +229,14 @@ export async function loadVengeance(path, device) {
     renderState?.buffer.destroy()
     renderState = undefined
     uniform.destroy()
+    if (ownedDevice) device.destroy()
   }
   return {device,uniform,meta,code,tally,groups,render,setView,invalidate,destroy,decodedCRC,bytes:count}
+  } catch (err) {
+    uniform?.destroy()
+    if (ownedDevice) device.destroy()
+    throw err
+  }
 }
 
 // Input and output are tightly packed in manifest order, including boolean
@@ -229,21 +244,26 @@ export async function loadVengeance(path, device) {
 function createEvaluator(device,code,uniform,schema) {
   let pipeline
   return async points=>{
+    checkDevice(device)
+    if(!(points instanceof Float32Array))
+      throw Error('Pass complete rows of '+schema.input.lanes+' floats')
     const n=points.length/schema.input.lanes
-    if(!(points instanceof Float32Array) || !Number.isInteger(n) || !n)
+    if(!Number.isInteger(n) || !n)
       throw Error('Pass complete rows of '+schema.input.lanes+' floats')
     const size=n*schema.output.lanes*4
     if(Math.ceil(n/64)>device.limits.maxComputeWorkgroupsPerDimension ||
-       Math.max(points.byteLength,size)>device.limits.maxStorageBufferBindingSize)
+       Math.max(points.byteLength,size)>Math.min(device.limits.maxStorageBufferBindingSize,device.limits.maxBufferSize))
       throw Error('Split the field into smaller batches')
     pipeline ??= device.createComputePipelineAsync({layout:'auto',
       compute:{module:device.createShaderModule({code}),entryPoint:'evaluate'}}).catch(error=>{pipeline=undefined;throw error})
     const ready=await pipeline
+    checkDevice(device)
     const U=GPUBufferUsage
-    const input=device.createBuffer({size:points.byteLength,usage:U.STORAGE|U.COPY_DST})
-    const output=device.createBuffer({size,usage:U.STORAGE|U.COPY_SRC})
-    const read=device.createBuffer({size,usage:U.COPY_DST|U.MAP_READ})
+    let input, output, read
     try {
+      input=device.createBuffer({size:points.byteLength,usage:U.STORAGE|U.COPY_DST})
+      output=device.createBuffer({size,usage:U.STORAGE|U.COPY_SRC})
+      read=device.createBuffer({size,usage:U.COPY_DST|U.MAP_READ})
       device.queue.writeBuffer(input,0,points)
       const bind=device.createBindGroup({layout:ready.getBindGroupLayout(0),
         entries:[uniform,input,output].map((buffer,binding)=>({binding,resource:{buffer}}))})
@@ -256,11 +276,12 @@ function createEvaluator(device,code,uniform,schema) {
       enc.copyBufferToBuffer(output,0,read,0,size)
       device.queue.submit([enc.finish()])
       await read.mapAsync(GPUMapMode.READ)
+      checkDevice(device)
       return new Float32Array(read.getMappedRange().slice(0))
     } finally {
-      input.destroy()
-      output.destroy()
-      read.destroy()
+      input?.destroy()
+      output?.destroy()
+      read?.destroy()
     }
   }
 }

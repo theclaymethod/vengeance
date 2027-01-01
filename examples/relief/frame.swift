@@ -23,10 +23,24 @@ let shader = try source + """
 
 float3 normal(float4 p) \(body("normal"))
 float3 glaze(float4 p, float2 uv, float4 light) \(body("glaze"))
+// Match the eight-texel periodic border in glaze.wgsl.
+float4 predict(float2 uv, device const float4 *weights) {
+    auto p = neural(Patch{uv}, weights);
+    return float4(p.tilt,p.height,p.roughness);
+}
+float4 wrapU(float2 uv, float w, device const float4 *weights) {
+    auto p = predict(uv,weights);
+    if (w == 0.f) return p;
+    return p + w*(predict(float2(1,uv.y),weights)-predict(float2(0,uv.y),weights));
+}
 kernel void tile(device const float4 *weights, texture2d<float, access::write> atlas,
                  uint2 id [[thread_position_in_grid]]) {
-    auto p = neural(Patch{(float2(id)+0.5)/256.0}, weights);
-    atlas.write(float4(p.tilt,p.height,p.roughness),id);
+    float2 uv = (float2(id)+0.5f)/256.f;
+    float2 w = 0.5f*sign(0.5f-uv)*(1.f-smoothstep(float2(0),float2(0.03125f),min(uv,1.f-uv)));
+    auto p = wrapU(uv,w.x,weights);
+    if (w.y != 0.f)
+        p += w.y*(wrapU(float2(uv.x,1),w.x,weights)-wrapU(float2(uv.x,0),w.x,weights));
+    atlas.write(p,id);
 }
 struct Vertex { float4 pos [[position]]; float2 uv; };
 vertex Vertex screen(uint i [[vertex_id]]) {

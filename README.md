@@ -1,36 +1,39 @@
-# Vengeance v2
+# Relic v2
 
 Bake a Blood function or a smooth lighting, simulation or material field into an INT8 neural shader. Blood trains the model, writes matching Metal and WGSL kernels, and builds the zero-import WASM decoder. The browser runs inference on WebGPU. No CDN or WebGL fallback.
 
 ## Quick start
 
-On Apple Silicon, install Blood 0.0.28, Apple command-line tools, wasm-ld (or Rust’s bundled linker), Node 22, Google Chrome and agent-browser. Chrome needs WebGPU timestamp queries for verification. Set `CHROME` to override the executable. Keep the binary beside its assets in this checkout.
+On Apple Silicon, install Blood 0.0.30, Apple command-line tools, wasm-ld (or Rust’s bundled linker), Node 22, Google Chrome and agent-browser. Chrome needs WebGPU timestamp queries for verification. Set `CHROME` to override the executable. Keep the binary beside its assets in this checkout.
 
 ```sh
 ./build.sh
 export PATH="$PWD:$PATH"
 mkdir -p .scratch/demo && cd .scratch/demo
-vengeance init
-vengeance bake
-vengeance verify
+relic init
+relic bake
+relic verify
 python3 -m http.server 8080 --bind 127.0.0.1
 ```
 
-Open [the starter](http://127.0.0.1:8080/). Run `vengeance watch` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `vengeance verify` to attach fresh Chrome measurements. The CLI bake command already does both.
+Open [the starter](http://127.0.0.1:8080/). Run `relic watch` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `relic verify` to attach fresh Chrome measurements. The CLI bake command already does both.
 
 In one project, overlapping `bake` and `verify` commands run one at a time because they share native replay files in `.scratch`. Watch releases the lock between updates and applies the latest stable edit when the project is free. Separate project directories can run in parallel.
 
 ## Explore the WebGPU examples
 
-Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1`.
-Open an example in a WebGPU browser. The trained models and controls are included.
+Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and open [the homepage](http://127.0.0.1:17907/) in a WebGPU browser to play the live demos and walk the gallery. Add `?bundle=./dist/relic.json` to view a baked field instead. See the full [examples directory](examples/README.md) (backed by [`examples/catalog.json`](examples/catalog.json)).
 
 - [Tide and Cloud](http://127.0.0.1:17907/examples/tide/) · Stir a glowing shoreline or move a light through a cloud. [Source](examples/tide/)
+- [Wet asphalt](http://127.0.0.1:17907/examples/asphalt/) · Steer through the rain, switch cars and pause to inspect the tire wakes. [Source](examples/asphalt/)
 - [Pool](http://127.0.0.1:17907/examples/pool/) · Make ripples, go underwater and compare the light patterns with a traced reference. [Source and training](examples/pool/)
 - [Statue](http://127.0.0.1:17907/examples/statue/) · Change the floor from crimson to emerald and watch light bounce onto the sculpture. [Source and training](examples/statue/)
-- [Wet asphalt](http://127.0.0.1:17907/examples/asphalt/) · Steer through the rain, switch cars and pause to inspect the tire wakes. [Source](examples/asphalt/)
+- [Paper Alchemy](http://127.0.0.1:17907/examples/origami/) · Fold one sheet between Butterfly, Lotus, Plane and Cat. [Source](examples/origami/)
+- [Deformation](http://127.0.0.1:17907/examples/deformation/) · Pull and bend paper and titanium sheets with shared offsets. [Source](examples/deformation/)
+- [Tidal glaze](http://127.0.0.1:17907/examples/relief/) · Compare a Blood reference and typed neural shader under moving light. [Source](examples/relief/)
+- [Changing the glaze](http://127.0.0.1:17907/examples/metal-fit/) · Refit 80 roughness coefficients on Apple Silicon and compare Metal vs. Core ML. [Source](examples/metal-fit/)
 
-Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud and Wet asphalt demonstrate reusable Vengeance passes and baked fields.
+Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud, Wet asphalt, Paper Alchemy, Deformation, Tidal glaze, and Changing the glaze demonstrate reusable Relic passes and baked fields. Sibling and hosted showcase demos (Arrow over Black Sand, Pocket Tokyo, Pillars of Creation, Sunspire Citadel, and Metropolis) are linked from [`examples/catalog.json`](examples/catalog.json) and [`examples/README.md`](examples/README.md) without copying their engines into this repository.
 
 ## Run water and volume lighting
 
@@ -49,32 +52,32 @@ Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud 
 For a standalone screen field, ask Blood for the fastest measured schedule meeting both bounds. This example requests at least 38 dB RGB PSNR and at most 1 ms median Metal GPU time at 1080p.
 
 ```sh
-vengeance bake --target light --min-psnr 38 --max-ms 1 --coarse-grid 6 --out dist/light
-vengeance verify --out dist/light
+relic bake --target light --min-psnr 38 --max-ms 1 --coarse-grid 6 --out dist/light
+relic verify --out dist/light
 ```
 
 The library uses the same planner. Call it inside the same `provide` block as `.run()`. The CLI also replays in Chrome.
 
 ```blood
-vengeance.Vengeance.target(.Light).coarseGrid(6).output("dist/light").plan(38.0,1.0)?
+relic.Relic.target(.Light).coarseGrid(6).output("dist/light").plan(38.0,1.0)?
 ```
 
 - **Search.** Blood trains up to five widths under the byte cap. It ranks a 4 × 4 grid of cells by squared RGB error, then tries routing the highest-error cells to the original teacher for the smallest and most accurate models. Each quadrant is neural, exact (all teacher samples), or hybrid (both). Neighboring tiles use the same decision at shared endpoints. Exact still interpolates between endpoints at the requested pitch.
 - **Selection.** Up to 16 schedules run on one Metal device in alternating order. Each gets two warm-ups and seven timed command buffers. The planner filters the measured quality/time Pareto frontier and selects the fastest qualifying schedule. The budget covers the tiled GPU pass at z = 0.43 and w = 0.57. It excludes training, upload, readback and presentation. Chrome timestamps are independent.
 - **Error.** Calibration compares bilinearly reconstructed RGB to the dense teacher at 16,384 random pixels with varying z and w. After selection, both 24,576 fresh grid samples and the ordinary 8,192 held-out point predictions must meet the floor. These are empirical, pooled measurements. Individual views and pixels can be worse. A failed search or independent validation exits nonzero before writing the bundle. Only the bounded set of candidates was searched.
-- **Diagnostics.** `plan.json` records the device, limits, per-cell squared error sums, raw times, frontier membership and zero-based selected index. Match its `manifest_crc32` against the bytes of `vengeance.json`. Cells are row-major from the top left, with bit zero of `exact_mask` at the top left. A set bit runs the teacher. A zero mask omits the teacher code. The optional `// --- residual ---` section before the teacher defines `residualBase(p)` for planned bakes. The light example integrates the union of three sphere silhouettes over 16 strips of the sun disk. It weights ambient light by projected solid angle and learns the remaining error against the original 128 paths.
+- **Diagnostics.** `plan.json` records the device, limits, per-cell squared error sums, raw times, frontier membership and zero-based selected index. Match its `manifest_crc32` against the bytes of `relic.json`. Cells are row-major from the top left, with bit zero of `exact_mask` at the top left. A set bit runs the teacher. A zero mask omits the teacher code. The optional `// --- residual ---` section before the teacher defines `residualBase(p)` for planned bakes. The light example integrates the union of three sphere silhouettes over 16 strips of the sun disk. It weights ambient light by projected solid angle and learns the remaining error against the original 128 paths.
 - **Replay.** `certificate.json` includes five moving 1080p views with paired same-grid timings, dense-reference PSNR, frame-difference RMSE and bitwise Metal/WebGPU checks. Single-target replay writes `.scratch/light-comparison.png` and `.scratch/light-weakest.png`. The latter shows the motion frame with the lowest `matched_psnr` against the equal-grid teacher. `frame_psnr` always uses the dense teacher. The existing point PSNR caps perfect agreement at 200 dB. Use the grid PSNR to see interpolation error.
 
-Use the updated [loader](web/vengeance.js) with planned version 3 bundles. Call `await field.render(canvas, z, w)` with normalized coordinates. For custom tiled dispatches, the uniform ends with one extra float4 containing z, w, 0, 0 after the decoded weights. Legacy screen and typed bundles keep their original layout. Planning supports `--budget` and `--emit` and is separate from watch, adapters, shared rooms and typed fields.
+Use the updated [loader](web/relic.js) with planned version 3 bundles. Call `await field.render(canvas, z, w)` with normalized coordinates. For custom tiled dispatches, the uniform ends with one extra float4 containing z, w, 0, 0 after the decoded weights. Legacy screen and typed bundles keep their original layout. Planning supports `--budget` and `--emit` and is separate from watch, adapters, shared rooms and typed fields.
 
 ## Bake a typed Blood function
 
 ```sh
-vengeance bake --struct teachers/surface.blood --out dist/surface --emit tally,pulse
-vengeance verify --out dist/surface
+relic bake --struct teachers/surface.blood --out dist/surface --emit tally,pulse
+relic verify --out dist/surface
 ```
 
-[The example](teachers/surface.blood) maps six values to five. Change the two records and the body of `teacher` together. Blood compiles and runs the function locally. Only bake source you trust. Outside the checkout the sampler prefers the installed Blood 0.0.28 toolchain. Set `BLOOD` to an executable path to select a compiler explicitly. Use a standalone, standard-library Blood file with a namespace and no `main`. The CLI finds the record names from the function signature.
+[The example](teachers/surface.blood) maps six values to five. Change the two records and the body of `teacher` together. Blood compiles and runs the function locally. Only bake source you trust. Outside the checkout the sampler prefers the installed Blood 0.0.30 toolchain. Set `BLOOD` to an executable path to select a compiler explicitly. Use a standalone, standard-library Blood file with a namespace and no `main`. The CLI finds the record names from the function signature.
 
 ```blood
 namespace glaze
@@ -92,30 +95,30 @@ pub fn teacher(p:Sample) -> Glaze {
 Use flat records with 1–32 lanes each. Supported fields are `f32`, `bool` and arrays of two, three or four `f32` values. Use identifiers valid in Blood, WGSL and Metal. Keep floats in [0,1]. Boolean lanes use 0 or 1 and threshold at 0.5. The generated `neural` function takes and returns named structs. The manifest's `schema.input` and `schema.output` preserve field order and lane counts. The model includes every lane in training and reports error across every output.
 
 ```js
-import {loadVengeance} from './web/vengeance.js'
-const field = await loadVengeance('./dist/surface/vengeance.json')
+import {loadRelic} from './web/relic.js'
+const field = await loadRelic('./dist/surface/relic.json')
 const [r,g,b,roughness,sheen] = await field.evaluate(
   new Float32Array([0.2,0.7, 0.3,0.4,0.9, 1]))
 field.uniform.destroy()
 ```
 
-Pass one or more rows packed without padding. Point fields expose `evaluate`. The screen targets below expose `render` and support a coarse grid, watch and room adapters. Typed verification regenerates the shaders and replays 8,192 points against the teacher snapshot and labels cached under `.vengeance/`. Re-bake after changing the teacher or moving to a new project.
+Pass one or more rows packed without padding. Point fields expose `evaluate`. The screen targets below expose `render` and support a coarse grid, watch and room adapters. Typed verification regenerates the shaders and replays 8,192 points against the teacher snapshot and labels cached under `.relic/`. Re-bake after changing the teacher or moving to a new project.
 
 ## Share one trunk across rooms
 
 ```sh
-vengeance bake --shared-trunk --rooms dawn,dusk --emit tally,pulse
-vengeance verify --out dist/rooms
+relic bake --shared-trunk --rooms dawn,dusk --emit tally,pulse
+relic verify --out dist/rooms
 ```
 
 Each name selects `rooms/NAME.json` with a gain and, optionally, `rooms/NAME.wgsl` in place of the selected target's teacher. The first room learns the stem and recurrent matrix. Later rooms freeze both and fit the FiLM coefficients and output head. Put a representative room first. The example uses two gains on the same geometry.
 
-The default light collection stores one 3,536-byte trunk in `dist/rooms/weights.int8.bin` and a 312-byte `adapter.int8.bin` in each room directory. The sim and material defaults use 360-byte adapters. Load `dist/rooms/dusk/vengeance.json` as usual and keep the parent directory intact. `rooms.json` lists the rooms and byte counts. These sizes cover packed parameters. Each room also has its own shaders, manifest, decoder and certificate.
+The default light collection stores one 3,536-byte trunk in `dist/rooms/weights.int8.bin` and a 312-byte `adapter.int8.bin` in each room directory. The sim and material defaults use 360-byte adapters. Load `dist/rooms/dusk/relic.json` as usual and keep the parent directory intact. `rooms.json` lists the rooms and byte counts. These sizes cover packed parameters. Each room also has its own shaders, manifest, decoder and certificate.
 
 ## Export to Tally and Pulse
 
 ```sh
-vengeance bake --emit tally --emit pulse
+relic bake --emit tally --emit pulse
 ```
 
 Both options add files to the standard bundle. Use either one alone or combine them as `--emit tally,pulse`.
@@ -142,8 +145,8 @@ Edit `scene.json` to change gain in (0, 4], or edit the selected file in `teache
 ## Use the bundle
 
 ```js
-import {loadVengeance} from './web/vengeance.js'
-const field = await loadVengeance('./dist/vengeance.json')
+import {loadRelic} from './web/relic.js'
+const field = await loadRelic('./dist/relic.json')
 await field.render(document.querySelector('canvas'))
 ```
 
@@ -151,22 +154,22 @@ Serve over HTTPS or localhost. Pass an existing GPUDevice as the second argument
 
 Screen fields keep one grid of neural samples per field. Repeating a view on any canvas redraws the image using that grid. Changing either view coordinate recomputes it. If your own code writes decoded weights into the uniform, call `field.invalidate()` before the next render. Use `field.destroy()` to release the grid and uniform when the screen field is no longer needed. Typed fields evaluate each supplied batch independently and still use `field.uniform.destroy()` for cleanup.
 
-- `vengeance.json` specifies the target, layout, pitch, budget and checksums. Version 1 uses offset INT8, decoded as (byte − 128) / 160 in stem, body, FiLM and head order. This is a new format. Keep older Lightfit and BNC1 files with their original loaders.
+- `relic.json` specifies the target, layout, pitch, budget and checksums. Version 1 uses offset INT8, decoded as (byte − 128) / 160 in stem, body, FiLM and head order. This is a new format. Keep older Lightfit and BNC1 files with their original loaders.
 - `weights.int8.bin`, `runtime.wasm`, `shader.wgsl` and `shader.metal` travel with the manifest. The 8 KiB cap applies to packed weights. WASM has a separate 12 KiB cap. Decoded weights use four bytes each.
-- For a standalone adapter with a local copy of the trunk, bake a parent, edit the room, then run `vengeance bake --target light --adapter dist --out dist/room2`. Use the same target and width. The room directory contains a byte-identical copy of the frozen stem and recurrent matrix, plus `adapter.int8.bin` for the two modulation vectors and four-channel head. Deduplicate the trunk when deploying multiple rooms. The local files are self-contained. The adapter adds 312 or 360 bytes at the default widths.
+- For a standalone adapter with a local copy of the trunk, bake a parent, edit the room, then run `relic bake --target light --adapter dist --out dist/room2`. Use the same target and width. The room directory contains a byte-identical copy of the frozen stem and recurrent matrix, plus `adapter.int8.bin` for the two modulation vectors and four-channel head. Deduplicate the trunk when deploying multiple rooms. The local files are self-contained. The adapter adds 312 or 360 bytes at the default widths.
 - `certificate.json` records empirical errors and, following Chrome verification, GPU timings and parity. CRCs detect accidental mixing. Only load trusted shaders and WASM.
 
 ## Import from Blood
 
-Add `pkg`, `loader` and `vgpu-metal` to the workspace alongside your app. Declare the two path dependencies and FFI permission as in the root package. Start in an initialized project directory with `.vengeance/runtime.wasm`.
+Add `pkg`, `loader` and `vgpu-metal` to the workspace alongside your app. Declare the two path dependencies and FFI permission as in the root package. Start in an initialized project directory with `.relic/runtime.wasm`.
 
 ```blood
-provide { std.Unsafe, std.sys.Host, vgpu_metal.Metal, vengeance.Blas } {
-    vengeance.Vengeance.target(.Light).budget(8192).coarseGrid(6).run()?
+provide { std.Unsafe, std.sys.Host, vgpu_metal.Metal, relic.Blas } {
+    relic.Relic.target(.Light).budget(8192).coarseGrid(6).run()?
 }
 ```
 
-Chain `.output(path)`, `.adapter(parent)` and `.emit("tally").emit("pulse")` before `.run()`. Use `.sharedTrunk(["dawn","dusk"])` or `.bakeStruct("teachers/surface.blood")` as the final call for those workflows. Set the collection output with `.output("dist/rooms")`. See [the builder](pkg/src/vengeance.blood) and [CLI](src/main.blood) for effects and errors.
+Chain `.output(path)`, `.adapter(parent)` and `.emit("tally").emit("pulse")` before `.run()`. Use `.sharedTrunk(["dawn","dusk"])` or `.bakeStruct("teachers/surface.blood")` as the final call for those workflows. Set the collection output with `.output("dist/rooms")`. See [the builder](pkg/src/relic.blood) and [CLI](src/main.blood) for effects and errors.
 
 ## Measurements
 
@@ -182,18 +185,18 @@ The [typed surface](results/surface.json) reached 49.51 dB on the held-out set. 
 
 ## Reproduce the proof
 
-From the checkout after building, or from the initialized project with vengeance on PATH, run
+From the checkout after building, or from the initialized project with relic on PATH, run
 
 ```sh
 for t in light sim material; do
-  vengeance bake --target "$t" --out "dist/$t" --emit tally,pulse
+  relic bake --target "$t" --out "dist/$t" --emit tally,pulse
 done
-vengeance bake --struct teachers/surface.blood --out dist/surface --emit tally,pulse
-vengeance bake --shared-trunk --rooms dawn,dusk --emit tally,pulse
-vengeance verify --all
+relic bake --struct teachers/surface.blood --out dist/surface --emit tally,pulse
+relic bake --shared-trunk --rooms dawn,dusk --emit tally,pulse
+relic verify --all
 ```
 
-The final command checks the three screen targets, plus the surface and room examples when present in those directories. It writes `.scratch/vengeance-v2-proof.png` and the original `.scratch/vengeance-proof.png`. Run `node chrome.mjs --serve` from the checkout after replay to inspect the comparison and toggle the analytic base. Each verification creates fresh 1080p float readbacks under `.scratch`. They are disposable.
+The final command checks the three screen targets, plus the surface and room examples when present in those directories. It writes `.scratch/relic-v2-proof.png` and the original `.scratch/relic-proof.png`. Run `node chrome.mjs --serve` from the checkout after replay to inspect the comparison and toggle the analytic base. Each verification creates fresh 1080p float readbacks under `.scratch`. They are disposable.
 
 - Training uses 16,384 points. Verification rereads the exported bytes, checks generated code against local sources, recomputes native errors, and compares them with the saved certificate. PSNR pools unit-peak RGB errors on 8,192 held-out points. p99 uses each point’s worst channel. SSIM averages 8 × 8 luminance windows on a 96 × 64 slice. Jitter is RMS second difference over eight 513-position sweeps. A flat step changes every channel by less than 10⁻⁷.
 - Chrome compares 6,220,800 RGB floats per kernel before display. Both dense and tiled outputs must match exactly on the verifying device. Exact matches use the JSON string `"Infinity"`. A separate sweep checks 150 distinct scanlines. Neither backend agreement nor sampled errors guarantee accuracy between samples.

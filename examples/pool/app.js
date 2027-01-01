@@ -16,6 +16,8 @@ const props=[
   ['amp','Wave amplitude',0,1.6,.01,'×']
 ]
 let view=0, mode=1, live=true, state, tick=0, impulse=[0,0,0], reset=true
+// The path-traced Moss view borrows the recorded Basin light.
+const lightOf=i=>views[i].light??i
 let dirty=true, relight=true, caustics=true, drag, frame=0, failed=false
 let schedule=()=>{}
 const coarse=matchMedia('(hover:none) and (pointer:coarse)')
@@ -35,6 +37,10 @@ function restore(){
   drifting=false
   sweep.checked=false
   state=structuredClone(views[view])
+  if(mode===2){
+    const {az,el,depth,clarity,amp}=views[lightOf(view)]
+    Object.assign(state,{az,el,depth,clarity,amp})
+  }
   impulse=[0,0,0]; tick=0
   reset=caustics=relight=dirty=true
   refresh()
@@ -220,7 +226,7 @@ async function start(){
   const ctx=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat()
   if(!ctx)return fail('WebGPU required')
   ctx.configure({device:gpu,format,alphaMode:'opaque'})
-  const sources=await Promise.all(['../../web/caustics.wgsl','water.wgsl'].map(async path=>(await get(path)).text()))
+  const sources=await Promise.all(['../../web/caustics.wgsl','water.wgsl','moss.wgsl'].map(async path=>(await get(path)).text()))
   const code=sources.join('\n')
   const module=gpu.createShaderModule({code})
   const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
@@ -254,10 +260,17 @@ async function start(){
   const add={srcFactor:'one',dstFactor:'one',operation:'add'}
   const project=gpu.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'project'},multisample:{count:4},
     fragment:{module,entryPoint:'density',targets:[{format:'rgba16float',blend:{color:add,alpha:add}}]}})
-  const screen=gpu.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'screen'},
-    fragment:{module,entryPoint:'shade',targets:[{format}]}})
-  function bind(p,resources){
-    const entries=Object.entries(p===smooth?resources:{0:uniforms,...resources})
+  // Stones and moss draw first. The full-screen water sits at the far plane,
+  // so samples they cover skip its volume integral.
+  const scenic=(vertex,fragment,depth,cullMode='none')=>gpu.createRenderPipeline({layout:'auto',
+    vertex:{module,entryPoint:vertex},fragment:{module,entryPoint:fragment,targets:[{format}]},
+    primitive:{cullMode},multisample:{count:4},
+    depthStencil:{format:'depth32float',depthWriteEnabled:depth,depthCompare:depth?'greater':'greater-equal'}})
+  const screen=scenic('screen','shade',false)
+  const carve=scenic('carve','chisel',true), blades=scenic('grow','leaf',true)
+  const bind=(p,resources)=>bindOnly(p,p===smooth?resources:{0:uniforms,...resources})
+  function bindOnly(p,resources){
+    const entries=Object.entries(resources)
     return gpu.createBindGroup({layout:p.getBindGroupLayout(0),entries:entries.map(([binding,resource])=>({binding:+binding,resource}))})
   }
   const smoothGroup=bind(smooth,{7:rawFlux.createView(),10:periodic,11:light})
@@ -265,7 +278,35 @@ async function start(){
   const beamGroups=waves.map(src=>bind(displace,{1:src,3:beam,5:mesh}))
   const pathGroup=bind(scatter,{3:medium,4:lut})
   const meshGroup=bind(project,{6:mesh})
-  const sceneGroups=waves.map(src=>bind(screen,{1:src,7:light,8:lut,9:linear,10:periodic}))
+  const plane=width=>gpu.createTexture({size:[width,width],format:'rgba16float',
+    usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING}).createView()
+  const bed=plane(1024),canopy=plane(256)
+  const limit=160000,candidates=768*768+49152*4
+  const tufts=buf(limit*48),lit=buf(limit*48)
+  const draws=buf(36,storage|GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_SRC)
+  const sown=buf(16,GPUBufferUsage.UNIFORM|GPUBufferUsage.INDIRECT)
+  const plant=compute('plantBed'),sow=compute('sow'),cast=compute('castShade'),tend=compute('tend')
+  const castGroup=bind(cast,{14:canopy})
+  const tendGroup=bind(tend,{7:light,9:linear,10:periodic,15:canopy,17:draws,18:tufts,19:lit,20:sown})
+  const carveGroup=bind(carve,{7:light,9:linear,10:periodic,15:canopy})
+  const bladeGroup=bind(blades,{18:tufts,21:lit})
+  const leaves=[]
+  for(let i=0;i<50;i+=5)leaves.push(i,i+1,i+2,i+2,i+1,i+3,i+2,i+3,i+4)
+  const leafGrid=buf(new Uint16Array(leaves),GPUBufferUsage.INDEX)
+  queue.writeBuffer(draws.buffer,0,new Uint32Array([leaves.length,0,0,0,0,0,1,1,0]))
+  {
+    const enc=gpu.createCommandEncoder()
+    for(const [pipe,group,x,y] of [[plant,bindOnly(plant,{12:bed}),128,128],
+      [sow,bindOnly(sow,{9:linear,13:bed,16:tufts,17:draws}),64,candidates/4096]]){
+      const pass=enc.beginComputePass()
+      pass.setPipeline(pipe);pass.setBindGroup(0,group);pass.dispatchWorkgroups(x,y);pass.end()
+    }
+    enc.copyBufferToBuffer(draws.buffer,32,sown.buffer,0,4)
+    enc.copyBufferToBuffer(draws.buffer,20,sown.buffer,4,12)
+    queue.submit([enc.finish()])
+  }
+  const sceneGroups=waves.map(src=>bind(screen,{1:src,7:light,8:lut,9:linear,10:periodic,13:bed,15:canopy}))
+  let msaa,depth
   const ids=[]
   for(let y=0;y<196;y++)for(let x=0;x<196;x++){
     const i=y*197+x
@@ -275,7 +316,7 @@ async function start(){
   let phase=0, loaded=-1
   async function reference(i){
     const [photons,paths]=await Promise.all([binary('photons'+i),binary('paths'+i)])
-    if(failed||mode!==2||view!==i)return
+    if(failed||mode!==2||lightOf(view)!==i)return
     const raw=new Uint8Array(photons),path=new Float32Array(paths)
     const map=new Float16Array(384*384*10*4)
     for(let j=0;j<raw.length;j+=3){
@@ -289,20 +330,23 @@ async function start(){
     loaded=i
   }
   const values=new Float32Array(28)
-  let lastStep=0, raf=0, drawing=false, queued=false
+  let lastStep=0, raf=0, drawing=false, queued=false, inFlight=0
   schedule=()=>{
     if(failed||document.hidden)return
-    if(drawing){queued=true;return}
+    if(drawing||inFlight>1){queued=true;return}
     if(!raf)raf=requestAnimationFrame(run)
   }
   function run(now){
     raf=0
     if(failed||document.hidden)return
     drawing=true
-    draw(now).then(()=>{
-      drawing=false
-      if(queued||live||drifting||dirty){queued=false;schedule()}
+    draw(now).then(submitted=>{
+      if(!submitted)drawing=false
+      proceed()
     },fail)
+  }
+  function proceed(){
+    if(queued||live||drifting||dirty){queued=false;schedule()}
   }
   document.addEventListener('visibilitychange',()=>{
     cancelAnimationFrame(raf);raf=0
@@ -313,15 +357,15 @@ async function start(){
   async function draw(now){
     const w=canvas.clientWidth,h=canvas.clientHeight
     if(failed||document.hidden||!w||!h)return
-    const scale=Math.min(devicePixelRatio,1600/w,1100/h)
+    const scale=Math.min(devicePixelRatio,1920/w,1200/h)
     const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale))
     if(canvas.width!==width||canvas.height!==height){
       canvas.width=width;canvas.height=height
       dirty=true
     }
-    if(mode===2&&loaded!==view){
-      await reference(view)
-      if(failed||document.hidden||mode!==2||loaded!==view)return
+    if(mode===2&&loaded!==lightOf(view)){
+      await reference(lightOf(view))
+      if(failed||document.hidden||mode!==2||loaded!==lightOf(view))return
       dirty=true
     }
     if(drifting)dirty=true
@@ -363,16 +407,44 @@ async function start(){
       }
       dispatch(smooth,smoothGroup,48,5)
     }
+    const shade=caustics||advance
     caustics=relight=dirty=false
-    const pass=render(ctx.getCurrentTexture().createView(),screen,sceneGroups[phase])
-    pass.draw(3);pass.end()
+    if(msaa?.width!==canvas.width||msaa.height!==canvas.height){
+      msaa?.destroy();depth?.destroy()
+      const target=format=>gpu.createTexture({size:[canvas.width,canvas.height],format,sampleCount:4,
+        usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TRANSIENT_ATTACHMENT})
+      msaa=target(format);depth=target('depth32float')
+    }
+    if(shade)dispatch(cast,castGroup,32)
+    const garden=eye[1]>0
+    if(garden){
+      enc.clearBuffer(draws.buffer,4,4)
+      const pass=enc.beginComputePass()
+      pass.setPipeline(tend);pass.setBindGroup(0,tendGroup)
+      pass.dispatchWorkgroupsIndirect(sown.buffer,4);pass.end()
+    }
+    const pass=enc.beginRenderPass({
+      colorAttachments:[{view:msaa.createView(),resolveTarget:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'discard',clearValue:[0,0,0,1]}],
+      depthStencilAttachment:{view:depth.createView(),depthLoadOp:'clear',depthStoreOp:'discard',depthClearValue:0}})
+    if(garden){
+      pass.setPipeline(carve);pass.setBindGroup(0,carveGroup);pass.draw(72*40*6,9)
+      pass.setPipeline(blades);pass.setBindGroup(0,bladeGroup)
+      pass.setIndexBuffer(leafGrid.buffer,'uint16');pass.drawIndexedIndirect(draws.buffer,0)
+    }
+    pass.setPipeline(screen);pass.setBindGroup(0,sceneGroups[phase]);pass.draw(3)
+    pass.end()
     const submittedMode=mode
     queue.submit([enc.finish()])
+    // Two frames may overlap on the GPU, so one slow frame does not skip a refresh.
+    inFlight++;drawing=false
+    proceed()
     await queue.onSubmittedWorkDone()
-    if(failed)return
+    inFlight--
+    if(failed)return true
     message.hidden=true
     canvas.dataset.frame=String(++frame)
     canvas.dataset.mode=String(submittedMode)
+    return true
   }
   schedule()
 }

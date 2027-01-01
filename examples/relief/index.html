@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>Tidal glaze · Vengeance</title>
+<title>Tidal glaze · Relic</title>
 <style>
 * { box-sizing:border-box }
 body { margin:0; background:#111415; color:#f5f4ee; font:15px/1.5 system-ui; font-variant-numeric:tabular-nums }
@@ -71,15 +71,15 @@ code { font-family:ui-monospace,monospace }
   </section>
   <section id="recipe">
     <h2>Use this shader</h2>
-    <p>Edit the waves in <a href="../../teachers/relief.blood">relief.blood</a>, then run these commands from the Vengeance checkout and reload.
+    <p>Edit the waves in <a href="../../teachers/relief.blood">relief.blood</a>, then run these commands from the Relic checkout and reload.
     This learns a known surface from UV coordinates. It cannot recover material properties from a photograph.</p>
     <pre><code>./build.sh
-./vengeance bake --struct teachers/relief.blood --out dist/relief --emit tally,pulse
+./relic bake --struct teachers/relief.blood --out dist/relief --emit tally,pulse
 node examples/relief/prepare.mjs</code></pre>
     <p id="payload"></p>
     <p>For WebGPU or Tally, prepend <a href="../../dist/relief/tally.wgsl">tally.wgsl</a> to your shader. Bind the loader’s <code>field.uniform</code> at group 0, binding 0. Use rightward U and upward V. Paths below are relative to this page.</p>
-    <pre><code>import {loadVengeance} from '../../web/vengeance.js'
-const field = await loadVengeance('../../dist/relief/vengeance.json', device)
+    <pre><code>import {loadRelic} from '../../web/relic.js'
+const field = await loadRelic('../../dist/relief/relic.json', device)
 const module = device.createShaderModule({code: field.tally + '\n' + yourShader})</code></pre>
     <pre><code>let p = neural(Patch(fract(uv)));
 let normal = normalize(vec3f(4.0 * p.tilt - 2.0, 1.0));

@@ -1,0 +1,25 @@
+{
+  "target": "struct",
+  "samples": 8192,
+  "channels": 4,
+  "packed_bytes": 1400,
+  "wasm_bytes": 3196,
+  "weights_crc32": 4224668286,
+  "decoded_crc32": 303107977,
+  "teacher_crc32": 1392825461,
+  "native_crc32": 2370733736,
+  "psnr": 43.230249002743555,
+  "max_error": 0.080399305,
+  "browser": {
+    "adapter": "apple metal-3",
+    "chrome": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "components": 32768,
+    "identical": true,
+    "name": "struct",
+    "parity_db": "Infinity",
+    "wasm_imports": 0,
+    "host": "Apple M1 Max",
+    "webgl_contexts": 0,
+    "console_errors": 0
+  }
+}

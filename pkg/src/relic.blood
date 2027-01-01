@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 @derive(Copy,std.Eq)
 pub enum Target { Light, Sim, Material }
@@ -7,7 +7,7 @@ pub fn Target.name(t: Target) -> str {
     match t { .Light => "light", .Sim => "sim", .Material => "material" }
 }
 
-pub struct Vengeance {
+pub struct Relic {
     priv kind: Target
     priv limit: u64 = 8192
     priv pitch: u64 = 6
@@ -20,20 +20,20 @@ pub struct Vengeance {
     priv exports: Vec<str> = []
 }
 
-pub fn Vengeance.target(t: Target) -> Vengeance { Vengeance { kind:t } }
-pub fn Vengeance.budget(move b: Vengeance, bytes: u64) -> Vengeance { b.limit = bytes; b }
-pub fn Vengeance.coarseGrid(move b: Vengeance, pixels: u64) -> Vengeance { b.pitch = pixels; b }
-pub fn Vengeance.output(move b: Vengeance, path: str) -> Vengeance { b.dir = path.clone(); b }
-pub fn Vengeance.adapter(move b: Vengeance, path: str) -> Vengeance { b.parent = path.clone(); b }
+pub fn Relic.target(t: Target) -> Relic { Relic { kind:t } }
+pub fn Relic.budget(move b: Relic, bytes: u64) -> Relic { b.limit = bytes; b }
+pub fn Relic.coarseGrid(move b: Relic, pixels: u64) -> Relic { b.pitch = pixels; b }
+pub fn Relic.output(move b: Relic, path: str) -> Relic { b.dir = path.clone(); b }
+pub fn Relic.adapter(move b: Relic, path: str) -> Relic { b.parent = path.clone(); b }
 
-pub fn Vengeance.emit(move b: Vengeance, name:str) -> Vengeance { b.exports.push(name.clone()); b }
+pub fn Relic.emit(move b: Relic, name:str) -> Relic { b.exports.push(name.clone()); b }
 
 priv fn reject(message: str) needs { std.sys.Stdio } fails { GpuError } {
-    std.sys.Stdio.eprintln("vengeance: $message")
+    std.sys.Stdio.eprintln("relic: $message")
     fail GpuError {}
 }
 
-priv fn model_shape(b: Vengeance) -> IR needs { std.sys.Stdio } fails { GpuError } {
+priv fn model_shape(b: Relic) -> IR needs { std.sys.Stdio } fails { GpuError } {
     if b.limit < 1024 || b.limit > 8192 || b.pitch < 1 || b.pitch > 32 {
         reject("Expected --budget 1024..8192 and --coarse-grid 1..32")?
     }
@@ -125,12 +125,12 @@ priv fn read_weights(dir:str, m:Manifest) -> Vec<u8> needs { std.sys.Fs, std.sys
 }
 
 priv fn runtime() -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, GpuError } {
-    let wasm = std.sys.Fs.read(".vengeance/runtime.wasm")?
+    let wasm = std.sys.Fs.read(".relic/runtime.wasm")?
     if wasm.is_empty() || wasm.len() > 12288 { reject("Invalid runtime size")? }
     wasm
 }
 
-pub fn Vengeance.run(b:Vengeance) needs { vgpu_metal.Metal, Blas, std.sys.Fs, std.sys.Stdio }
+pub fn Relic.run(b:Relic) needs { vgpu_metal.Metal, Blas, std.sys.Fs, std.sys.Stdio }
     fails { GpuError, std.sys.IoError, std.Malformed, std.json.Bad }
 {
     let cache = Cache.new()
@@ -141,7 +141,7 @@ pub fn Vengeance.run(b:Vengeance) needs { vgpu_metal.Metal, Blas, std.sys.Fs, st
 pub struct Cache { priv previous:Vec<f32>, priv key:str }
 pub fn Cache.new() -> Cache { Cache { previous:[],key:"" } }
 
-pub fn Vengeance.compile(b:Vengeance, code:str, mut cache:Cache) needs { vgpu_metal.Metal, Blas, std.sys.Fs, std.sys.Stdio }
+pub fn Relic.compile(b:Relic, code:str, mut cache:Cache) needs { vgpu_metal.Metal, Blas, std.sys.Fs, std.sys.Stdio }
     fails { GpuError, std.sys.IoError, std.Malformed, std.json.Bad }
 {
     let ir = model_shape(b)?
@@ -150,7 +150,7 @@ pub fn Vengeance.compile(b:Vengeance, code:str, mut cache:Cache) needs { vgpu_me
     let frozen: Vec<f32> = []
     let adapting = !b.parent.is_empty()
     if adapting {
-        let parent:Manifest = std.json.decode(std.sys.Fs.read_text("${b.parent}/vengeance.json")?)?
+        let parent:Manifest = std.json.decode(std.sys.Fs.read_text("${b.parent}/relic.json")?)?
         if parent.target != b.kind.name() || parent.version != (if !parent.room.is_empty() { 2 } else { 1 }) || parent.count != size(ir) ||
             std.json.encode(parent.ir) != std.json.encode(ir) || sameDirectory(b.parent,dir)? {
             reject("Use a matching parent target and width, with a separate output directory")?
@@ -191,15 +191,15 @@ priv fn check_file(path:str) needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.
 
 // Atomic file replacement alone cannot protect the old bundle if a later
 // destination is a directory. Check the whole output layout before writing.
-priv fn check_bundle(b:Vengeance,dir:str,shared:bool)
+priv fn check_bundle(b:Relic,dir:str,shared:bool)
     needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,GpuError }
 {
     if std.sys.Fs.exists(dir)? && std.sys.Fs.stat(dir)?.kind != .Dir { reject("Expected an output directory at $dir")? }
     if std.sys.Fs.exists("$dir/rooms.json")? ||
-        (!shared && std.sys.Fs.exists("$dir/vengeance.json")? && std.sys.Fs.exists("$dir/../rooms.json")?) {
+        (!shared && std.sys.Fs.exists("$dir/relic.json")? && std.sys.Fs.exists("$dir/../rooms.json")?) {
         reject("Keep the room collection intact. Choose a separate output directory")?
     }
-    for name in ["runtime.wasm","shader.wgsl","shader.metal","vengeance.json","certificate.json"] {
+    for name in ["runtime.wasm","shader.wgsl","shader.metal","relic.json","certificate.json"] {
         check_file("$dir/$name")?
     }
     if !shared { check_file("$dir/weights.int8.bin")? }
@@ -214,7 +214,7 @@ priv fn check_bundle(b:Vengeance,dir:str,shared:bool)
     }
 }
 
-priv fn persist(b:Vengeance,bundle:Artifact,cert:Certificate,wasm:[u8])
+priv fn persist(b:Relic,bundle:Artifact,cert:Certificate,wasm:[u8])
     needs { vgpu_metal.Metal,std.sys.Fs,std.sys.Stdio } fails { GpuError,std.sys.IoError,std.Malformed }
 {
     let dir = b.dir
@@ -238,8 +238,8 @@ priv fn persist(b:Vengeance,bundle:Artifact,cert:Certificate,wasm:[u8])
     save("$dir/shader.metal",bundle.metal)?
     integrations(dir,b.exports,bundle.wgsl,bundle.metal,false,false)?
     save("$dir/certificate.json",std.json.encode(cert))?
-    save("$dir/vengeance.json",bundle.manifest)?
-    std.sys.Stdio.write_out("${cert.target} · ${cert.packed_bytes} B INT8 · ${cert.held_out.psnr} dB held out · $dir/vengeance.json\n")?
+    save("$dir/relic.json",bundle.manifest)?
+    std.sys.Stdio.write_out("${cert.target} · ${cert.packed_bytes} B INT8 · ${cert.held_out.psnr} dB held out · $dir/relic.json\n")?
 }
 
 pub fn target_name(name:str) -> Target needs { std.sys.Stdio } fails { GpuError } {
@@ -256,10 +256,10 @@ pub fn target_name(name:str) -> Target needs { std.sys.Stdio } fails { GpuError 
 pub fn replay(dir:str) -> str needs { vgpu_metal.Metal, std.sys.Fs, std.sys.Stdio }
     fails { GpuError, std.sys.IoError, std.Malformed, std.json.Bad }
 {
-    let text = std.sys.Fs.read_text("$dir/vengeance.json")?
+    let text = std.sys.Fs.read_text("$dir/relic.json")?
     let m:Manifest = std.json.decode(text)?
     let kind = target_name(m.target)?
-    let b = Vengeance.target(kind).budget(m.budget).coarseGrid(m.coarse_grid)
+    let b = Relic.target(kind).budget(m.budget).coarseGrid(m.coarse_grid)
     b.shared = !m.room.is_empty()
     b.room = m.room.clone()
     b.exports = m.exports.clone()

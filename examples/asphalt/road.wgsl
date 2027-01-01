@@ -1,4 +1,4 @@
-// Decode the Vengeance relief once. This supplies broad undulations below
+// Decode the Relic relief once. This supplies broad undulations below
 // the aggregate. Surface gradients come from the evolving water depth.
 @group(0) @binding(1) var atlas:texture_storage_2d<rgba16float,write>;
 @compute @workgroup_size(8,8)

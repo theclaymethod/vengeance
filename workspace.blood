@@ -1,1 +1,1 @@
-Workspace { members: [".","pkg","loader","vgpu-metal"], toolchain: "0.0.28" }
+Workspace { members: [".","pkg","loader","vgpu-metal"], toolchain: "0.0.30" }

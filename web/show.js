@@ -1,4 +1,4 @@
-import {loadVengeance} from './vengeance.js'
+import {loadRelic} from './relic.js'
 import {sheet} from './sheet.js'
 const status=document.querySelector('output')
 const select=document.querySelector('select')
@@ -9,7 +9,7 @@ const db=sum=>sum===0?'Infinity':-10*Math.log10(sum/(3*N))
 const titles={light:'Indirect light',sim:'Vortex wake',material:'Travertine'}
 const rows=[]
 const fail=e=>{status.textContent=window.failure=String(e);console.error(e)}
-const fetchOk=async url=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error(`Missing ${url} (HTTP ${r.status}). Run vengeance bake / verify first.`);return r}
+const fetchOk=async url=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error(`Missing ${url} (HTTP ${r.status}). Run relic bake / verify first.`);return r}
 window.addEventListener('error',e=>fail(e.message))
 window.addEventListener('unhandledrejection',e=>fail(e.reason))
 
@@ -18,9 +18,10 @@ async function run(){
   if(!adapter) throw Error('WebGPU required')
   if(names.length===1 && names[0]==='struct'){
     const d=await adapter.requestDevice()
+    d.lost.then(info=>fail('GPU lost '+info.message))
     d.onuncapturederror=e=>fail(e.error.message)
     const [field,points,reference,cert]=await Promise.all([
-      loadVengeance('/dist/struct/vengeance.json',d),
+      loadRelic('/dist/struct/relic.json',d),
       fetchOk('/.scratch/struct.points').then(r=>r.arrayBuffer()),
       fetchOk('/.scratch/struct.rgba').then(r=>r.arrayBuffer()),
       fetchOk('/dist/struct/certificate.json').then(r=>r.json())
@@ -52,6 +53,7 @@ async function run(){
   const qs=d.createQuerySet({type:'timestamp',count:2})
   const timing=buf(256,U.QUERY_RESOLVE|U.COPY_SRC)
   const result=buf(16,U.COPY_DST|U.MAP_READ)
+  try {
   let groups
   async function prepare(code,uniform,entryPoint="evaluate"){
     const module=d.createShaderModule({code})
@@ -208,11 +210,12 @@ async function run(){
   for(const name of names){
     status.textContent='Measuring '+name+' at 1920 × 1080…'
     const [bundle,teacher,cert,native,nativeFast]=await Promise.all([
-      loadVengeance('/dist/'+name+'/vengeance.json',d),fetchOk('/.scratch/'+name+'.wgsl').then(r=>r.text()),
+      loadRelic('/dist/'+name+'/relic.json',d),fetchOk('/.scratch/'+name+'.wgsl').then(r=>r.text()),
       fetchOk('/dist/'+name+'/certificate.json').then(r=>r.json()),
       fetchOk('/.scratch/'+name+'.rgba').then(r=>r.arrayBuffer()).then(b=>new Float32Array(b)),
       fetchOk('/.scratch/'+name+'.fast.rgba').then(r=>r.arrayBuffer()).then(b=>new Float32Array(b))
     ])
+    try {
     if(nativeFast.length!==N*4||native.length!==N*4||cert.packed_bytes!==bundle.bytes||cert.decoded_crc32!==bundle.decodedCRC||bundle.meta.target!==name)throw Error('Mismatched native capture')
     const routed=Boolean(bundle.meta.exact_mask)
     const executable=bundle.code.replace(/\/\/[^\n]*/g,'')
@@ -291,12 +294,19 @@ async function run(){
       return c
     })
     rows.push({name,title:title.textContent,titleNode:title,details,cert,stats,images,canvases,analytic:display(base.pixels)})
-    bundle.uniform.destroy()
+    } finally { bundle.uniform.destroy() }
   }
   await d.queue.onSubmittedWorkDone()
   if(window.failure)return
   status.textContent='1920 × 1080 per panel · Median of five GPU passes · '+adapter.info.vendor+' '+adapter.info.architecture
   window.proof=(host,extras)=>sheet(rows,host,extras)
   window.measurements=rows.map(r=>r.stats)
+  } finally {
+    output.destroy()
+    read.destroy()
+    qs.destroy()
+    timing.destroy()
+    result.destroy()
+  }
 }
 run().catch(fail)

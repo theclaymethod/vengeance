@@ -1,6 +1,6 @@
 # Tide and Cloud
 
-From the Vengeance root, run `python3 -m http.server 17907 --bind 127.0.0.1`.
+From the Relic root, run `python3 -m http.server 17907 --bind 127.0.0.1`.
 Open [Tide](http://127.0.0.1:17907/examples/tide/) in a WebGPU browser.
 Everything loads locally. If reduced motion is on, press **Resume** first.
 
@@ -14,7 +14,7 @@ comparison start two instances from rest with identical input.
 ## Use the passes separately or together
 
 Keep the relative paths under `web/`, including the WGSL, model files,
-licenses and `vengeance.js`. Serve over localhost or HTTPS. In a module
+licenses and `relic.js`. Serve over localhost or HTTPS. In a module
 next to this README, given a GPUDevice and your own density texture:
 
 ```js

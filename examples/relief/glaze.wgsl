@@ -2,13 +2,32 @@
 @group(0) @binding(1) var<storage,read> reference:array<vec4f>;
 @group(0) @binding(2) var atlas:texture_storage_2d_array<rgba16float,write>;
 
+fn predict(uv:vec2f) -> vec4f {
+    let p = neural(Patch(uv));
+    return vec4f(p.tilt,p.height,p.roughness);
+}
+
+// Split the endpoint mismatch equally between edges. Evaluate only inside
+// the border, and apply the same U correction to both V endpoints at corners.
+fn wrapU(uv:vec2f, weight:f32) -> vec4f {
+    let p = predict(uv);
+    if (weight == 0.0) { return p; }
+    return p + weight*(predict(vec2f(1,uv.y))-predict(vec2f(0,uv.y)));
+}
+
+fn periodic(uv:vec2f) -> vec4f {
+    let w = 0.5*sign(0.5-uv)*(1.0-smoothstep(vec2f(0),vec2f(0.03125),min(uv,1.0-uv)));
+    let p = wrapU(uv,w.x);
+    if (w.y == 0.0) { return p; }
+    return p + w.y*(wrapU(vec2f(uv.x,1),w.x)-wrapU(vec2f(uv.x,0),w.x));
+}
+
 @compute @workgroup_size(8,8)
 fn bake(@builtin(global_invocation_id) id:vec3u) {
     let size = textureDimensions(atlas);
     let uv = (vec2f(id.xy)+0.5)/vec2f(size);
-    let p = neural(Patch(uv));
     textureStore(atlas,id.xy,0,reference[id.y*size.x+id.x]);
-    textureStore(atlas,id.xy,1,vec4f(p.tilt,p.height,p.roughness));
+    textureStore(atlas,id.xy,1,periodic(uv));
 }
 
 @group(0) @binding(3) var maps:texture_2d_array<f32>;

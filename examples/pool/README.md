@@ -1,10 +1,10 @@
 # Neural Water + Light
 
-From the Vengeance root, serve the checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and open [Pool](http://127.0.0.1:17907/examples/pool/) in Chrome with WebGPU. Drag the water or choose Underwater. The built controls and reference data are included.
+From the Relic root, serve the checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and open [Pool](http://127.0.0.1:17907/examples/pool/) in Chrome with WebGPU. Drag the water or choose Underwater. The built controls and reference data are included.
 
 To change the controls, run `bun install --frozen-lockfile` and `bun run dev` from this folder. The bundled controls use @ui-sdk/core and @ui-sdk/web under [Apache 2.0](LICENSE-ui-sdk). Open [the pool](http://127.0.0.1:8639/examples/pool/) in Chrome with WebGPU. Bun bundles the UI SDK radio control. All simulation, inference and rendering run locally in WGSL.
 
-Drag across the surface to disturb it. Shift-drag, right-drag or use the arrow keys to orbit. Scroll to zoom. Pick **Basin**, **Tiles** or **Underwater** to pause on the same wave state each time. Open **Controls** and select **Play waves** to animate it. A reference preset restores its recorded sun, water and camera on entry and allows orbiting. Its sliders are locked. Return to neural or classic mode to edit them.
+Drag across the surface to disturb it. Shift-drag, right-drag or use the arrow keys to orbit. Scroll to zoom. Pick **Basin**, **Tiles**, **Underwater** or **Moss** to pause on the same wave state each time. Open **Controls** and select **Play waves** to animate it. A reference preset restores its recorded sun, water and camera on entry and allows orbiting. Its sliders are locked. Return to neural or classic mode to edit them.
 
 The pool fills the window. Until the first interaction the camera sways slowly around the opening view, and any view button, slider or drag stops it at the exact preset. `prefers-reduced-motion` turns the sway off. A window narrower than 1.3:1 steps the Basin camera back so the pool still fits. The close views keep their recorded radii so the camera stays underwater on phones. Keys: `1`–`3` lighting, `[` and `]` view, `Space` waves, `R` reset, `C` controls, `H` hide the interface.
 
@@ -12,6 +12,28 @@ In **Tiles**, open **Controls** and check **Move sun with waves**.
 The sun turns 0.6° per simulation tick. Pause freezes both the light and
 waves. Moving the azimuth slider takes over from automatic motion.
 A tap aimed at the floor stirs the water column above that tile.
+
+## Moss garden
+
+The look comes from [Moss](https://webgpu.toys/moss/), a [WebGPU Toys](https://webgpu.toys/) experiment by [Luis Bizarro](https://bizar.ro/). Its tapered blades, dark roots, translucent tips and back rim set the target. The placement, geometry and shaders in [moss.wgsl](moss.wgsl) were written for this pool. No code or assets were copied.
+
+- **Growth.** Two compute passes run once at load. They bake a coverage map from stone footprints, the pool lip, the coping joint and paving seams, then plant about 138,000 tufts on packed domes. Each tuft draws ten tapered blades, so this is real geometry and not a stack of shells.
+- **Light.** Another pass relights visible tufts each frame with the pool's sun, stone shadows, light through the leaves, a back rim and dark creases between domes. Moss near the water also picks up light reflected from the live neural caustics. That bounce is an artistic approximation, not a traced path.
+- **Water.** Damp moss darkens and individual leaves flash in the sun. The water reflects simplified stones and a green lip. Stones shade the pool.
+- **Cost.** Distant tufts thin out and widen. Near ones gain blades. Stones and moss draw before the water, so the pixels they cover skip its volume integral.
+
+**Moss** is a low view with its own backlight. In **Path traced** it uses the recorded Basin light.
+
+Measured in headless Chrome on an M1 Max with a 1920 × 1080 canvas and **Move sun with waves** on. Each row is one three-second run.
+
+| View | FPS | Median GPU time, submit to done (ms) |
+|---|---:|---:|
+| Basin | 59.1 | 9.4 |
+| Tiles | 60.1 | 7.7 |
+| Underwater | 60.1 | 9.6 |
+| Moss | 58.7 | 9.6 |
+
+Neural against path traced at 1500 × 840 scored 44.04, 37.17 and 39.74 dB for Basin, Tiles and Underwater with the garden, and 44.01, 37.17 and 39.76 dB without it. The tables below predate the garden.
 
 ## What runs live
 

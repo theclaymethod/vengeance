@@ -1,6 +1,6 @@
 Package {
-    name: "vengeance_cli"
-    entry: "vengeance_cli.main"
+    name: "relic_cli"
+    entry: "relic_cli.main"
     ffi: Ffi { symbols: ["_NSGetExecutablePath"] }
-    deps: [Dep { name: "vengeance", source: .Path { path: "pkg" }, allow_ffi: true }, Dep { name: "vgpu_metal", source: .Path { path: "vgpu-metal" }, allow_ffi: true }]
+    deps: [Dep { name: "relic", source: .Path { path: "pkg" }, allow_ffi: true }, Dep { name: "vgpu_metal", source: .Path { path: "vgpu-metal" }, allow_ffi: true }]
 }

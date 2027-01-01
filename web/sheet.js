@@ -20,7 +20,7 @@ export function sheet(rows,host,extras){
   src.height=1080
   const s=src.getContext('2d')
   g.imageSmoothingQuality='high'
-  label(72,111,'Vengeance v2',84,ink,650)
+  label(72,111,'Relic v2',84,ink,650)
   label(2088,105,'Metal and Chrome WebGPU  /  '+host,37,ink,520,'right')
   label(72,173,'1920 × 1080   ·   Median of five GPU passes   ·   INT8 FiLM with an analytic base   ·   '+rows[0].stats.sample_pitch+' px grid',31,muted)
   rule(209)

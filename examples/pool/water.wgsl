@@ -181,7 +181,7 @@ fn sphere(i:i32)->vec4f{
 }
 fn visibility(p:vec3f)->f32 {
     let source=p.xz+p.y*f.sun.w*axis();
-    var lit=1.-smoothstep(2.86,3.06,max(abs(source.x),abs(source.y)));
+    var lit=(1.-smoothstep(2.86,3.06,max(abs(source.x),abs(source.y))))*past(source);
     let sun=normalize(vec3f(-axis().x*f.sun.w,1.,-axis().y*f.sun.w));
     for(var i=0;i<2;i++){
         let s=sphere(i);
@@ -295,7 +295,7 @@ fn scene(o:vec3f,v:vec3f)->vec3f{
         var col=reflected;
         if(a.y>0.){
             let F=fresnel(abs(dot(v,n)),abs(dot(a,n)),1.335);
-            col=mix(sky(a),reflected,F);
+            col=mix(beyond(p,a),reflected,F);
         }
         return water(o,v,hit,col);
     }
@@ -304,17 +304,18 @@ fn scene(o:vec3f,v:vec3f)->vec3f{
         let edge=max(abs(p.x),abs(p.z))-3.;
         let uv=p.xz*1.43;
         let seam=max(abs(fract(uv.x)-.5),abs(fract(uv.y)-.5));
-        var stone=vec3f(1.04,.935,.748)*(.81+.13*noise(uv*6.)+.06*hash(floor(uv*380.)));
+        var stone=vec3f(.58,.545,.455)*(.66+.22*noise(uv*6.)+.14*noise(uv*1.1+5.)+.07*hash(floor(uv*380.)))*(.86+.20*hash(floor(uv)));
         stone*=1.-.38*smoothstep(.493,.5,seam);
-        if(edge<.19){stone=vec3f(1.12,1.04,.87)*(.85+.13*noise(p.xz*63.));}
-        return stone*(.74+.26*smoothstep(0.,.038,edge));
+        if(edge<.19){stone=vec3f(.70,.66,.56)*(.85+.13*noise(p.xz*63.));}
+        return paving(p.xz,v,stone*(.74+.26*smoothstep(0.,.038,edge)));
     }
     let n=normal(p.xz);
     let r=reflect(v,n);
     let a=refract(v,n,1./1.335);
     let h=basin(p,a);
     let F=fresnel(max(.001,-dot(v,n)),abs(dot(a,n)),1./1.335);
-    return mix(water(p,a,h.d,h.col),sky(r),F);
+    let under=textureSampleLevel(bed,linear,planted(p.xz),0.);
+    return mix(mix(water(p,a,h.d,h.col),beyond(p,r),F),pigment(.3,1.)*.30,smoothstep(.16,.5,under.r));
 }
 @vertex fn screen(@builtin(vertex_index) id:u32)->@builtin(position) vec4f {
     return vec4f(f32((id<<1u)&2u)*2.-1.,f32(id&2u)*2.-1.,0.,1.);

@@ -12,9 +12,9 @@ files under the same base path.
 - `examples/asphalt/` needs index.html, road.js, traffic.js, bodies.js, wheels.js,
   common.wgsl, water.wgsl, traffic.wgsl and road.wgsl.
 - Its `metro/` directory needs fleet.bin, metro.wgsl and night.bin.
-- Its `relief/` directory needs vengeance.json, runtime.wasm, shader.wgsl,
+- Its `relief/` directory needs relic.json, runtime.wasm, shader.wgsl,
   weights.int8.bin and tally.wgsl.
-- `../../web/` needs vengeance.js and six new files, weather-camera.js,
+- `../../web/` needs relic.js and six new files, weather-camera.js,
   weather-shutter.js, weather-shutter.wgsl, weather-optics.js,
   weather-optics.wgsl and weather.wgsl.
 

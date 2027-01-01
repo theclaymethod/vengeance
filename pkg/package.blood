@@ -1,5 +1,5 @@
 Package {
-    name: "vengeance"
+    name: "relic"
     deps: [
         Dep { name: "decoder", source: .Path { path: "../loader" }, allow_ffi: true }
         Dep { name: "vgpu_metal", source: .Path { path: "../vgpu-metal" }, allow_ffi: true }

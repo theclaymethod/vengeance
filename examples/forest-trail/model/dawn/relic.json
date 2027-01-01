@@ -1,0 +1,1 @@
+{"version":2,"target":"light","ir":{"arch":0,"quant":0,"split":true,"frequency":2,"width":52},"budget":8192,"coarse_grid":6,"count":3848,"room":"dawn","exports":["tally"],"adapter":true,"adapter_bytes":312,"crc32":1213530525,"wasm_crc32":2316317839,"shader_crc32":1688677951,"teacher_crc32":2351813547}

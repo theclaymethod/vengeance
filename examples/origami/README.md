@@ -1,6 +1,6 @@
 # One sheet, four shapes
 
-Serve the Vengeance root with `python3 -m http.server 9462 --bind 127.0.0.1`. Open [Paper Alchemy](http://127.0.0.1:9462/examples/origami/) in a WebGPU browser. Choose Butterfly, Lotus, Plane or Cat. Drag horizontally or use the slider to reverse the current transition. Switching shapes mid-fold changes only the destination beyond the flat pose. With the paper focused, use left/right arrows or Home/End. Reduced motion makes shape choices instant and leaves scrubbing available.
+Serve the Relic root with `python3 -m http.server 9462 --bind 127.0.0.1`. Open [Paper Alchemy](http://127.0.0.1:9462/examples/origami/) in a WebGPU browser. Choose Butterfly, Lotus, Plane or Cat. Drag horizontally or use the slider to reverse the current transition. Switching shapes mid-fold changes only the destination beyond the flat pose. With the paper focused, use left/right arrows or Home/End. Reduced motion makes shape choices instant and leaves scrubbing available.
 
 The initial pair is Butterfly and Lotus. The original capture URLs `?fold=0`, `?fold=0.5` and `?fold=1` retain the orange plane, square and cat. The canvas exposes its current position through `data-fold`.
 

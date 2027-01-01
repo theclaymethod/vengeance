@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 priv fn pack(net: Net) -> Vec<u8> {
     let buf = std.bytes.Bytes.new()
@@ -46,7 +46,7 @@ priv fn hidden(mut body:str,n:u64,inputs:u64,native:bool,fused:bool) {
     }
 }
 
-priv fn shader(ir: IR,source: str,native: bool,config:Vengeance) -> str {
+priv fn shader(ir: IR,source: str,native: bool,config:Relic) -> str {
     let mask = config.exact_mask
     let n = ir.width
     let g = n/4
@@ -95,7 +95,7 @@ priv struct Manifest {
 
 priv struct Artifact { manifest:str, weights:Vec<u8>, wgsl:str, metal:str, decoded:Vec<f32> }
 
-priv fn emit(ir: IR, weights: Vec<u8>, code: str, wasm: [u8], config: Vengeance) -> Artifact {
+priv fn emit(ir: IR, weights: Vec<u8>, code: str, wasm: [u8], config: Relic) -> Artifact {
     let count = size(ir)
     let decoded = Vec.filled(count,0.0f32)
     assert(decoder.unpack(weights,mut decoded) == 1)

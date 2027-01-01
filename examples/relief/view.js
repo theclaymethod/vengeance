@@ -1,4 +1,4 @@
-import {loadVengeance} from '../../web/vengeance.js'
+import {loadRelic} from '../../web/relic.js'
 
 const $ = id => document.getElementById(id)
 const bundle = '../../dist/relief/'
@@ -22,7 +22,7 @@ async function show() {
   device.onuncapturederror = e => stop(e.error.message)
   device.lost.then(() => stop('WebGPU device lost. Reload to resume.'))
   const [field,m,raw,shader] = await Promise.all([
-    loadVengeance(bundle+'vengeance.json',device),
+    loadRelic(bundle+'relic.json',device),
     get(bundle+'metrics.json').then(r => r.json()),
     get(bundle+'reference.bin').then(r => r.arrayBuffer()),
     get('./glaze.wgsl').then(r => r.text())
@@ -122,8 +122,8 @@ async function show() {
   $('normal').textContent = m.normalMeanDeg.toFixed(2)+'° mean error'
   $('height').textContent = m.heightMAE.toFixed(4)+' MAE'
   $('roughness').textContent = m.roughnessMAE.toFixed(4)+' MAE'
-  $('accuracy').textContent = 'The 95th percentile normal error was '+m.normalP95Deg.toFixed(2)+'° across '+
-    m.samples.toLocaleString('en-US')+' held-out points. MAE is mean absolute error on a 0–1 scale.'
+  $('accuracy').textContent = 'Before edge correction and filtering, the 95th percentile normal error was '+m.normalP95Deg.toFixed(2)+'° across '+
+    m.samples.toLocaleString('en-US')+' held-out points. The error map compares the finished tiles. MAE is mean absolute error on a 0–1 scale.'
   $('payload').textContent = 'Web bundle '+bytes(m.webBundleBytes)+' including weights, manifest, decoder and both WGSL files. The comparison adds a '+bytes(raw.byteLength)+' reference tile.'
   $('viewer').hidden = false
   update()

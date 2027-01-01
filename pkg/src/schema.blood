@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 @derive(std.Json)
 priv struct Field { name:str, type_name:str, lanes:u64 }
@@ -113,7 +113,7 @@ priv fn labels(code:str,s:Schema,p:[f32]) -> Vec<f32>
     save(".scratch/teacher.blood","$code\n${sampler(s)}")?
     // A project created by init lives outside the checkout's pinned workspace.
     let home = std.sys.Env.var("HOME") ?? ""
-    let pinned = "$home/.blood/toolchains/v0.0.28/blood"
+    let pinned = "$home/.blood/toolchains/v0.0.30/blood"
     let local = "$home/.blood/bin/blood"
     let compiler = std.sys.Env.var("BLOOD") ?? if std.sys.Fs.exists(pinned)? { pinned.clone() } else if std.sys.Fs.exists(local)? { local.clone() } else { "blood" }
     let cmd = std.sys.command(compiler)

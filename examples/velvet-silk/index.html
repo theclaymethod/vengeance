@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>Velvet and silk · Relic</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#060607;color:#efe6e1;font:15px/1.4 system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+h1{position:fixed;top:max(5vh,env(safe-area-inset-top));left:4vw;margin:0;font:400 clamp(30px,3.6vw,50px)/1.05 Didot,"Bodoni 72",Georgia,serif;letter-spacing:-.015em;pointer-events:none}
+footer{position:fixed;left:0;right:0;bottom:max(22px,env(safe-area-inset-bottom));display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap;pointer-events:none}
+footer>*{pointer-events:auto;background:#121113e6;border:1px solid #ffffff1f;border-radius:24px}
+nav{display:flex;padding:3px}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:20px;padding:0 15px;height:40px;cursor:pointer}
+button:hover{background:#ffffff14}
+button[aria-pressed=true]{background:#efe6e1;color:#1a0d0e}
+:focus-visible{outline:2px solid #e8848a;outline-offset:2px}
+label{display:flex;align-items:center;gap:12px;height:48px;padding:0 18px}
+input{width:150px;accent-color:#c3252f;cursor:pointer}
+output{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none}
+output[hidden]{display:none}
+body.fail :is(h1,footer,canvas),body.clean :is(h1,footer){display:none}
+@media(max-width:640px){footer{gap:6px}#views,#play{order:-1}label{gap:8px;padding:0 14px}input{width:84px}button{padding:0 12px;height:44px;font-size:14px}h1{left:0;right:0;text-align:center}}
+@media(max-height:480px){h1{display:none}footer{bottom:6px}}
+</style>
+</head>
+<body>
+<canvas tabindex="0" aria-label="A headless gown of black velvet crossed by a pleated crimson silk sash, on a stone plinth. Drag or use arrow keys to orbit, scroll or pinch to move closer."></canvas>
+<h1>Velvet and silk</h1>
+<footer>
+<nav id="views" aria-label="View"><button data-view="whole" aria-pressed="true">Sculpture</button><button data-view="silk" aria-pressed="false">Silk</button><button data-view="velvet" aria-pressed="false">Velvet</button></nav>
+<nav id="models" aria-label="Scattering"><button data-network="1" aria-pressed="true">Full scattering</button><button data-network="0" aria-pressed="false">First bounce</button></nav>
+<label>Light <input id="light" type="range" min="100" max="340" step="0.1" value="180" aria-label="Light direction"></label>
+<label>Wind <input id="wind" type="range" min="0" max="1" step="0.01" value="0.75" aria-label="Wind strength"></label>
+<nav id="play"><button id="ensemble" aria-pressed="false">Ensemble</button><button id="cinema" aria-pressed="false">Bullet time</button><button id="pause">Pause</button></nav>
+</footer>
+<output>Draping…</output>
+<script type="module" src="app.js"></script>
+</body>
+</html>

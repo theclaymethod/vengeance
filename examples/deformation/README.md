@@ -1,6 +1,6 @@
 # Bend paper and titanium
 
-From the Vengeance root run `python3 -m http.server 9453 --bind 127.0.0.1` and open [the example](http://127.0.0.1:9453/examples/deformation/) in a WebGPU browser.
+From the Relic root run `python3 -m http.server 9453 --bind 127.0.0.1` and open [the example](http://127.0.0.1:9453/examples/deformation/) in a WebGPU browser.
 
 Drag up or down on either surface and release. Move Light to inspect the folds and reflection bands. Focus the canvas and use left or right to move the bend, up or down to pull. Escape or Reset restores the light and shape. Reduced motion skips the rebound.
 

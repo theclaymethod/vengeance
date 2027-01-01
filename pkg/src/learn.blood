@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 // Matrix storage is input-major throughout, including the GPU uniform.
 pub extern service Blas {

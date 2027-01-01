@@ -1,6 +1,6 @@
 # Statue
 
-From the Vengeance root, run `python3 -m http.server 17907 --bind 127.0.0.1` and open [Statue](http://127.0.0.1:17907/examples/statue/). Choose Crimson or Emerald and watch the reflected light change under the sculpture. The rebuild commands below run from this example directory.
+From the Relic root, run `python3 -m http.server 17907 --bind 127.0.0.1` and open [Statue](http://127.0.0.1:17907/examples/statue/). Choose Crimson or Emerald and watch the reflected light change under the sculpture. The rebuild commands below run from this example directory.
 
 ## Material-conditioned neural light transport
 

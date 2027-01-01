@@ -1,6 +1,6 @@
 # Wet asphalt
 
-Serve the Vengeance root with `python3 -m http.server 17907 --bind 127.0.0.1`
+Serve the Relic root with `python3 -m http.server 17907 --bind 127.0.0.1`
 and open [the street](http://127.0.0.1:17907/examples/asphalt/) in a WebGPU browser.
 The example includes the models, shader and fleet. Playback needs no build.
 
@@ -72,7 +72,7 @@ the reusable effects, limitations and dependencies.
 
 ## What runs on the GPU
 
-The existing Vengeance relief model runs once on a 256 × 256 grid. Its
+The existing Relic relief model runs once on a 256 × 256 grid. Its
 height contributes to the roadbed, and its slope and roughness break up
 the reflections. The learned surface is synthetic. It is shared with Glaze
 and has not been fitted to a road scan.
@@ -137,7 +137,7 @@ separate cost. The road relief is evaluated once during startup.
 The original Metropolis checkout is optional. To recapture the night street,
 use its `bench/metro/drive` folder with the generated city pack and serve it
 with `python3 serve.py`. Run `uv run --with mlx --with numpy --with pillow --with playwright python reflections.py --night`
-on Apple Silicon with Chrome installed. From the Vengeance root, use
+on Apple Silicon with Chrome installed. From the Relic root, use
 `python3 examples/asphalt/prepare.py --city /path/to/blood-vgpu` with
 `clang++` to refresh the fleet, probe field and shared WGSL.
 
@@ -149,6 +149,6 @@ The held-out check measures color reconstruction at known probe positions.
 It does not test novel camera synthesis or the final composited image.
 
 To rebuild the pavement, run
-`./vengeance bake --struct teachers/relief.blood --out dist/relief --emit tally,pulse`
-and copy runtime.wasm, shader.wgsl, tally.wgsl, vengeance.json and weights.int8.bin
+`./relic bake --struct teachers/relief.blood --out dist/relief --emit tally,pulse`
+and copy runtime.wasm, shader.wgsl, tally.wgsl, relic.json and weights.int8.bin
 from that directory to this example’s `relief/` directory.

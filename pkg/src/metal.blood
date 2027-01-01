@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 @derive(Copy) pub struct GpuError {}
 

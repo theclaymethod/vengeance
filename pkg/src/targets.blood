@@ -1,4 +1,4 @@
-namespace vengeance
+namespace relic
 
 // The Tally host owns bindings 1 onward, including its volume and particles.
 // Keep the inference function and uniform, strip all preview entry points.

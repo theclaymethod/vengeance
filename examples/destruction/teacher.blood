@@ -1,0 +1,20 @@
+namespace collapse
+
+@derive(Copy)
+pub struct Debris { pos:[f32;3], fracture:f32, sun:[f32;3], fill:f32, depth:f32 }
+@derive(Copy)
+pub struct Transport { ambient:f32, visibility:f32, scatter:f32, stress:f32 }
+
+pub fn teacher(p:Debris) -> Transport {
+    let x = p.pos[0]-0.5
+    let z = p.pos[2]-0.5
+    let h = p.pos[1]
+    let bank = 1.0/(1.0+12.0*(x*x+z*z)+4.0*h*h)
+    let d = p.fracture*bank
+    let ao = 1.0/(1.0+p.fill*(2.2+d)+0.6*d)
+    let sun = 1.0/(1.0+p.depth*(6.0-3.0*p.sun[1])+1.5*d)
+    let phase = 0.35+0.4*(1.0-p.sun[2])+0.15*p.sun[0]
+    let fog = phase*(0.2+0.8*sun)*(0.5+0.5*ao)
+    let stress = p.fracture*(0.45+0.4*p.fill+0.15*p.depth)
+    Transport { ambient:ao, visibility:sun, scatter:fog, stress:stress }
+}

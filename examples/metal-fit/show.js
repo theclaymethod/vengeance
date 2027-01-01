@@ -1,4 +1,4 @@
-import {loadVengeance} from '../../web/vengeance.js'
+import {loadRelic} from '../../web/relic.js'
 
 const $ = id => document.getElementById(id)
 const dir = '../../.scratch/metal-fit/'
@@ -19,7 +19,7 @@ async function show() {
     if (!response.ok) throw Error('Run examples/metal-fit/run.sh after preparing Tidal Glaze, then reload.')
     return response
   }
-  const field = await loadVengeance('../../dist/relief/vengeance.json',device)
+  const field = await loadRelic('../../dist/relief/relic.json',device)
   const scores = await (await get(dir+'result.json')).json()
   const target = new Float32Array(await (await get(dir+'target.f32')).arrayBuffer())
   const points = new Float32Array(65536*2)

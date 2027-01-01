@@ -13,7 +13,7 @@ async function proofData(){
     try{return await read(path)}catch(e){if(e.code!=='ENOENT')throw e}
   }
   const rooms=await optional('dist/rooms/rooms.json')
-  const field=await optional('dist/surface/vengeance.json')
+  const field=await optional('dist/surface/relic.json')
   const extras={}
   if(rooms){
     for(const room of rooms.rooms){
@@ -28,12 +28,12 @@ async function proofData(){
     if(!browser?.identical)throw Error('Replay the struct teacher before making the sheet')
     extras.field={input:field.schema.input.lanes,output:field.schema.output.lanes,psnr,values:browser.components}
   }
-  const targets=await Promise.all(['light','sim','material'].map(t=>read('dist/'+t+'/vengeance.json')))
+  const targets=await Promise.all(['light','sim','material'].map(t=>read('dist/'+t+'/relic.json')))
   extras.integrations=targets.every(t=>['tally','pulse'].every(n=>t.exports?.includes(n)))
   return extras
 }
 
-const session='vengeance-'+process.pid
+const session='relic-'+process.pid
 const run=promisify(execFile)
 async function chrome(...args){
   const {stdout}=await run('agent-browser',['--session',session,'--json',...args],{timeout:90000,maxBuffer:32*1024*1024})
@@ -50,9 +50,9 @@ for(const type of [HTMLCanvasElement,OffscreenCanvas]){
 </script>`
 const server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname
-  const artifact=path.match(/^\/dist\/(light|sim|material|struct)\/(vengeance\.json|certificate\.json|runtime\.wasm|shader\.wgsl|tally\.wgsl|(?:weights|adapter)\.int8\.bin)$/)
+  const artifact=path.match(/^\/dist\/(light|sim|material|struct)\/(relic\.json|certificate\.json|runtime\.wasm|shader\.wgsl|tally\.wgsl|(?:weights|adapter)\.int8\.bin)$/)
   const capture=/^\/\.scratch\/(light|sim|material|struct)(?:\.fast|\.view[0-4])?\.(rgba|wgsl|points)$/.test(path)
-  const web=/^\/web\/(index\.html|(?:vengeance|show|sheet)\.js)$/.test(path)
+  const web=/^\/web\/(index\.html|(?:relic|show|sheet)\.js)$/.test(path)
   const trunk=name && name!=='--serve' && path==='/dist/weights.int8.bin'
   if(!artifact&&!capture&&!web&&!trunk)return res.writeHead(404).end()
   try{
@@ -122,8 +122,8 @@ try{
       const png=await evaluate('window.proof('+JSON.stringify(cpus()[0].model)+','+JSON.stringify(await proofData())+')')
       if(!png)throw Error('No proof image')
       const bytes=Buffer.from(png.split(',')[1],'base64')
-      await writeFile('.scratch/vengeance-v2-proof.png',bytes)
-      await writeFile('.scratch/vengeance-proof.png',bytes)
+      await writeFile('.scratch/relic-v2-proof.png',bytes)
+      await writeFile('.scratch/relic-proof.png',bytes)
     }
   }
 }finally{

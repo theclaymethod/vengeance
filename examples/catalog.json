@@ -1,0 +1,190 @@
+{
+  "pieces": [
+    {
+      "id": "forest-trail",
+      "title": "Relic × Aether Forest Trail",
+      "summary": "Drive a little truck through autumn mud and puddles, carving ruts as you go.",
+      "alt": "A slate-teal 4WD wagon with a loaded roof rack follows muddy ruts through a misty autumn forest.",
+      "thumb": "./examples/thumbs/forest-trail.webp",
+      "embed": "./examples/forest-trail/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/forest-trail",
+      "credits": [
+        {
+          "before": "Inspired by ",
+          "name": "foresttrail.pages.dev",
+          "url": "https://foresttrail.pages.dev/"
+        }
+      ]
+    },
+    {
+      "id": "sunspire",
+      "title": "Sunspire Citadel",
+      "summary": "Fly beneath seven viaducts at golden hour and move the sun.",
+      "alt": "Red stone viaducts recede over turquoise water in low sun.",
+      "thumb": "./examples/thumbs/sunspire.webp",
+      "embed": "https://claytonkim.com/experiments/sunspire-webgpu/",
+      "page": "https://claytonkim.com/experiments/sunspire"
+    },
+    {
+      "id": "origami",
+      "title": "Paper Alchemy",
+      "summary": "Fold one sheet into a butterfly, a lotus, a plane or a cat, then scrub it back.",
+      "alt": "An orange paper butterfly with hand-inked creases on a dark teal table.",
+      "thumb": "./examples/thumbs/origami.webp",
+      "embed": "./examples/origami/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/origami"
+    },
+    {
+      "id": "pillars",
+      "title": "Pillars of Creation",
+      "summary": "Orbit five columns of interstellar dust and move the stars that light them.",
+      "alt": "Five towers of amber dust rise into a blue nebula.",
+      "thumb": "./examples/thumbs/pillars.webp",
+      "embed": "https://claytonkim.com/experiments/pillars-webgpu/",
+      "page": "https://claytonkim.com/experiments/pillars",
+      "credits": [
+        {
+          "before": "Modelled on ",
+          "name": "Making the Pillars of Creation by Denys Bondartsov",
+          "url": "https://www.denysbondartsov.com/notes/making-the-pillars-of-creation"
+        }
+      ]
+    },
+    {
+      "id": "black-sand",
+      "title": "Arrow over Black Sand",
+      "summary": "Follow a glowing arrow from volcanic sand to open water. Two small networks drive the wind and the light.",
+      "alt": "A glowing white arrow kicks up dust as it curves over black volcanic sand.",
+      "thumb": "./examples/thumbs/black-sand.webp",
+      "embed": "https://claytonkim.com/experiments/arrow-neural-webgpu/",
+      "page": "https://claytonkim.com/experiments/arrow",
+      "source": "https://github.com/theclaymethod/arrow-neural-webgpu",
+      "credits": [
+        {
+          "before": "A remake of ",
+          "name": "Arrow over Black Sand by Relate Studio",
+          "url": "https://github.com/arsrelate/arrow-over-black-sand"
+        },
+        {
+          "before": "art direction by ",
+          "name": "@artemhertz",
+          "url": "https://x.com/artemhertz"
+        }
+      ]
+    },
+    {
+      "id": "statue",
+      "title": "Statue",
+      "summary": "Paint the floor crimson or emerald and watch the color climb onto the sculpture.",
+      "alt": "A white sculpture in a white room, tinted pink by a crimson floor.",
+      "thumb": "./examples/thumbs/statue.webp",
+      "embed": "./examples/statue/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/statue"
+    },
+    {
+      "id": "metropolis",
+      "title": "Metropolis",
+      "summary": "Drive or web-swing down a 182-metre avenue through rain, fog, neon and noir.",
+      "alt": "A car waits at a wet intersection under a blood-red skyline and amber theatre signs.",
+      "thumb": "./examples/thumbs/metropolis.webp",
+      "still": "Metropolis runs from its own checkout, so this is a still from the WebGPU build.",
+      "credits": [
+        {
+          "before": "From a project modelled on ",
+          "name": "vgpu by Vercel Labs",
+          "url": "https://github.com/vercel-labs/vgpu"
+        }
+      ]
+    },
+    {
+      "id": "velvet-silk",
+      "title": "Velvet and Silk",
+      "summary": "Raise the wind and turn the light as crimson silk billows over a black velvet gown.",
+      "alt": "A crimson silk sash lifts in the wind from the hip of a headless black velvet gown on a stone plinth.",
+      "thumb": "./examples/thumbs/velvet-silk.webp",
+      "embed": "./examples/velvet-silk/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/velvet-silk"
+    },
+    {
+      "id": "asphalt",
+      "title": "Wet asphalt",
+      "summary": "Steer through the rain, switch cars, then pause to study the wakes and reflections.",
+      "alt": "Tail lights and street lamps smear across a rain-soaked road at night.",
+      "thumb": "./examples/thumbs/asphalt.webp",
+      "embed": "./examples/asphalt/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/asphalt"
+    },
+    {
+      "id": "tide",
+      "title": "Tide and Cloud",
+      "summary": "Stir a glowing shoreline, or carry a lamp through a cloud.",
+      "alt": "A streak of blue bioluminescence glows between dark rocks at dusk.",
+      "thumb": "./examples/thumbs/tide.webp",
+      "embed": "./examples/tide/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/tide"
+    },
+    {
+      "id": "pocket-tokyo",
+      "title": "Pocket Tokyo",
+      "summary": "Dive through a glass marble into Shinjuku after rain.",
+      "alt": "A glass marble on a sunlit desk holds a neon Tokyo street.",
+      "thumb": "./examples/thumbs/pocket-tokyo.webp",
+      "embed": "https://claytonkim.com/experiments/pocket-tokyo-webgpu/",
+      "page": "https://claytonkim.com/experiments/pocket-tokyo"
+    },
+    {
+      "id": "pool",
+      "title": "Pool",
+      "summary": "Make ripples, go underwater and compare the neural light with a traced reference.",
+      "alt": "Bright caustics ripple in a tiled pool edged with mossy garden stones.",
+      "credits": [
+        {
+          "before": "Moss inspired by ",
+          "name": "Moss by Luis Bizarro",
+          "url": "https://webgpu.toys/moss/"
+        }
+      ],
+      "thumb": "./examples/thumbs/pool.webp",
+      "embed": "./examples/pool/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/pool"
+    },
+    {
+      "id": "relief",
+      "title": "Tidal glaze",
+      "summary": "Drag the light across a ceramic relief. The Blood original is on the left, the neural shader on the right.",
+      "alt": "Green glaze pools between pale ceramic ridges.",
+      "thumb": "./examples/thumbs/relief.webp",
+      "embed": "./examples/relief/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/relief",
+      "requires": "./dist/relief/reference.bin",
+      "setup": "Bake this one first. The steps are in its source."
+    },
+    {
+      "id": "deformation",
+      "title": "Material studies",
+      "summary": "Pull a sheet of brushed titanium or paper, then let it spring back.",
+      "alt": "A curved sheet of brushed titanium catches three bands of light.",
+      "thumb": "./examples/thumbs/deformation.webp",
+      "embed": "./examples/deformation/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/deformation"
+    },
+    {
+      "id": "metal-fit",
+      "title": "Changing the glaze",
+      "summary": "The same ceramic before and after refitting its 80 roughness weights on Apple silicon.",
+      "alt": "Two panels of green glazed ceramic with different finishes under one light.",
+      "thumb": "./examples/thumbs/metal-fit.webp",
+      "embed": "./examples/metal-fit/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/metal-fit",
+      "requires": "./.scratch/metal-fit/result.json",
+      "setup": "Fit this one on your Mac first. The steps are in its source."
+    }
+  ],
+  "hero": [
+    "asphalt",
+    "origami",
+    "tide",
+    "pool",
+    "relief"
+  ]
+}

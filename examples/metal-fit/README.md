@@ -4,7 +4,7 @@
 
 ## Run on Apple silicon
 
-Use the [relief recipe](../relief/README.md) first. It prepares the 80-wide field in `dist/relief`. Then run from the root of the Vengeance checkout with Swift and the Apple SDK installed.
+Use the [relief recipe](../relief/README.md) first. It prepares the 80-wide field in `dist/relief`. Then run from the root of the Relic checkout with Swift and the Apple SDK installed.
 
 ```sh
 examples/metal-fit/run.sh
