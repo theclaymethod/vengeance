@@ -1,13 +1,20 @@
-# Destruction v5 · Mech impact
+# Destruction v6 · Cairnmaw
 
-Serve the repository root with `python3 -m http.server 17907 --bind 127.0.0.1` and open [the tower](http://127.0.0.1:17907/examples/destruction/) in Chrome with WebGPU. Move horizontally to steer the sun. Scrubbing pauses the five-second loop. Play resumes and Replay starts over. For deterministic capture, append `?fixed` and call `scene.draw(seconds)` between 0 and 5.
+Serve the repository root with `python3 -m http.server 17907 --bind 127.0.0.1` and open [Cairnmaw](http://127.0.0.1:17907/examples/destruction/) in a browser with WebGPU. You drive a stone colossus through a city at dusk.
 
-The 50 floors span 150 m, with 15 m per scene unit. At startup, frame.js integrates an equal-mass shear building at 480 Hz. Each diaphragm couples to its neighbours through springs and dashpots. Excess drift permanently deforms the connections and reduces their stiffness. The mech applies a lateral load starting at 0.74 s. The first connection reaches 12 cm of plastic slip at 1.325 s. Sampling the displacement and strain history at 60 Hz keeps seeks repeatable.
+| Action | Keyboard and mouse | Touch |
+|---|---|---|
+| Walk and turn | WASD or arrows | Drag the left side |
+| Look and zoom | Drag, scroll | Drag the right side |
+| Swipe | Click or J | Swipe button |
+| Stomp, tail, roar | Space, E, R | Buttons |
 
-The 200 Voronoi facade cells, ten slab bays per story and central shaft release in sequence. The upper block rotates together before the split travels up the cantilever. Free fall uses 9.81 m/s². A slower compaction front approximates floor resistance and limits downward travel as slabs stack. The five-second clip ends mid-collapse. The frame parameters, tilt, compaction and street-level dust venting are artistic approximations. There is no pairwise debris collision solver.
+Buildings are grids of bays. A bay falls when it loses its path to the ground, and a tower drops whole once less than 52% of its ground floor survives. Falling masonry can knock loose the bays it lands against. The collision model is a rubble heightfield with no block-to-block solver, so debris can overlap.
 
-The 3,960-byte Relic field has four outputs. The advance pass samples stress from contact load, support and confinement to drive buckling and release delays. The lighting pass projects the moving facade and shaft bounds onto a 48 × 32 × 40 grid, then predicts ambient light, sun visibility and scattering. A geometric series estimates successive scattering in the dust. The surface shader integrates up to 15 samples along each view ray. Stress is a learned analytic approximation, not a finite-element solution.
+The creature is a smooth union of tapered capsules, posed on the CPU and ray marched in one bounded draw. The existing 3,960-byte Relic field (`teacher.blood`, `model/`) predicts ambient light and sun visibility on a 48 × 16 × 48 grid over the city from block and dust occupancy.
 
-The WebGPU burst kernel emits 6,144 dust puffs, 3,072 glass shards and 3,072 concrete chips over the moving collapse front. The renderer reads them directly as instanced triangles. Dust density feeds the neural occlusion field and attenuates both the exposed interior and the debris behind the plume.
+Append `?fixed` to stop the clock, then call `kaiju.advance(seconds, {move, turn})` and `kaiju.begin('stomp')` for repeatable captures.
 
-Rebuild from the repository root with `./relic bake --struct examples/destruction/teacher.blood --budget 4096 --out examples/destruction/model --emit tally`. The certificate compares the field with the analytic teacher and checks Metal and WebGPU parity.
+Rebuild the field from the repository root with `./relic bake --struct examples/destruction/teacher.blood --budget 4096 --out examples/destruction/model --emit tally`.
+
+General ideas of driving a giant creature and cutting the supports out of towers come from [xikhar/kaijuchaos](https://github.com/xikhar/kaijuchaos). No code, assets or characters were taken from it.

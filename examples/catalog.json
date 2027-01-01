@@ -88,6 +88,16 @@
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/statue"
     },
     {
+      "id": "destruction",
+      "title": "Cairnmaw",
+      "tier": "showcase",
+      "summary": "Steer a stone giant through a city and knock the supports out from under towers.",
+      "alt": "A horned stone giant with amber crystals towers above a city at dusk.",
+      "thumb": "./examples/thumbs/destruction.webp",
+      "embed": "./examples/destruction/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/destruction"
+    },
+    {
       "id": "slop-city",
       "title": "Slop City",
       "tier": "showcase",
