@@ -2,10 +2,13 @@ import { peopleBytes, posePeople } from './people.js'
 import { createShutter } from './shutter.js'
 import { splitStorefronts, streetMap, streetSize } from './signage.js'
 import { district, vents } from './districts.js'
+import { streetCards } from './cards.js'
+import { createLens, flat, shots } from './lens.js'
 import { airborne, airborneBatches, fleetBatches, fleetTable, placeFleet, poseAirborne } from './fleet.js'
 import { growTrees, leafAtlas, visibleTrees } from './trees.js'
 import { W, H, nearSize } from './water.js'
 
+const looks = ['neon', 'noir']
 const probeSize = [192, 80, 24]
 const bytes = probeSize[0] * probeSize[1] * probeSize[2] * 4
 export const reflectionBytes = bytes + 560
@@ -22,6 +25,21 @@ function alongAvenue(mesh) {
   const sorted = new Uint32Array(mesh.length)
   order.forEach((from, to) => sorted.set(words.subarray(from * 8, from * 8 + 8), to * 8))
   return { boxes: sorted, edges: reach.sort() }
+}
+// Sills, mullions and cables are two thirds of the city's boxes and too thin to
+// see through night haze. Keep them apart so distance can drop them.
+function splitTrim(mesh) {
+  const data = new Float32Array(mesh.buffer, mesh.byteOffset, mesh.length)
+  const rows = [[], []]
+  for (let i = 0; i < mesh.length; i += 8) {
+    const [, middle] = data.slice(i + 3, i + 6).sort()
+    rows[+(middle < 0.35)].push(i)
+  }
+  return rows.map((list) => {
+    const own = new Uint32Array(list.length * 8)
+    list.forEach((from, k) => own.set(mesh.subarray(from, from + 8), k * 8))
+    return own
+  })
 }
 function firstAhead(edges, z) {
   let low = 0, high = edges.length
@@ -54,13 +72,19 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const forest = growTrees(pack, count)
   const { ranges } = forest
   // Walls, storefronts, awning cloth and holograms, each in order along the avenue.
-  const blocks = (mesh) => splitStorefronts(mesh).map((part) => {
-    const { boxes, edges } = alongAvenue(part)
-    return { buffer: upload(boxes), edges }
-  })
+  const blocks = (mesh) => {
+    const [walls, ...rest] = splitStorefronts(mesh)
+    const [solid, trim] = splitTrim(new Uint32Array(walls.buffer, walls.byteOffset, walls.length))
+    return [solid, ...rest, trim].map((part) => {
+      const { boxes, edges } = alongAvenue(part)
+      return { buffer: upload(boxes), edges }
+    })
+  }
   const skyline = [false, true].map(noir => district(forest.city, noir))
   const districts = skyline.map(blocks)
   const city = blocks(forest.city)
+  // One list per theme: the plain street, then the street under each district.
+  const cards = [[], [skyline[0]], [skyline[1]]].map((extra) => upload(streetCards([forest.city, ...extra]), U.STORAGE))
   // Without its atlas a sign keeps its paint and shape but carries no words.
   const signSize = [signs?.width ?? 1, signs?.height ?? 1]
   const signMap = device.createTexture({
@@ -219,7 +243,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const gaits = new Float32Array(peopleBytes / 4)
   const segment = layout(48, 'instance', 0, 'float32x4', 'float32x4', 'float32x4')
   const particles = layout(16, 'instance', 6, 'float32x4')
-  const wetFormat = 'rgba16float'
+  const lightFormat = 'rgba16float'
   const over = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }
   const added = { srcFactor: 'src-alpha', dstFactor: 'one' }
   const blends = { splash: over, steam: over, lightPool: added, hologram: added }
@@ -234,7 +258,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
             constants,
             targets: fragment === 'cutLeaves' ? [] : [
               {
-                format: samples > 1 ? format : wetFormat,
+                format: lightFormat,
                 blend: blends[fragment] && { color: blends[fragment], alpha: { srcFactor: 'zero', dstFactor: 'one' } },
               },
             ],
@@ -315,19 +339,17 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const tunnel = device.createRenderPipeline({
     layout: 'auto',
     vertex: { module, entryPoint: 'sky' },
-    fragment: { module, entryPoint: 'shutter', targets: [{ format }] },
+    fragment: { module, entryPoint: 'shutter', targets: [{ format: lightFormat }] },
   })
-  const screenPass = (fragment, target, constants, blend) => device.createRenderPipeline({
+  const halveWet = device.createRenderPipeline({
     layout: 'auto', vertex: { module, entryPoint: 'sky' },
-    fragment: { module, entryPoint: fragment, constants, targets: [{ format: target, blend }] },
+    fragment: { module, entryPoint: 'halve', targets: [{ format: lightFormat }] },
   })
-  const halveWet = screenPass('halve', wetFormat)
-  const halveGlow = [1, 0].map((glowing) => screenPass('halve', format, { glowing }))
-  const addOn = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }
-  const bloom = [screenPass('bloom', format, { copying: 1 }), screenPass('bloom', format, { copying: 0 }, addOn)]
-  const shutter = createShutter(device, module, format, total)
+  const film = await createLens(device, format)
+  const shutter = createShutter(device, module, lightFormat, total)
   const lens = buffer(16, U.UNIFORM)
-  let finishGroup, wetChain, glowChain, glowMap, bloomGroups
+  let finishGroup, wetChain
+  let theme = 0, poured, level
   let targets = [],
     width,
     height
@@ -338,7 +360,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   // Each link reads one level and writes the next.
   const mip = (texture, baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 })
   const link = (pipeline, from, to) => ({ pipeline, view: to, group: group(pipeline, { 3: sampler, 30: from }) })
-  const wetLevels = 6, glowLevels = 4
+  const wetLevels = 6
   function halveAll(encoder, chain) {
     for (const { pipeline, view, group } of chain) {
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] })
@@ -352,24 +374,27 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     width = canvas.width = Math.round(innerWidth * devicePixelRatio)
     height = canvas.height = Math.round(innerHeight * devicePixelRatio)
     for (const t of targets) t.destroy()
-    glowMap?.destroy()
-    glowMap = bloomGroups = null
     const half = [Math.ceil(width / 2), Math.ceil(height / 2)]
     targets = [
-      tex([width, height], format, 4),
+      tex([width, height], lightFormat, 4),
       tex([width, height], 'depth32float', 4),
-      tex(half, wetFormat, 1, wetLevels),
+      tex(half, lightFormat, 1, wetLevels),
       tex(half, 'depth32float'),
+      tex([width, height], lightFormat),
     ]
     wetChain = Array.from({ length: wetLevels - 1 }, (_, k) => link(halveWet, mip(targets[2], k), mip(targets[2], k + 1)))
     finishGroup = null
     shutter.resize()
+    bindPasses()
+  }
+  function bindPasses() {
+    const signs = { buffer: cards[theme] }
     passes.forEach(({ pipelines, uniform, storefronts, fleet, hologram, steam }, id) => {
       const camera = { buffer: uniform }
       const signage = { 0: camera, 3: sampler, 26: street.createView() }
       passes[id].fleetGroup = group(fleet, id === 2 ? { 0: camera, 28: { buffer: parts } } : {
         ...signage, 4: shadow.createView(), 5: compare, 6: probes.createView(), 7: { buffer: weights }, 8: wrap,
-        9: { buffer: traffic }, 22: signMap.createView(), 28: { buffer: parts },
+        9: { buffer: traffic }, 22: signMap.createView(), 28: { buffer: parts }, 34: signs,
       })
       if (hologram) passes[id].hologramGroup = group(hologram, { ...signage, 22: signMap.createView() })
       if (steam) passes[id].steamGroup = group(steam, signage)
@@ -405,6 +430,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           { binding: 27, resource: reactions.createView() },
           { binding: 31, resource: moments },
           { binding: 33, resource: (id === 1 ? fallbackDepth : targets[3]).createView() },
+          { binding: 34, resource: signs },
         )
         if (!id && k === 4) entries.push({ binding: 9, resource: { buffer: traffic } })
         const tree = k === pipelines.length - 3 || k === pipelines.length - 2
@@ -430,20 +456,17 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       resize()
     const districtMesh = districts[s.weather - 5]
     selectLighting(lighting[s.weather])
+    if (theme !== Math.max(0, s.weather - 4)) {
+      theme = Math.max(0, s.weather - 4)
+      bindPasses()
+    }
     const swing = s.swing
     const motion = swing && !reducedMotion.matches && !s.probe
     const degrees = s.probe || reducedMotion.matches ? 0 : window.shutterAngle
     const exposure = shutter.begin(s, degrees, !!s.probe)
     const speed = motion && degrees === undefined && !s.finished ? Math.min(1, swing.follow[2]) : 0
     const lensed = speed > .01 || exposure
-    const glowing = districtMesh && !s.probe
-    const post = lensed || glowing
-    if (post) targets[4] ??= tex([width, height], format)
-    if (glowing && !glowMap) {
-      glowMap = tex([Math.ceil(width / 4), Math.ceil(height / 4)], format, 1, glowLevels)
-      glowChain = Array.from({ length: glowLevels }, (_, k) => link(halveGlow[+!!k], k ? mip(glowMap, k - 1) : targets[4].createView(), mip(glowMap, k)))
-      bloomGroups = bloom.map((pipeline) => group(pipeline, { 0: { buffer: passes[0].uniform }, 3: sampler, 13: targets[4].createView(), 32: glowMap.createView() }))
-    }
+    if (lensed) targets[5] ??= tex([width, height], lightFormat)
     if (speed > .01 && !finishGroup) {
       finishGroup = device.createBindGroup({
         layout: tunnel.getBindGroupLayout(0),
@@ -481,8 +504,12 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     updateReflections()
     q.writeBuffer(vehicles, 0, stream)
     q.writeBuffer(points, 0, s.spray, 0, s.n * 4)
-    if (s.mode)
+    // The water steps at half the display rate, so most frames reuse its map.
+    if (s.mode && (poured !== s.water || level !== s.water.near.tick)) {
       q.writeTexture({ texture: water }, s.water.texture(), { bytesPerRow: W * 4 }, [W, H])
+      poured = s.water
+      level = s.water.near.tick
+    }
     const encoder = device.createCommandEncoder()
     for (const id of s.mode ? [2, 1, 0] : [2, 0]) {
       const { pipelines, groups, uniform, storefronts, storefrontGroups, fleet, fleetGroup, hologram, hologramGroup, steam, steamGroup } = passes[id]
@@ -548,6 +575,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           { bytesPerRow: nearSize[0] * 2 }, nearSize)
       q.writeBuffer(uniform, 0, uniforms)
       const pass = encoder.beginRenderPass({
+        label: ['main', 'wet mirror', 'shadow'][id],
         colorAttachments:
           id === 2
             ? []
@@ -556,7 +584,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
                   view: id ? mip(targets[2], 0) : targets[0].createView(),
                   loadOp: 'clear',
                   storeOp: id ? 'store' : 'discard',
-                  resolveTarget: id ? undefined : (post ? targets[4] : context.getCurrentTexture()).createView(),
+                  resolveTarget: id ? undefined : targets[4].createView(),
                 },
               ],
         depthStencilAttachment: {
@@ -566,27 +594,39 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           depthStoreOp: id || exposure ? 'store' : 'discard',
         },
       })
+      if (id === 1 && !s.probe) {
+        // The road never rises above the horizon, so only draw the image below it.
+        const lean = Math.abs(Math.tan(uniforms[15])) * uniforms[3]
+        const horizon = 0.5 - 0.5 * (Math.tan(uniforms[14] || Math.atan2(0.089, 0.996)) * uniforms[5] + lean)
+        const top = Math.min(targets[3].height - 1, Math.max(0, Math.floor((horizon - 0.05) * targets[3].height)))
+        pass.setScissorRect(0, top, targets[3].width, targets[3].height - top)
+      }
       function use(k) {
         pass.setPipeline(pipelines[k])
         pass.setBindGroup(0, groups[k])
       }
       use(0)
       pass.setIndexBuffer(index, 'uint16')
-      // Probes look every way. An overcast sun behind the camera casts forward.
-      const everything = s.probe || (id === 2 && s.weather !== 0 && s.weather !== 2)
+      // Probes look every way. An overcast sun behind the camera casts forward,
+      // while the moon ahead throws every shadow back toward it.
+      const everything = s.probe || (id === 2 && [1, 3, 4].includes(s.weather))
+      const passed = uniforms[2] - (id === 2 && districtMesh ? 50 : 4)
       const meshes = districtMesh ? [city, districtMesh] : [city]
-      for (const part of [0, 1, 2]) {
-        if (part && storefronts.length) {
+      const trimmed = districtMesh && !s.probe ? uniforms[2] + [150, 70, 90][id] : Infinity
+      for (const part of [0, 4, 1, 2]) {
+        const shop = part === 1 || part === 2
+        if (shop && storefronts.length) {
           pass.setPipeline(storefronts[part - 1])
           pass.setBindGroup(0, storefrontGroups[part - 1])
         }
         for (const { buffer, edges } of meshes.map((mesh) => mesh[part])) {
-          const first = everything ? 0 : firstAhead(edges, uniforms[2] - 4)
+          const first = everything ? 0 : firstAhead(edges, passed)
+          const last = part === 4 && trimmed < Infinity ? firstAhead(edges, trimmed) : edges.length
           pass.setVertexBuffer(0, buffer)
-          if (first < edges.length) pass.drawIndexed(36, edges.length - first, 0, 0, first)
+          if (first < last) pass.drawIndexed(36, last - first, 0, 0, first)
         }
       }
-      const runs = visibleTrees(ranges, uniforms)
+      const runs = visibleTrees(ranges, uniforms, districtMesh && !s.probe ? [170, 60][id] : Infinity)
       use(pipelines.length - 3)
       pass.setVertexBuffer(0, branches)
       for (const { start, end } of runs) pass.draw(42, end.branch - start.branch, 0, start.branch)
@@ -669,26 +709,22 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       pass.end()
       if (id === 1 && districtMesh) halveAll(encoder, wetChain)
     }
-    if (glowing) halveAll(encoder, glowChain)
-    if (post) {
+    if (lensed) {
       const pass = encoder.beginRenderPass({
-        colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }],
+        colorAttachments: [{ view: targets[5].createView(), loadOp: 'clear', storeOp: 'store' }],
       })
       if (exposure) {
         shutter.finish(pass, targets, passes[0].uniform, traffic, hero, s, uniforms)
-      } else if (lensed) {
+      } else {
         q.writeBuffer(lens, 0, new Float32Array([speed, swing.follow[0], swing.follow[1], swing.time]))
         pass.setPipeline(tunnel)
         pass.setBindGroup(0, finishGroup)
         pass.draw(3)
       }
-      if (glowing) {
-        pass.setPipeline(bloom[+!!lensed])
-        pass.setBindGroup(0, bloomGroups[+!!lensed])
-        pass.draw(3)
-      }
       pass.end()
     }
+    const stock = shots[districtMesh ? looks[s.weather - 5] : 'display']
+    film.develop(encoder, targets[lensed ? 5 : 4], context.getCurrentTexture().createView(), s.probe ? flat(stock) : stock, s.time)
     shutter.remember(uniforms, proxies)
     q.submit([encoder.finish()])
   }

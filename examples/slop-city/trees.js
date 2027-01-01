@@ -154,7 +154,7 @@ export function growTrees(pack, count) {
 
 // Consecutive trees in the pack normally share a block. Coalesce the
 // visible runs, using the shadow frustum rather than the eye for casters.
-export function visibleTrees(ranges, camera) {
+export function visibleTrees(ranges, camera, reach = Infinity) {
   const runs = []
   const yaw = camera[4],
     sin = Math.sin(yaw),
@@ -172,7 +172,7 @@ export function visibleTrees(ranges, camera) {
       ((camera[13] === 2 && camera[7] !== 2) ||
         (camera[7] === 2
           ? Math.abs(dx) < 75 && Math.abs(dz - 42) < 91
-          : depth > -9 &&
+          : depth > -9 && depth < reach &&
             Math.abs(dx * cos - dz * sin) < Math.max(0, depth) * slope + 10 + 9 * slope))
     if (visible && !start) start = tree
     if (!visible && start) {

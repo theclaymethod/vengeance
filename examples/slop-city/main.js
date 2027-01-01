@@ -36,10 +36,13 @@ class Drive {
     this.codes.set(new Uint32Array(data))
     this.spray = new Float32Array(16384 * 4)
     this.n = 0
+    this.before = { instances: new Float32Array(this.instances.length) }
+    this.shown = new Float32Array(this.instances.length)
     for (let i = 0; i < this.data.length; i += 8) {
       if (this.data[i + 5] === 0) this.water.parked(this.data[i], this.data[i + 2], axle(i / 8))
     }
     this.traffic()
+    this.remember()
   }
   tires(x, z, v, cross = false, reach = 1.43) {
     if (!this.mode || !v || Math.abs(x) > 10) return
@@ -70,8 +73,47 @@ class Drive {
     this.codes[j + 6] = +this.brake
     this.codes[j + 7] = playerSeed
   }
+  remember() {
+    const { before, x, z, yaw, time, swing } = this
+    before.instances.set(this.instances)
+    Object.assign(before, { x, z, yaw, time })
+    before.swing = swing && { route: swing, p: [...swing.p], follow: [...swing.follow], time: swing.time }
+  }
+  // Draw a pose between the last two steps. Water and collisions keep their own clock.
+  present(mix, draw) {
+    const { before, instances, x, z, yaw, time, swing } = this
+    const blend = (a, b) => a + (b - a) * mix
+    const now = swing && { p: swing.p, follow: swing.follow, time: swing.time }
+    if (mix < 1) {
+      this.shown.set(instances)
+      for (let i = 0; i < instances.length; i += 8) {
+        // Traffic wraps to the start of its lane. Never slide it back along the street.
+        if (Math.hypot(instances[i] - before.instances[i], instances[i + 2] - before.instances[i + 2]) > 4) continue
+        for (const k of [0, 2, 3, 5]) this.shown[i + k] = blend(before.instances[i + k], instances[i + k])
+      }
+      this.instances = this.shown
+      this.x = blend(before.x, x)
+      this.z = blend(before.z, z)
+      this.yaw = blend(before.yaw, yaw)
+      this.time = blend(before.time, time)
+      if (swing && before.swing?.route === swing) {
+        swing.p = swing.p.map((v, k) => blend(before.swing.p[k], v))
+        swing.follow = swing.follow.map((v, k) => blend(before.swing.follow[k], v))
+        swing.time = blend(before.swing.time, swing.time)
+      }
+    }
+    this.codes = new Uint32Array(this.instances.buffer)
+    this.rain((1 - mix) * (time - before.time))
+    try {
+      draw(this)
+    } finally {
+      Object.assign(this, { instances, x, z, yaw, time, codes: new Uint32Array(instances.buffer) })
+      if (now) Object.assign(swing, now)
+    }
+  }
   step() {
     if (this.finished) return
+    this.remember()
     this.time = ++this.tick * (this.swing ? dt / 2 : dt)
     if (this.swing) {
       this.swing.step(dt / 2, keys, this.instances)
@@ -115,11 +157,13 @@ class Drive {
       this.finished = this.z >= endZ
       if (this.finished) this.speed = 0
     }
+  }
+  rain(ago) {
     this.n = 0
     const add = (x, y, z, r) => {
       if (this.n < 16384) this.spray.set([x, y, z, r], 4 * this.n++)
     }
-    for (const d of this.water.drops) add(d.x, d.y, d.z, 0.016 + 0.009 * d.y)
+    for (const d of this.water.drops) add(d.x - ago * d.vx, d.y - ago * d.vy, d.z - ago * d.vz, 0.016 + 0.009 * d.y)
     if (this.mode === 1)
       for (let i = 0; i < 6200; i++) {
         const h = (i * 0.61803399 + this.time * (.78 + .38 * ((i * .75487766) % 1))) % 1
@@ -206,6 +250,7 @@ async function run() {
       s.brake = true
     }
     s.finished = false
+    s.remember()
     $('#swing').textContent = active ? 'Back to car' : 'Swing'
     $('#car').hidden = active
     gas.dataset.key = active ? 'Space' : 'ArrowUp'
@@ -224,8 +269,8 @@ async function run() {
     modes.forEach((b, i) => b.setAttribute('aria-pressed', i === mode))
     $('main').classList.toggle('noir', mode === 6)
   }
-  function show() {
-    draw(s)
+  function show(mix = 1) {
+    s.present(mix, draw)
     if (s.swing) {
       $('output').value = Math.round(Math.hypot(...s.swing.v) * 3.6) + ' km/h'
       $('#distance').textContent = s.finished
@@ -336,30 +381,42 @@ async function run() {
     last = 0
     keys.clear()
   })
-  let lastFrame, lastTick
-  async function frame(t) {
+  let lastFrame, lastTick, lastMix, waiting = 0
+  function frame(t) {
     if (stopped) return
+    requestAnimationFrame(tick)
+    // Completion is reported late, so allow three frames before easing off.
+    if (waiting > 2) return
     debt += last ? Math.min(0.12, (t - last) / 1000) : 0
     last = t
-    const changed = lastFrame !== s || lastTick !== s.tick
     const interval = s.swing ? dt / 2 : dt
     while (debt >= interval) {
       s.step()
       debt -= interval
     }
+    const mix = s.finished ? 1 : debt / interval
     if (
-      changed ||
+      lastFrame !== s ||
       lastTick !== s.tick ||
-      innerWidth * devicePixelRatio !== $('canvas').width ||
-      innerHeight * devicePixelRatio !== $('canvas').height
+      lastMix !== mix ||
+      Math.round(innerWidth * devicePixelRatio) !== $('canvas').width ||
+      Math.round(innerHeight * devicePixelRatio) !== $('canvas').height
     ) {
-      show()
+      show(mix)
       lastFrame = s
       lastTick = s.tick
+      lastMix = mix
+      waiting++
+      device.queue.onSubmittedWorkDone().then(() => waiting--, fail)
     }
-    await device.queue.onSubmittedWorkDone()
-    requestAnimationFrame((t) => frame(t).catch(fail))
   }
-  requestAnimationFrame((t) => frame(t).catch(fail))
+  function tick(t) {
+    try {
+      frame(t)
+    } catch (error) {
+      fail(error)
+    }
+  }
+  requestAnimationFrame(tick)
 }
 run().catch(fail)
