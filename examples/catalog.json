@@ -85,7 +85,7 @@
       "id": "slop-city",
       "title": "Slop City",
       "summary": "Drive or web-swing down a 182-metre avenue through rain, fog, neon and noir.",
-      "alt": "A car waits at a wet intersection under a blood-red skyline and amber theatre signs.",
+      "alt": "An orange car drives past neon shopfronts reflected in the rain-soaked avenue.",
       "thumb": "./examples/thumbs/slop-city.webp",
       "embed": "./examples/slop-city/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/slop-city",
@@ -103,7 +103,7 @@
       "id": "maverick",
       "title": "Maverick",
       "summary": "Dive a Super Hornet into a canyon, light the burners and climb out through the clouds.",
-      "alt": "A grey fighter jet on afterburner heads into a snow-streaked red rock canyon.",
+      "alt": "A grey fighter jet on afterburner banks between sunlit canyon walls above a river.",
       "thumb": "./examples/thumbs/maverick.webp",
       "embed": "./examples/maverick/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/maverick"
@@ -191,7 +191,7 @@
       "id": "sdf-singularity",
       "title": "SDF Singularity",
       "summary": "Race five rivals for three laps, diving through spherical gates from one world into the next.",
-      "alt": "A white hover racer chases rivals under red torii gates on a rain-soaked canyon road.",
+      "alt": "A white hover racer speeds under red torii gates on a rain-soaked canyon road.",
       "thumb": "./examples/thumbs/sdf-singularity.webp",
       "embed": "./examples/sdf-singularity/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/sdf-singularity"
@@ -200,7 +200,7 @@
       "id": "wormhole-tokyo",
       "title": "Wormhole Tokyo",
       "summary": "Light two beacons in Kyoto, then fly through the sphere into Tokyo.",
-      "alt": "A glass sphere in a lantern-lit Kyoto shrine path holds a neon Tokyo street.",
+      "alt": "A wet Tokyo alley lined with red lanterns leads to a bright corner shop beneath a layered skyline.",
       "thumb": "./examples/thumbs/wormhole-tokyo.webp",
       "embed": "./examples/wormhole-tokyo/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/wormhole-tokyo"
