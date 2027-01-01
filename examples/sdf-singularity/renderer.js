@@ -88,7 +88,7 @@ export async function renderer(canvas, referencePass = null) {
       buffer(w * h * 16, U.STORAGE),
       buffer(32 * (reference ? w * h : Math.ceil(w / 6) * Math.ceil(h / 6)), U.STORAGE),
       weights,
-      buffer(w * h * 16, U.STORAGE),
+      buffer(w * h * 8, U.STORAGE),
     ]
     groups = [
       [0, 1],

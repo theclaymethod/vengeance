@@ -68,12 +68,22 @@ fn lampSpace(q:vec3f)->vec3f {
 }
 fn env(q:vec3f)->f32 {
     let x=abs(q.x); let y=q.y; let z=rep(q.z,24.);
+    // Inside the clear racing corridor the deck (or grotto water) wins.
+    // Skip every prop and terrain evaluation during long grazing approaches.
+    if(x<3. && y>=0. && y<1.5){return y-select(0.,.018,world==1);}
     let deck=max(x-6.,abs(y+.36)-.36);
     let height=select(.26,.047,world==1);
     let rail=max(abs(x-5.86)-.15,abs(y-height)-height)-.045;
     var d=min(deck,rail);
     if(world==0){
-        // Within a metre above the middle of the deck, the closest lamp is at least 1.43 away.
+        // No torii or cliff reaches above the 27-unit ridge envelope.
+        if(y>28.){return y-27.;}
+        // The widest torii spans ±.69 along the course. Even the
+        // intermediate lanterns fit inside that slab every 12 metres.
+        // Skip straight to the closest possible slab or terrain boundary.
+        let terrainBound=min(10.+.12*y-x,y+4.);
+        let propBound=rep(q.z,12.)-.69;
+        if(d<=min(propBound,terrainBound)){return d;}
         if(x<=4.&&y>=0.&&y<=1.){return d;}
         // Lacquered torii with swept cap, lintel, inset feet and central tablet.
         let a=x-.042*y;
@@ -91,14 +101,17 @@ fn env(q:vec3f)->f32 {
         d=min(d,min(lamp,min(collar,stem)));
         let crown=max(max(abs(y-8.84-.014*x*x)-.17,z-.69),x-10.93);
         d=min(d,crown);
+        if(d<=terrainBound){return d;}
         // Faceted, sloping outcrops in front of a higher, broken ridgeline.
         let j=floor(q.z/5.+.5);
         let h=fract(j*.618+sign(q.x)*.27);
         let face=11.+3.7*h+.12*y-x+.72*sin(.9*y+.42*q.z);
-        let cliff=max(max(face,rep(q.z,5.)-2.47),y-8.-17.*h);
+        let cliff=max(face+.18*smoothstep(2.24,2.5,rep(q.z,5.)),y-8.-17.*h);
         // Bound steps near cell boundaries where the neighbouring cliff may be taller.
         let cellBound=max(2.5-rep(q.z,5.),max(10.+.12*y-x,y-25.));
-        let ridge=max(19.-x+.28*y,y-18.-6.*sin(.25*q.z)-3.*sin(1.7*q.z));
+        // Bound the steep skyline separately from the vertical cliff face.
+        let crest=y-18.-6.*sin(.25*q.z);
+        let ridge=max(19.-x+.28*y,max(y-27.,max(.51*(crest-3.),.16*(crest-3.*sin(1.7*q.z)))));
         d=min(d,min(min(cliff,max(.13,cellBound)),min(ridge,y+4.)));
     }else if(world==1){
         let v=vec2f(x,y-3.);
@@ -133,15 +146,18 @@ fn env(q:vec3f)->f32 {
     }else{
         // Pointed portals eroded from a shelf, beyond banks of broken seracs.
         let pitch=rep(q.z,24.);
-        let fray=.28*sin(1.72*y+.6*q.z)+.18*sin(2.6*q.z+q.x);
+        let fray=.21*sin(1.42*y+.6*q.z)+.12*sin(1.8*q.z+q.x);
         let vault=length(vec2f(x+4.,max(y-4.,0.)*.76))-12.5;
-        let ice=max(abs(vault)-1.14+fray,pitch-2.43+fray);
+        let ice=-smin(1.14-abs(vault),2.43-pitch,.48)+fray;
         let drift=sin(q.z*.31+sign(q.x)*1.6);
         let bank=max(9.2+1.58*drift+.19*y-x+fray,y-5.-3.*drift);
         let notch=rep(q.z+sign(q.x)*4.+.18*y,12.);
         let edge=14.+.23*y-x+1.88*drift+.44*fray;
-        let peak=17.+4.7*drift+2.1*sin(q.z*1.7)-.4*notch;
-        let spire=max(max(edge,notch+.14*y-4.31+.4*fray),y-peak);
+        // A full vertical step can jump through a peak. Bound the slow
+        // envelope and its shorter ripples by their respective slopes.
+        let crest=y-17.-4.7*drift+.4*notch;
+        let peak=max(.48*(crest-1.65),.27*(crest-1.65*sin(q.z*.95)));
+        let spire=max(max(edge,notch+.14*y-4.31+.4*fray),peak);
         d=min(d,min(y+.06,min(ice,smin(bank,spire,1.3))));
     }
     return d;

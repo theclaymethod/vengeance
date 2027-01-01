@@ -29,9 +29,9 @@ fn throat(v:vec3f, color:vec3f, depth:f32)->vec3f {
     let lines=pow(abs(sin(3.*angle+.67*z)),16.);
     let rim=exp(-abs(z)*2.2);
     let light=mix(vec3f(.14,.52,1.2),vec3f(1.55,.60,.18),smoothstep(-4.,6.,z));
-    let wall=reflected*(.35+.84*stream)+light*(.08+.86*lines*stream+1.55*rim);
+    let wall=reflected*(.33+.48*stream)+light*(.08+.54*lines*stream+.82*rim);
     let visibility=select(1.,smoothstep(-.32,.32,depth-t),depth>0. && d>5.);
-    return mix(color,wall,alpha*.89*visibility);
+    return mix(color,wall,alpha*.74*visibility);
 }
 // Coordinates in units of image height. The previous front vector stores
 // its own focal length, so changes in boost and camera bank both contribute.
@@ -58,7 +58,7 @@ fn lensColor(px:vec2f,v:vec3f,depth:f32,center:vec3f)->vec3f{
         let xy=vec2u(at);
         let k=xy.y*u32(u.size.x)+xy.x;
         if(abs(surface[k].w-depth)>max(.1,.1*depth)){continue;}
-        sum+=hdr[k].xyz;
+        sum+=radiance(k).xyz;
         count+=1.;
     }
     return mix(center,sum/count,smoothstep(.5,1.5,radius));
@@ -87,7 +87,7 @@ fn shutterColor(px:vec2f,v:vec3f,g:vec4f,center:vec3f)->vec3f{
         // Stop at the first silhouette in either depth direction. This
         // excludes the sky, opposite portal and thin rail discontinuities.
         if(abs(other.w-g.w)>max(.08,.12*g.w) || dot(g.xyz,other.xyz)<.65){break;}
-        sum+=hdr[k].xyz;
+        sum+=radiance(k).xyz;
         count+=1.;
     }
     return mix(center,sum/count,smoothstep(.5,1.5,radius));
@@ -160,13 +160,13 @@ fn gate(v:vec3f,c:vec3f,depth:f32)->vec3f {
     if(edge<.27 && depth>0.){
         let axisUV=vec2f(dot(axis,u.right),-dot(axis,u.up))/max(.01,dot(axis,u.front));
         let viewUV=vec2f(dot(v,u.right),-dot(v,u.up))/max(.01,dot(v,u.front));
-        let bend=(viewUV-axisUV)*(.09+.8*exp(-edge*28.));
+        let bend=(viewUV-axisUV)*(.055+.48*exp(-edge*28.));
         let refracted=sampleHdr(vec2i(.5*u.size+u.size.y*u.focal*(viewUV-bend)));
-        col=mix(c,refracted,(1.-smoothstep(.03,.27,edge))*lensGain);
+        col=mix(c,refracted,.68*(1.-smoothstep(.03,.22,edge))*lensGain);
     }
     let ring=vec3f(1.25,1.09,.85)*exp(-edge*119.)+vec3f(.31,.49,.68)*exp(-edge*16.);
     let filament=vec3f(.66,.78,1.)*exp(-abs(edge-.027)*220.);
-    let rim=(ring+filament)*(.76+.24*cos(3.*a+u.time))*lensGain;
+    let rim=(ring+.56*filament)*(.46+.14*cos(3.*a+u.time))*lensGain;
     return mix(c,col+rim,(1.-smoothstep(81.,98.,u.gate.z)));
 }
 // Only the immediately preceding mouth survives. Its radius and reflected
@@ -188,7 +188,7 @@ fn exitRing(v:vec3f,c:vec3f,t:f32)->vec3f {
 }
 fn sampleHdr(xy:vec2i)->vec3f{
     let p=vec2u(clamp(xy,vec2i(0),vec2i(u.size)-1));
-    return hdr[p.y*u32(u.size.x)+p.x].xyz;
+    return radiance(p.y*u32(u.size.x)+p.x).xyz;
 }
 // Separate red and blue along a line while green holds the image in place.
 fn split(p:vec2i,s:vec2i)->vec3f{
@@ -227,26 +227,36 @@ fn finish(@builtin(global_invocation_id) id:vec3u){
     let scene=viewRay(v,g.w);
     // Filter radiance before applying the wet film. Both gathers read the
     // original HDR samples, never a previously blurred frame.
-    var c=shutterColor(px,v,g,hdr[k].xyz);
+    let center=radiance(k);
+    let film=center.w;
+    var c=shutterColor(px,v,g,center.xyz);
+    // Opposing taps cancel on smooth gradients. Blend only high-contrast
+    // steps and corners, before compositing the cockpit and pickup glyphs.
+    let xy=vec2i(id.xy);
+    let horizontal=sampleHdr(xy+vec2i(1,0))+sampleHdr(xy-vec2i(1,0));
+    let vertical=sampleHdr(xy+vec2i(0,1))+sampleHdr(xy-vec2i(0,1));
+    let delta=.25*(horizontal+vertical)-center.rgb;
+    let contrast=dot(abs(delta),vec3f(.25,.6,.15))/(.06+dot(center.rgb,vec3f(.25,.6,.15)));
+    c=mix(c,center.rgb+delta,.68*smoothstep(.055,.26,contrast));
     if(u.lens.y>0.){c=lensColor(px,v,g.w,c);}
-    if(hdr[k].w>0.){
+    if(film>0.){
         let q=local(eye+abs(g.w)*scene);
         let rv=reflect(v,g.xyz);
         let offset=noise(q.xz*vec2f(9.,61.)+u.time*.66)-.5;
         let sampleUV=uv+vec2f(dot(rv-v,u.right),dot(v-rv,u.up))*u.focal/max(.4,dot(v,u.front))+
-            offset*vec2f(.006,.023)*(1.45-hdr[k].w);
+            offset*vec2f(.004,.014)*(1.45-film);
         let p=vec2i(.5*u.size+sampleUV*u.size.y);
         let mirror=(sampleHdr(p)+sampleHdr(p+vec2i(1,2))+sampleHdr(p-vec2i(1,2)))/3.;
         let f=1.-clamp(dot(-v,g.xyz),0.,1.);
         let fresnel=.085+.83*f*f;
-        c=mix(c,mirror,hdr[k].w*fresnel);
+        c=mix(c,mirror,film*fresnel);
         // Project the two hot nozzles and dark underside onto the water film.
         if(u.front.z>0.){
             let d=vec2f(abs(q.x-local(u.ship).x)-.73,q.z-distanceZ-u.ship.z+2.84);
             let smear=d.y+offset*.36;
             let jet=exp(-abs(d.x)*9.-abs(smear)*1.7);
-            c+=vec3f(.2,.27,.74)*jet*hdr[k].w;
-            c+=AMBER*.28*exp(-abs(d.x+.56)*7.-abs(smear-.32)*3.)*hdr[k].w;
+            c+=vec3f(.2,.27,.74)*jet*film;
+            c+=AMBER*.28*exp(-abs(d.x+.56)*7.-abs(smear-.32)*3.)*film;
         }
     }
     var bloom=vec3f(0);
@@ -262,14 +272,15 @@ fn finish(@builtin(global_invocation_id) id:vec3u){
 
         for(var j=1;j<=5;j++){
             let d=vec2i(velocity*f32(j)*.2);
-            let tap=split(vec2i(id.xy)-d,fringe);
+            var tap=sampleHdr(xy-d);
+            if(any(fringe!=vec2i(0))){tap=split(xy-d,fringe);}
             motion+=tap;
             bloom+=max(tap-1.45,vec3f(0));
             bloom+=max(sampleHdr(vec2i(id.xy)+d.yx)-1.45,vec3f(0));
         }
         c=mix(c,motion*.2,.74*rush*edge)+bloom*(.021*u.motion.z);
     }else{
-        c=max(vec3f(0),c+split(vec2i(id.xy),fringe)-hdr[k].xyz);
+        if(any(fringe!=vec2i(0))){c=max(vec3f(0),c+split(xy,fringe)-center.xyz);}
         // Keep bloom symmetric and independent of shutter length.
         for(var j=0;j<4;j++){
             let d=array<vec2i,4>(vec2i(2,0),vec2i(-2,0),vec2i(0,2),vec2i(0,-2))[j];
@@ -278,7 +289,7 @@ fn finish(@builtin(global_invocation_id) id:vec3u){
         c+=bloom*(.0525*u.motion.z);
     }
     c*=1.-.46*rush*edge*edge;
-    c+=streaks(radial)*surge*.26;
+    c+=streaks(radial)*surge*.12;
     if(u.front.z<0.){
         c=exitRing(v,c,g.w);
     }else{

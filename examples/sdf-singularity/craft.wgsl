@@ -324,12 +324,12 @@ fn racer(p:vec3f,k:vec4f)->f32 {
     let y=p.y;
     let taper=clamp(1.-.35*(z+.32),.12,1.);
     let hull=max(max(.82*x+.55*abs(y)-.39*taper,abs(y)-.3*taper),abs(z-.31)-1.94);
-    let canopy=length(vec3f(x,y-.22,(z-.16)*.34))-.27;
+    let canopy=length(vec3f(x,y-.255,(z+.19)*.32))-.315;
     let tube=max(length(vec2f(x-k.x,y))-k.y*clamp(1.-.31*z,.12,1.),abs(z+.12)-1.61);
     let wing=max(max(abs(z+k.z*x)-k.w+.25*x,x-1.125),abs(y-.07*x)-.095+.045*x);
-    let mast=select(k.x,0.,k.z>.7);
-    let height=select(.72,.32,k.y>.3 || k.z<0.);
-    let fin=max(max(abs(x-mast-.32*y)-.045,abs(y-height*.5)-height*.5),abs(z+1.+.4*y)-.43+.28*y);
+    let mast=k.x;
+    let height=select(.81,.64,k.y>.3 || k.z<0.);
+    let fin=max(max(abs(x-mast-.42*y)-.083+.046*y,abs(y-height*.5)-height*.5),abs(z+.87+.64*y)-.55+.32*y);
     return min(min(hull,canopy),min(tube,min(wing,fin)));
 }
 // Fan of hot slivers. Perspective spreads the trails away from the vanishing point.
@@ -375,15 +375,38 @@ fn pack(color:vec3f,dir:vec3f,depth:f32)->vec3f{
                 let light=clamp((racer(p+vec3f(.009,.018,-.012),k)-h)*44.,0.,1.);
                 let stripe=abs(abs(p.x)-k.x+.07*p.z)<.085 || abs(p.z+.74+k.z*abs(p.x))<.09;
                 var paint=select(tint,vec3f(1.2),stripe);
-                if((p.y>.27 && abs(p.x)<.28) || (p.z< -1.54 && abs(p.x)>k.x-.18)){paint=vec3f(.025,.05,.09);}
-                c=mix(c,paint*(.36+light)+vec3f(.055+.16*light),pod.w);
+                let x=abs(p.x);
+                let nozzle=length(vec2f(x-k.x,p.y));
+                let steel=vec3f(.105,.14,.19);
+                if(p.z< -1.37){paint=steel;}
+                if(p.z< -1.56 && nozzle<k.y){paint=select(.24*steel,vec3f(.74,.79,.86),nozzle>.78*k.y);}
+                if(p.y>.27 && x>k.x+.025){
+                    paint=select(tint,vec3f(1.14),p.y>.55);
+                    if(abs(p.y-.46)<.045){paint=steel;}
+                }
+                var body=paint*(.36+light)+vec3f(.055+.16*light);
+                // Recessed heat vanes in the flat stern, between the nacelles.
+                if(p.z< -1.6 && nozzle>k.y && x<.48){
+                    let panel=max(.82*x+.55*abs(p.y)-.32,abs(p.y)-.195);
+                    let slat=smoothstep(.014,.026,rep(p.y,.078));
+                    body=mix(steel*(.14+.64*slat),body,smoothstep(-.01,.006,panel));
+                    body+=tint*1.7*(1.-smoothstep(.009,.025,abs(p.y-.108)))*(1.-smoothstep(.19,.26,x));
+                }
+                let glass=vec3f(p.x,p.y-.255,(p.z+.19)*.32);
+                if(p.y>.25 && length(glass)<.322){
+                    let normal=normalize(glass*vec3f(1.,1.,.32));
+                    let skyBand=smoothstep(-.18,1.,reflect(v,normal).y);
+                    body=mix(.12*steel,vec3f(.16,.38,.58),skyBand*skyBand);
+                    if(p.y<.32 || abs(p.z+.62)<.055){body=steel;}
+                }
+                c=mix(c,body,pod.w);
                 break;
             }
             d+=h*.76;
         }
         let jet=o+v*((-1.74-o.z)/v.z);
         let r=length(vec2f(abs(jet.x)-k.x,jet.y));
-        c+=pod.w*(tint*(2.4*exp(-7.*r)+exp(-abs(jet.y)*65.-r*3.))+vec3f(3.*exp(-r*r*85.)));
+        c+=pod.w*(tint*(1.85*exp(-10.*r)+.44*exp(-abs(jet.y)*65.-r*4.))+vec3f(3.*exp(-r*r*128.)));
         if(bank.y!=0.){c+=pod.w*sparks(plane-vec2f(.76*sign(bank.y),-.85),bank.y,true);}
         if(bank.z!=0.){c+=pod.w*sparks(plane-vec2f(sign(bank.z),0),bank.z,false);}
     }

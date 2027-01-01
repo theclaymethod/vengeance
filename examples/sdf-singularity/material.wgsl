@@ -1,4 +1,9 @@
-@group(0) @binding(4) var<storage,read_write> hdr:array<vec4f>;
+@group(0) @binding(4) var<storage,read_write> hdr:array<vec2u>;
+// Half precision for radiance and film only. Keep signed depth in f32.
+fn radiance(k:u32)->vec4f{
+    let h=hdr[k];
+    return vec4f(unpack2x16float(h.x),unpack2x16float(h.y));
+}
 
 // Trowel marks, open pores, broken bedding and discoloured aggregate.
 fn stone(st:vec2f,grain:f32,limestone:bool)->vec4f{
@@ -93,14 +98,16 @@ fn paint(q:vec3f,n:vec3f,v:vec3f,t:f32,gi:vec3f)->vec4f{
     var occlusion=1.;
     if(deck(q) || pool(q)){
         let patches=noise(r*vec2f(.93,.48))*.69+.31*noise(r*2.8);
-        let puddle=smoothstep(.41,.56,patches+.063*grain);
-        let aggregate=noise(r*22.);
+        let footprint=t/(u.size.y*u.focal);
+        let span=min(.22,footprint/max(.08,abs(dot(n,v))));
+        let puddle=smoothstep(.41-.4*span,.56+.4*span,patches);
+        let aggregate=mix(noise(r*22.),.5,smoothstep(.014,.09,span));
         let ripple=noise(r*vec2f(6.,38.)+u.time*.7);
         var bump=vec2f(aggregate-.5,ripple-.5)+grain*.48;
         if(world==0){
             wet=.24+.72*puddle;
             rough=mix(.48,.15,puddle);
-            albedo*=(.3+aggregate+.6*grain)*(1.-.46*puddle);
+            albedo*=(.46+.68*aggregate+.24*grain)*(1.-.46*puddle);
             bump*=.21-.18*puddle;
             // Intersect the mirrored floor projection with each lantern row.
             let eye=local(eye);
@@ -138,12 +145,12 @@ fn paint(q:vec3f,n:vec3f,v:vec3f,t:f32,gi:vec3f)->vec4f{
         }else{
             let slab=stone(r.yx,grain,false);
             let seam=min(rep(q.z,4.8),rep(x+1.85,3.7));
-            albedo*=max(.15,.52+.56*slab.w+.23*grain)*(.28+.72*smoothstep(.012,.029,seam));
+            albedo*=max(.15,.52+.56*slab.w+.23*grain)*(.35+.65*smoothstep(.008,.038,seam));
             bump=slab.xy*.09;
             rough=.57;
         }
         // Coarse wear stays readable at speed after fine grit blurs away.
-        albedo*=.66+.68*smoothstep(.24,.76,noise(r*vec2f(2.3,.84)))*(.7+.6*aggregate);
+        albedo*=.8+.4*smoothstep(.24,.76,noise(r*vec2f(2.3,.84)))*(.7+.6*aggregate);
         m=normalize(n+vec3f(bump.x,0.,bump.y)/(1.+.044*t));
         let paintWear=smoothstep(.08,.43,aggregate+.44*grain);
         let stripe=abs(x-5.14)<.079 || abs(x-4.94)<.019 || (abs(x-2.74)<.046 && rep(q.z,4.5)<.84);
@@ -207,19 +214,19 @@ fn paint(q:vec3f,n:vec3f,v:vec3f,t:f32,gi:vec3f)->vec4f{
         let ice=stone(st,grain,false);
         let crack=rep(st.x*.67+.57*st.y+noise(st*.62)*.51,1.91);
         let vein=1.-smoothstep(.006,.046,crack);
-        m=normalize(n+ice.xyz*.24);
+        m=normalize(n+ice.xyz*.14);
         let fresnel=pow(1.-clamp(-dot(m,v),0.,1.),3.);
-        let frost=clamp(.13*ice.w+.49*vein+.93*max(0.,m.y),0.,1.);
+        let frost=clamp(.13*ice.w+.32*vein+.74*smoothstep(.04,.93,m.y),0.,1.);
         rough=.15+.42*frost;
         albedo*=mix(vec3f(.074,.23,.31),vec3f(.88,.97,1.),frost);
         let thin=exp(-.34*rep(q.z,24.));
-        emission+=gi*vec3f(.09,.71,.97)*(.17+thin+fresnel)*(.5+ice.w);
+        emission+=gi*vec3f(.09,.71,.97)*(.17+.73*thin+.65*fresnel)*(.78+.61*ice.w);
         emission+=aurora(reflect(v,m))*(.16+.53*fresnel);
     }else{
         let s=stone(st,grain,world<2);
-        let relief=select(.68,.125,world==2);
+        let relief=select(.54,.082,world==2);
         m=normalize(n+s.xyz*relief/(1.+t*.019));
-        albedo*=max(.13,s.w);
+        albedo*=max(.13,mix(s.w,.84,select(.0,.54,world==2)));
         if(world==0){
             albedo*=vec3f(.46,.54,.62)*(.36+.96*noise(st*vec2f(.62,.13)));
             rough=.39;
@@ -231,9 +238,11 @@ fn paint(q:vec3f,n:vec3f,v:vec3f,t:f32,gi:vec3f)->vec4f{
         }else{
             let uv=vec2f(q.z+q.x,q.y+min(0.,n.y)*q.x);
             let joint=min(rep(uv.y,1.65),rep(uv.x,3.3));
-            let board=noise(uv*vec2f(.92,56.)+s.x*.26);
+            let width=clamp(t/(u.size.y*u.focal),.006,.08);
+            let board=noise(uv*vec2f(.92,32.)+s.x*.15);
             let tie=length(vec2f(rep(uv.x+.41,.825),rep(uv.y+.41,.825)));
-            albedo*=(.75+.33*board)*(.48+.52*smoothstep(.006,.023,joint));
+            albedo*=(.83+.18*board)*(.37+.63*smoothstep(.008,.035+width,joint));
+            albedo*=1.+.16*exp(-abs(joint-.052)*85.);
             albedo*=.28+.72*smoothstep(.022,.036,tie);
             occlusion=.53+.47*smoothstep(.01,.12,z);
         }
@@ -287,5 +296,5 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
     let shafts=array<vec3f,5>(vec3f(.76,.218,.038),vec3f(.64,1.21,1.32),vec3f(1.65,.83,.29),vec3f(1.48,.41,.117),vec3f(.027,.14,.29));
     let phase=max(0.,dot(v,sun()));
     c+=select(daylight(),vec3f(u.lamps),world==0 || world==4)*shafts[world]*gi.w*(.72+.76*phase*phase);
-    hdr[k]=vec4f(c,wet);
+    hdr[k]=vec2u(pack2x16float(c.rg),pack2x16float(vec2f(c.b,wet)));
 }
