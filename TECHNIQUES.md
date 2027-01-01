@@ -50,6 +50,12 @@ Run `./relic verify --out dist/relief` with the matching replay. Check teacher e
 
 Use [loadRelic](web/relic.js) with the renderer’s device. Stop scheduling work on device loss. Discard resources and reload on a new device. Exercise loss during loading, pipeline creation and readback. If no adapter exists, show “WebGPU required”.
 
+## Make the network beat the plain version
+
+Time the tiled analytic teacher and fit a small linear baseline before spending neural bytes. Ship whichever is faster and closer to the reference. On foam denoising, 216 B of fitted linear filter matched 4,704 B of INT8. Score the rendered frame too: a 53 dB wet-clay field produced a 23.8 dB frame when sharp detail lacked `tile-residual`.
+
+Quote p50 and p95 with paused or moving state. Foam Mode 2 fit 60 FPS at a locked state and ran near 33 FPS with water moving. The [climb results and matched capture steps](skills/relic-autoresearch/SKILL.md#start-from-what-the-climbs-showed) list the sources and conditions.
+
 ## Preserve continuity in folds and moving water
 
 [Origami](web/origami.js) subdivides one sheet along every crease. Rotate adjacent panels around shared hinges, preserve sheet UVs and pass through flat when changing destinations. The [1,001-pose sweep per shape](examples/origami/README.md) found coincident shared vertices and edge drift below 9.3 × 10⁻⁸ world units. Reverse the sweep too. Collision clearance needs its own check.

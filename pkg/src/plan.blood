@@ -154,7 +154,7 @@ pub fn Relic.plan(move b:Relic,min_psnr:f64,max_ms:f64)
     let ceiling = ir.width
     let wasm = runtime()?
     let code = screen_source(b.kind,"scene.json",true)?
-    let fit = dataset(msl(code),2817,TRAIN,false)?
+    let fit = sample_set(msl(code),training_points(),TRAIN)?
     let xs = features(fit.points,ir.frequency)
     let cal = calibration(code,b.pitch,16384,93251)?
     let report = Plan { target:b.kind.name(),pitch:b.pitch,min_psnr,max_ms,device:"",

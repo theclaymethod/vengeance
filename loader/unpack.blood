@@ -20,3 +20,11 @@ pub fn checksum(data: [u8]) -> u32 {
     }
     crc ^ std.u32.MAX
 }
+
+// A three-second orbit through the two free inputs of a screen field.
+// Pulse supplies a fixed 60 Hz clock in milliseconds starting at 1000.
+@export("capture_axis")
+pub fn capture_axis(ms:f32, axis:u32) -> f32 {
+    let phase = (ms-1000.0)*0.0020943951
+    if axis == 0 { 0.43+0.36*phase.sin() } else { 0.57+0.36*(phase*2.0).sin() }
+}

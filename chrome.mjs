@@ -74,8 +74,11 @@ for(const target of name && name!=='--serve' ? [name] : ['light','sim','material
     continue
   }
   const h=saved.held_out
-  if(!(h.psnr>0 && h.ssim>=-1 && h.ssim<=1 && h.p99>=0 && h.p99<=h.max_error &&
-       h.max_error<=1 && h.jitter>=0 && h.flat_steps<saved.sweep_tracks*(saved.sweep_steps-1)))
+  // Linear HDR errors can exceed one and unit-reference PSNR can be negative.
+  const rangeOK=Number.isFinite(h.psnr) && Number.isFinite(h.max_error) &&
+    (saved.hdr===true || (h.psnr>0 && h.max_error<=1))
+  if(!(rangeOK && h.ssim>=-1 && h.ssim<=1 && h.p99>=0 && h.p99<=h.max_error &&
+       h.jitter>=0 && h.flat_steps<saved.sweep_tracks*(saved.sweep_steps-1)))
     throw Error('Invalid error certificate or frozen field')
 }
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))

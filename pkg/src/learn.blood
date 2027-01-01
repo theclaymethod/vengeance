@@ -113,7 +113,11 @@ priv fn back(mut l: Layer, x: [f32], dy: [f32], mut dx: [f32], accumulate: f32) 
 priv struct Net { ir: IR, stem: Layer, body: Layer, film: Layer, head: Layer }
 
 priv fn init(ir: IR, inputs:u64, outputs:u64) -> Net {
-    let seed: u64 = 7351
+    init_seeded(ir,inputs,outputs,7351)
+}
+
+priv fn init_seeded(ir: IR, inputs:u64, outputs:u64, initial_seed: u64) -> Net {
+    let seed: u64 = initial_seed
     let w = ir.width
     let s = 1.4/w.to_f32().sqrt()
     Net { ir, stem:layer(inputs,w,0.31,mut seed), body:layer(w,w,s,mut seed),
@@ -176,8 +180,95 @@ priv fn film_grad(mut net: Net,x: [f32], h: [f32], slope: [f32], mut d: [f32], p
 
 priv const B: u64 = 64
 priv const STEPS: u64 = 1600
+
+@derive(Copy, std.Json)
+priv struct TrainConfig {
+    steps: u64
+    lr: f32
+    cosine: bool
+    qat_start: f32
+    residual_weight: f32
+    tail_weight: f32
+    seed: u64
+}
+
+priv fn baseline_train_config() -> TrainConfig {
+    TrainConfig { steps:STEPS, lr:0.0045, cosine:false, qat_start:0.6667, residual_weight:0.0, tail_weight:0.0, seed:7351 }
+}
+
 priv fn train(ir: IR, xs: [f32], ys: [f32], frozen: [f32], previous: [f32]) -> Net needs { Blas } {
     fit_net(ir,xs,ys,frozen,previous,16,3)
+}
+
+priv fn train_with(ir: IR, xs: [f32], ys: [f32], cfg: TrainConfig) -> Net needs { Blas } {
+    let inputs: u64 = 16
+    let channels: u64 = 3
+    let outputs: u64 = 4
+    let net = init_seeded(ir,inputs,outputs,cfg.seed)
+    let t = tape(ir.width,B,outputs)
+    let d = Vec.filled(ir.width*B,0.0f32)
+    let e = Vec.filled(ir.width*B,0.0f32)
+    let empty: Vec<f32> = []
+    let batches = xs.len()/(inputs*B)
+    let steps = cfg.steps
+    let qat_step = (steps.to_f32()*cfg.qat_start).to_u64()
+    let warmup = std.num.max(1u64,steps/20)
+    for step in 0..steps {
+        let batch_idx = if cfg.cosine { (step*131+step/batches*17)%batches } else { step%batches }
+        let start = B*batch_idx
+        let x = xs[start*inputs..(start+B)*inputs]
+        quantize(mut net,step >= qat_step)
+        predict(net,x,mut t)
+        for s in 0..B {
+            let base_idx = (start+s)*2*outputs
+            let res_mag: f32 = 0.0
+            let err_mag: f32 = 0.0
+            for c in 0..channels {
+                let target = ys[base_idx+c]
+                let baseline = ys[base_idx+outputs+c]
+                let diff = t.y[s*outputs+c]+baseline-target
+                res_mag = std.num.max(res_mag,(target-baseline).abs())
+                err_mag = std.num.max(err_mag,diff.abs())
+            }
+            let scale: f32 = 1.0
+            if cfg.residual_weight > 0.0 {
+                scale += cfg.residual_weight*std.num.min(1.0,res_mag*3.0)
+            }
+            if cfg.tail_weight > 0.0 {
+                let ratio = std.num.min(2.0,err_mag*20.0)
+                scale *= 1.0+cfg.tail_weight*ratio*ratio
+            }
+            for c in 0..outputs {
+                let j = s*outputs+c
+                let offset = base_idx+c
+                t.y[j] = if c >= channels { 0.0 } else { (t.y[j]+ys[offset+outputs]-ys[offset])*scale }
+            }
+        }
+        for i in 0..ir.width*2 { net.film.grad[i] = 0.0 }
+        back(mut net.head,t.c,t.y,mut e,0.0)
+        film_grad(mut net,x,t.c,t.dc,mut e,-1.0)
+        back(mut net.body,t.b,e,mut d,0.0)
+        film_grad(mut net,x,t.b,t.db,mut d,1.0)
+        back(mut net.body,t.a,d,mut e,1.0)
+        for i in 0..e.len() { e[i] *= t.da[i] }
+        back(mut net.stem,x,e,mut empty,0.0)
+        let rate: f32 = if cfg.cosine {
+            if step < warmup {
+                cfg.lr*(step+1).to_f32()/warmup.to_f32()
+            } else {
+                let progress = (step-warmup).to_f32()/std.num.max(1u64,steps-warmup).to_f32()
+                cfg.lr*(0.025+0.975*0.5*(1.0+(3.14159265f32*progress).cos()))
+            }
+        } else {
+            cfg.lr*(1.04-step.to_f32()/steps.to_f32())
+        }
+        update(mut net.stem,rate)
+        update(mut net.body,rate)
+        update(mut net.head,rate)
+        update(mut net.film,rate)
+    }
+    quantize(mut net,true)
+    net
 }
 
 priv fn fit_net(ir:IR,xs:[f32],ys:[f32],frozen:[f32],previous:[f32],inputs:u64,channels:u64) -> Net needs { Blas } {

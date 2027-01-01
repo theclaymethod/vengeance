@@ -20,11 +20,17 @@ Open [the starter](http://127.0.0.1:8080/). Run `relic watch` in the project dir
 
 In one project, overlapping `bake` and `verify` commands run one at a time because they share native replay files in `.scratch`. Watch releases the lock between updates and applies the latest stable edit when the project is free. Separate project directories can run in parallel.
 
+## Record a hill climb
+
+Run `relic autoresearch --target light --budget 1024 --trials 2 --max-seconds 5 --out dist/light` with Pulse on your PATH. Each completed search records the saved winner once, even if the baseline wins. The CLI prints the path to a three-second WebGPU movie under `dist/light/capture-*/`. Capture time is separate from the search limit. See the [autoresearch guide](skills/relic-autoresearch/SKILL.md) for the fixed input sweep and how to retry capture without training again.
+
+To try an editable material from this checkout, run `node teachers/edit-fit.mjs --out dist/clay-01`. Then run `node teachers/edit-fit.mjs --from dist/clay-01/teacher.wgsl --set wetness=0.96 --out dist/clay-02`. Each revision saves the source, fitted scattering and analytic highlights. Run `./relic verify --out dist/clay-02` in the original checkout to compare the exported Metal and WebGPU shaders. Search scores use validation views. The independent result is in `certificate.json`.
+
 ## Explore the WebGPU examples
 
 Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and open [the homepage](http://127.0.0.1:17907/) in a WebGPU browser to play the live demos and walk the gallery. Add `?bundle=./dist/relic.json` to view a baked field instead. See the full [examples directory](examples/README.md) (backed by [`examples/catalog.json`](examples/catalog.json)).
 
-- [Tide and Cloud](http://127.0.0.1:17907/examples/tide/) · Stir a glowing shoreline or move a light through a cloud. [Source](examples/tide/)
+- [Tide](http://127.0.0.1:17907/examples/tide/) · Stir a bioluminescent shoreline. [Source](examples/tide/)
 - [Wet asphalt](http://127.0.0.1:17907/examples/asphalt/) · Steer through the rain, switch cars and pause to inspect the tire wakes. [Source](examples/asphalt/)
 - [Pool](http://127.0.0.1:17907/examples/pool/) · Make ripples, go underwater and compare the light patterns with a traced reference. [Source and training](examples/pool/)
 - [Statue](http://127.0.0.1:17907/examples/statue/) · Change the floor from crimson to emerald and watch light bounce onto the sculpture. [Source and training](examples/statue/)
@@ -37,7 +43,7 @@ Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and ope
 - [Wormhole Tokyo](http://127.0.0.1:17907/examples/wormhole-tokyo/) · Light two beacons in Kyoto, then fly through the sphere into Tokyo. [Source](examples/wormhole-tokyo/)
 - [The Relay](http://127.0.0.1:17907/examples/the-relay/) · Scrub a Mars rover sequence from a short film. Build its scenery first. [Source](examples/the-relay/)
 
-Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud, Wet asphalt, Paper Alchemy, Cascade, and Tidal glaze demonstrate reusable Relic passes and baked fields. Sibling and hosted showcase demos (Arrow over Black Sand, Pocket Tokyo, Pillars of Creation, and Sunspire Citadel) are linked from [`examples/catalog.json`](examples/catalog.json) and [`examples/README.md`](examples/README.md) without copying their engines into this repository.
+Pool and Statue are standalone WebGPU studies with custom networks. Tide, Wet asphalt, Paper Alchemy, Cascade, and Tidal glaze demonstrate reusable Relic passes and baked fields. Sibling and hosted showcase demos (Arrow over Black Sand, Pocket Tokyo, Pillars of Creation, and Sunspire Citadel) are linked from [`examples/catalog.json`](examples/catalog.json) and [`examples/README.md`](examples/README.md) without copying their engines into this repository.
 
 ## Studio lighting in Blood
 
@@ -45,7 +51,7 @@ Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud,
 
 ## Run water and volume lighting
 
-[Tide and Cloud](examples/tide/README.md) show how to encode a moving shoreline with luminous tracers and a density-to-light pass. Both use your WebGPU device and command encoder. Drag the water, switch to Cloud and compare lighting on a paused frame.
+[Tide](examples/tide/README.md) shows how to stir a glowing shoreline using a WebGPU device and command encoder. The [volume lighting pass](web/volume/README.md) is available separately.
 
 ## Relight a learned surface
 

@@ -66,6 +66,10 @@ export async function loadRelic(path, device) {
   const planned = meta.exact_mask !== undefined
   if (planned && (meta.version !== 3 || meta.adapter || !Number.isInteger(meta.exact_mask) ||
       meta.exact_mask < 0 || meta.exact_mask > 65535)) throw Error('Invalid regional schedule')
+  // A standalone search tries frequencies 2 through 8 and polishes neighbors.
+  const validFrequency = meta.version === 1
+    ? Number.isInteger(ir.frequency) && ir.frequency >= 1 && ir.frequency <= 9
+    : ir.frequency === (meta.target === 'material' ? 5 : 2)
   const shared = meta.version === 2 && meta.adapter && /^[a-zA-Z0-9_-]+$/.test(meta.room || '')
   const typed = meta.version === 2 && meta.target === 'struct'
   if (!Number.isInteger(ir.width) || ir.width < 4 || ir.width % 4 || ir.quant !== 0 ||
@@ -79,7 +83,7 @@ export async function loadRelic(path, device) {
         meta.inputs!==12*Math.ceil(input.lanes/4)+4 || meta.outputs!==4*Math.ceil(output.lanes/4) ||
         count!==ir.width*(ir.width+meta.inputs+meta.outputs+2)) throw Error('Invalid field schema')
   } else if ((!shared && !planned && meta.version !== 1) || !['light','sim','material'].includes(meta.target) ||
-      ir.arch !== 0 || ir.split !== true || ir.frequency !== (meta.target === 'material' ? 5 : 2) ||
+      ir.arch !== 0 || ir.split !== true || !validFrequency ||
       count !== ir.width*(ir.width+22) ||
       !Number.isInteger(pitch) || pitch < 1 || pitch > 32 ||
       typeof meta.adapter !== 'boolean' || meta.adapter_bytes !== (meta.adapter ? 6*ir.width : 0))

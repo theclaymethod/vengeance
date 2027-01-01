@@ -19,6 +19,9 @@ priv const HELP:str = """
                    [--adapter parent-dir | --shared-trunk --rooms dawn,dusk] [--emit tally,pulse]
     relic bake --min-psnr DB --max-ms MS [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     relic bake --struct teachers/surface.blood [--budget bytes] [--out dist] [--emit tally,pulse]
+    relic autoresearch [--target light|sim|material] [--teacher path.wgsl] [--budget bytes]
+                       [--trials 2..64] [--max-seconds 5..300] [--out dist] [--coarse-grid pixels] [--emit tally,pulse]
+    Each completed search captures its saved winner with Pulse (requires node, pulse and Chrome WebGPU).
     relic watch [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     relic verify [--out dist | --all]
     Run relic init in an empty directory, then relic bake and relic verify.
@@ -112,7 +115,7 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,relic.Blas }
         if a.len() != 1 { return usage("init takes no options. Run it in the new project directory") }
         return init(root)?
     }
-    if cmd != "bake" && cmd != "verify" && cmd != "watch" { return usage("Choose init, bake, watch or verify") }
+    if cmd != "bake" && cmd != "verify" && cmd != "watch" && cmd != "autoresearch" { return usage("Choose init, bake, autoresearch, watch or verify") }
     std.sys.Fs.make_dir_all(".scratch")?
     if cmd == "watch" { return execute(a,root)? }
     // Native and browser replay exchange target-named files even for different --out paths.
@@ -143,7 +146,7 @@ priv fn execute(a:Vec<str>,root:str) -> u8 needs { std.sys.Host,vgpu_metal.Metal
         chrome(root,[])?
         return 0
     }
-    let options:Vec<str> = ["--target","--coarse-grid","--budget","--adapter","--rooms","--emit","--struct","--min-psnr","--max-ms"]
+    let options:Vec<str> = ["--trials","--max-seconds","--teacher","--target","--coarse-grid","--budget","--adapter","--rooms","--emit","--struct","--min-psnr","--max-ms"]
     let flags:Map<str,str> = Map.new()
     let shared = false
     let exports:Vec<str> = []
@@ -155,6 +158,9 @@ priv fn execute(a:Vec<str>,root:str) -> u8 needs { std.sys.Host,vgpu_metal.Metal
             if shared { return usage("Remove duplicate --shared-trunk") }
             shared = true
             continue
+        }
+        if (key == "--trials" || key == "--max-seconds" || key == "--teacher") && cmd != "autoresearch" {
+            return usage("Use $key with autoresearch")
         }
         if key != "--out" && (cmd == "verify" || !options.contains(key) || ((key == "--rooms" || key == "--struct") && cmd != "bake")) {
             return usage("Unknown option $key for $cmd")
@@ -181,6 +187,9 @@ priv fn execute(a:Vec<str>,root:str) -> u8 needs { std.sys.Host,vgpu_metal.Metal
         // These options cannot change while watch waits for edits.
         if budget < 1024 || budget > 8192 { return usage("Use --budget 1024..8192") }
         if pitch < 1 || pitch > 32 { return usage("Use --coarse-grid 1..32") }
+        if cmd == "autoresearch" && (flags.contains("--adapter") || flags.contains("--min-psnr") || flags.contains("--max-ms")) {
+            return usage("Autoresearch requires a standalone field without adapter or planning options")
+        }
         if flags.lookup("--adapter") is .Some(parent) {
             if shared { return usage("Choose --adapter DIR or --shared-trunk --rooms dawn,dusk") }
             if relic.sameDirectory(parent,dir)? {
@@ -192,6 +201,18 @@ priv fn execute(a:Vec<str>,root:str) -> u8 needs { std.sys.Host,vgpu_metal.Metal
         }
         let b = relic.Relic.target(t).budget(budget).coarseGrid(pitch).output(dir).adapter(flags.get("--adapter") ?? "")
         for name in exports { b = b.emit(name) }
+        if cmd == "autoresearch" {
+            let trials = std.num.parse_u64(flags.get("--trials") ?? "24") catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            let seconds = std.num.parse_u64(flags.get("--max-seconds") ?? "120") catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            b.autoresearch(trials,seconds,flags.get("--teacher") ?? "")?
+            let capture = std.sys.command("node")
+            capture.args = ["$root/capture.mjs",dir.clone()]
+            capture.stdout = .Inherit
+            capture.stderr = .Inherit
+            capture.timeout_ns = 600000000000
+            let _ = std.sys.Process.run(capture)?
+            return 0
+        }
         let path = flags.get("--struct") ?? ""
         if flags.contains("--min-psnr") || flags.contains("--max-ms") {
             if cmd != "bake" || shared || !path.is_empty() || flags.contains("--adapter") ||
@@ -233,7 +254,7 @@ pub fn main() -> u8 {
     provide { std.Unsafe, std.sys.Host, Mac, vgpu_metal.Metal, relic.Blas } {
         run() catch {
             relic.GpuError {} => 1
-            std.sys.Nonzero { .. } => { std.sys.Stdio.eprintln("Check the error above. Chrome verification needs node, agent-browser and WebGPU."); 1 }
+            std.sys.Nonzero { .. } => { std.sys.Stdio.eprintln("Check the error above. Capture needs Node, Pulse and WebGPU. Chrome verification needs Node, agent-browser and WebGPU."); 1 }
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Cannot access $path. Check project files, --out permissions and installed commands."); 1 }
             std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid JSON. Check scene.json, rooms and bundle manifests, then re-bake."); 1 }
             _ => { std.sys.Stdio.eprintln("Check numeric arguments and UTF-8 input files"); 2 }

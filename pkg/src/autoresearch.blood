@@ -1,0 +1,641 @@
+namespace relic
+
+priv const RESEARCH_POOL: u64 = 49152
+priv const RESEARCH_TRAIN: u64 = 24576
+
+@derive(Copy,std.Json)
+priv struct Search { custom_teacher:bool }
+
+@derive(std.Json)
+priv struct ResearchEntry {
+    trial: u64
+    phase: str
+    strategy: str
+    frequency: u32
+    width: u64
+    packed_bytes: u64
+    train_samples: u64
+    steps: u64
+    lr: f32
+    cosine: bool
+    qat_start: f32
+    residual_weight: f32
+    tail_weight: f32
+    psnr: f64
+    ssim: f64
+    p95: f32
+    p99: f32
+    max_error: f32
+    delta_rmse: f64
+    elapsed_ms: u64
+}
+
+@derive(std.Json)
+priv struct ResearchReport {
+    target: str
+    teacher: str
+    hdr: bool
+    validation: Survey
+    parity: Survey
+    certification: Survey
+    budget: u64
+    max_trials: u64
+    max_seconds: u64
+    completed_trials: u64
+    elapsed_seconds: f64
+    promoted: bool
+    baseline: ResearchEntry
+    winner: ResearchEntry
+    psnr_gain_db: f64
+    ssim_gain: f64
+    p95_ratio: f64
+    max_error_ratio: f64
+    leaderboard: Vec<ResearchEntry>
+}
+
+priv struct EvalOutcome {
+    entry: ResearchEntry
+    net: Net
+    bundle: Artifact
+}
+
+// Reserve complete (z,w) views, including every step on every track.
+// Different random seeds alone do not protect the shared spatial grid.
+priv fn view_key(points:[f32],i:u64) -> u64 {
+    (points[4*i+2].to_bits().to_u64() << 32) | points[4*i+3].to_bits().to_u64()
+}
+
+priv fn check_views(reserved:std.Set<u64>,points:[f32]) needs { std.sys.Stdio } fails { GpuError } {
+    for i in 0..points.len()/4 {
+        if reserved.contains(view_key(points,i)) {
+            reject("Overlapping search views. Use disjoint training, validation, parity and certification coordinates")?
+        }
+    }
+}
+
+priv fn reserve_views(mut reserved:std.Set<u64>,split:Survey) needs { std.sys.Stdio } fails { GpuError } {
+    let points = survey_points(split)
+    check_views(reserved,points)?
+    for i in 0..points.len()/4 { let _ = reserved.insert(view_key(points,i)) }
+}
+
+priv fn fract_pos(x: f64) -> f32 {
+    let whole = x.to_u64().to_f64()
+    std.num.clamp((x-whole).to_f32(),0.0,0.999999)
+}
+
+priv fn push_qmc(mut p: Vec<f32>, count: u64, offset: u64) {
+    // 4D R4 Kronecker low-discrepancy sequence (real root of x^5 = x + 1).
+    let a0: f64 = 0.8566748838545029
+    let a1: f64 = 0.7338918566271260
+    let a2: f64 = 0.6287067210378087
+    let a3: f64 = 0.5385972572236101
+    for i in 0..count {
+        let k = (i+offset+1).to_f64()
+        p.push(fract_pos(0.5+k*a0))
+        p.push(fract_pos(0.5+k*a1))
+        p.push(fract_pos(0.5+k*a2))
+        p.push(fract_pos(0.5+k*a3))
+    }
+}
+
+priv fn push_boundary_probes(mut p: Vec<f32>, count: u64, mut state: u64) {
+    for i in 0..count {
+        let c0 = random(mut state)
+        let c1 = random(mut state)
+        let c2 = random(mut state)
+        let c3 = random(mut state)
+        let dim = i%4
+        let edge = (i/4)%4
+        let u = random(mut state)
+        let warped: f32 = if edge == 0 {
+            u*u*0.25
+        } else if edge == 1 {
+            1.0-u*u*0.25
+        } else if edge == 2 {
+            u*u*u*0.14
+        } else {
+            1.0-u*u*u*0.14
+        }
+        if dim == 0 {
+            p.push(warped); p.push(c1); p.push(c2); p.push(c3)
+        } else if dim == 1 {
+            p.push(c0); p.push(warped); p.push(c2); p.push(c3)
+        } else if dim == 2 {
+            p.push(c0); p.push(c1); p.push(warped); p.push(c3)
+        } else {
+            // Pairwise grazing/forward-scattering corner probes on (x, y) too.
+            if (i/16)%2 == 0 {
+                let v = random(mut state)
+                let y_edge = if (i/32)%2 == 0 { 1.0-v*v*0.18 } else { v*v*0.18 }
+                p.push(warped); p.push(y_edge); p.push(c2); p.push(c3)
+            } else {
+                p.push(c0); p.push(c1); p.push(c2); p.push(warped)
+            }
+        }
+    }
+}
+
+priv fn shuffle_set(data: Set, seed: u64) -> Set {
+    let n = data.count
+    let perm: Vec<u64> = []
+    for i in 0..n { perm.push(i) }
+    let state = seed
+    let i = n
+    while i > 1 {
+        i -= 1
+        let j = (random(mut state)*(i+1).to_f32()).to_u64()%(i+1)
+        let tmp = perm[i]
+        perm[i] = perm[j]
+        perm[j] = tmp
+    }
+    let pts = Vec.filled(n*4,0.0f32)
+    let tgt = Vec.filled(n*8,0.0f32)
+    for k in 0..n {
+        let src = perm[k]
+        for j in 0..4 { pts[k*4+j] = data.points[src*4+j] }
+        for j in 0..8 { tgt[k*8+j] = data.targets[src*8+j] }
+    }
+    Set { points:pts, targets:tgt, count:n }
+}
+
+priv fn make_qmc_boundary_set(msl_code: str, reserved:std.Set<u64>, n: u64, seed: u64) -> Set
+    needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError }
+{
+    let n_qmc = n*7/10
+    let n_bnd = n-n_qmc
+    let p: Vec<f32> = []
+    push_qmc(mut p,n_qmc,seed)
+    let state = seed*13+97
+    push_boundary_probes(mut p,n_bnd,mut state)
+    check_views(reserved,p)?
+    let ys = samples(msl_code,p)?
+    shuffle_set(Set { points:p, targets:ys, count:n },seed*31+7)
+}
+
+priv fn make_pool(msl_code: str, reserved:std.Set<u64>, pool_n: u64, seed: u64) -> Set
+    needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError }
+{
+    let n_qmc = pool_n*3/4
+    let n_bnd = pool_n-n_qmc
+    let p: Vec<f32> = []
+    push_qmc(mut p,n_qmc,seed)
+    let state = seed*29+409
+    push_boundary_probes(mut p,n_bnd,mut state)
+    check_views(reserved,p)?
+    let ys = samples(msl_code,p)?
+    Set { points:p, targets:ys, count:pool_n }
+}
+
+priv fn copy_sample(pool: Set, idx: u64, mut pts: Vec<f32>, mut tgt: Vec<f32>) {
+    for j in 0..4 { pts.push(pool.points[idx*4+j]) }
+    for j in 0..8 { tgt.push(pool.targets[idx*8+j]) }
+}
+
+priv fn make_residual_guided_set(pool: Set, n: u64, seed: u64) -> Set {
+    let scores: Vec<u64> = []
+    for i in 0..pool.count {
+        let mag: f32 = 0.0
+        for c in 0..3 {
+            let d = (pool.targets[i*8+c]-pool.targets[i*8+4+c]).abs()
+            mag = std.num.max(mag,d)
+        }
+        scores.push(mag.to_bits().to_u64()*65536+i)
+    }
+    scores.sort()
+    let pts: Vec<f32> = []
+    let tgt: Vec<f32> = []
+    let n_uni = n*45/100
+    let n_bnd = n*15/100
+    let n_hard = n-n_uni-n_bnd
+    let qmc_len = pool.count*3/4
+    for i in 0..n_uni {
+        copy_sample(pool,(i*qmc_len)/n_uni,mut pts,mut tgt)
+    }
+    let bnd_len = pool.count-qmc_len
+    for i in 0..n_bnd {
+        copy_sample(pool,qmc_len+(i*bnd_len)/n_bnd,mut pts,mut tgt)
+    }
+    let top_span = std.num.min(pool.count,n_hard*2)
+    for i in 0..n_hard {
+        let rank = pool.count-1-(i*top_span)/n_hard
+        copy_sample(pool,scores[rank]%65536,mut pts,mut tgt)
+    }
+    shuffle_set(Set { points:pts, targets:tgt, count:n },seed)
+}
+
+// Mine the same decoded INT8 shader used for validation and deployment.
+// This also keeps HDR highlights and signed residuals intact.
+priv fn make_error_guided_set(msl_code: str, reserved:std.Set<u64>, anchor: Artifact, pool: Set, n: u64, jitter: f32, seed: u64) -> Set
+    needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError }
+{
+    let predicted = native_predictions(anchor,pool.points)?
+    let scores: Vec<u64> = []
+    for i in 0..pool.count {
+        let err: f32 = 0.0
+        for c in 0..3 {
+            err = std.num.max(err,(predicted[4*i+c]-pool.targets[8*i+c]).abs())
+        }
+        scores.push(err.to_bits().to_u64()*65536+i)
+    }
+    scores.sort()
+    let pts: Vec<f32> = []
+    let tgt: Vec<f32> = []
+    let n_uni = n*42/100
+    let n_bnd = n*10/100
+    let n_hard = n*30/100
+    let n_jit = n-n_uni-n_bnd-n_hard
+    let qmc_len = pool.count*3/4
+    for i in 0..n_uni {
+        copy_sample(pool,(i*qmc_len)/n_uni,mut pts,mut tgt)
+    }
+    let bnd_len = pool.count-qmc_len
+    for i in 0..n_bnd {
+        copy_sample(pool,qmc_len+(i*bnd_len)/n_bnd,mut pts,mut tgt)
+    }
+    let top_span = std.num.min(pool.count,n_hard*2)
+    for i in 0..n_hard {
+        let rank = pool.count-1-(i*top_span)/n_hard
+        copy_sample(pool,scores[rank]%65536,mut pts,mut tgt)
+    }
+    // Jittered local probes around the worst-error hotspots, sampled fresh on Metal.
+    let jit_pts: Vec<f32> = []
+    let state = seed*19+313
+    let hot_cap = std.num.min(pool.count,4096u64)
+    for i in 0..n_jit {
+        let rank = pool.count-1-(i%hot_cap)
+        let src = scores[rank]%65536
+        for j in 0..4 {
+            let delta = (random(mut state)*2.0-1.0)*jitter
+            jit_pts.push(std.num.clamp(pool.points[src*4+j]+delta,0.0,1.0))
+        }
+    }
+    check_views(reserved,jit_pts)?
+    let jit_tgt = samples(msl_code,jit_pts)?
+    for x in jit_pts { pts.push(x) }
+    for y in jit_tgt { tgt.push(y) }
+    shuffle_set(Set { points:pts, targets:tgt, count:n },seed*7+13)
+}
+
+priv fn compute_p95(data: Set, values: [f32]) -> f32 {
+    let count = data.count
+    let errors: Vec<u64> = []
+    for i in 0..count {
+        let err: f32 = 0.0
+        for j in 0..3 {
+            let e = (values[i*4+j]-data.targets[i*8+j]).abs()
+            err = std.num.max(err,e)
+        }
+        errors.push(err.to_bits().to_u64()*65536+i)
+    }
+    errors.sort()
+    let idx = (count*95+99)/100-1
+    std.f32.from_bits((errors[idx]/65536).to_u32())
+}
+
+priv fn fmt2(v: f64) -> f64 { (v*100.0).round()/100.0 }
+priv fn fmt4(v: f64) -> f64 { (v*10000.0).round()/10000.0 }
+
+priv fn run_trial(
+    trial: u64,
+    phase: str,
+    strategy: str,
+    ir: IR,
+    cfg: TrainConfig,
+    fit: Set,
+    validation_data: Set,
+    code: str,
+    wasm: [u8],
+    b: Relic
+) -> EvalOutcome needs { std.sys.Clock, vgpu_metal.Metal, Blas, std.sys.Stdio } fails { GpuError } {
+    let t0 = std.sys.Clock.now()
+    let xs = features(fit.points,ir.frequency)
+    let net = train_with(ir,xs,fit.targets,cfg)
+    let bundle = emit(ir,pack(net),code,wasm,b)
+    let predicted = native_predictions(bundle,validation_data.points)?
+    let metrics = measure(validation_data,predicted)
+    let p95 = compute_p95(validation_data,predicted)
+    let elapsed_ms = (std.sys.Clock.now()-t0)/1000000
+    let entry = ResearchEntry {
+        trial, phase:phase.clone(), strategy:strategy.clone(),
+        frequency:ir.frequency, width:ir.width, packed_bytes:size(ir),
+        train_samples:fit.count, steps:cfg.steps, lr:cfg.lr, cosine:cfg.cosine,
+        qat_start:cfg.qat_start, residual_weight:cfg.residual_weight, tail_weight:cfg.tail_weight,
+        psnr:metrics.psnr, ssim:metrics.ssim, p95, p99:metrics.p99, max_error:metrics.max_error,
+        delta_rmse:metrics.delta_rmse, elapsed_ms
+    }
+    EvalOutcome { entry, net, bundle }
+}
+
+priv fn print_row(e: ResearchEntry, tag: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let sched = if e.cosine { "cos" } else { "lin" }
+    std.sys.Stdio.write_out(
+        "  #${e.trial} [${e.phase}] ${e.strategy} · f=${e.frequency} w=${e.width} (${e.packed_bytes}B) · ${e.steps}st lr=${e.lr} $sched qat=${e.qat_start} rw=${e.residual_weight} => PSNR ${fmt2(e.psnr)} dB · SSIM ${fmt4(e.ssim)} · p95 ${fmt4(e.p95.to_f64())} · max ${fmt4(e.max_error.to_f64())} (${e.elapsed_ms}ms)$tag\n"
+    )?
+}
+
+priv fn budget_left(start_ns: u64, max_seconds: u64, trial_count: u64, max_trials: u64) -> bool needs { std.sys.Clock } {
+    if trial_count >= max_trials { return false }
+    let elapsed_ns = std.sys.Clock.now()-start_ns
+    elapsed_ns < max_seconds*1000000000
+}
+
+priv fn sort_leaderboard(entries: [ResearchEntry]) -> Vec<ResearchEntry> {
+    // Unit-peak PSNR can be negative for linear HDR. Keep full precision
+    // and break ties in favor of the first candidate, like the promotion gate.
+    let sorted = entries.to_vec()
+    sorted.sort_by { a,b =>
+        if a.psnr > b.psnr || (a.psnr == b.psnr && a.trial < b.trial) { .Less }
+        else if a.psnr == b.psnr && a.trial == b.trial { .Equal }
+        else { .Greater }
+    }
+    sorted
+}
+
+pub fn Relic.autoresearch(move b: Relic, max_trials: u64, max_seconds: u64, teacher_file: str)
+    needs { std.sys.Clock, vgpu_metal.Metal, Blas, std.sys.Fs, std.sys.Stdio }
+    fails { GpuError, std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    if b.limit < 1024 || b.limit > 8192 || b.pitch < 1 || b.pitch > 32 {
+        reject("Expected --budget 1024..8192 and --coarse-grid 1..32")?
+    }
+    if max_trials < 2 || max_trials > 64 {
+        reject("Expected --trials 2..64")?
+    }
+    if max_seconds < 5 || max_seconds > 300 {
+        reject("Expected --max-seconds 5..300")?
+    }
+    if !b.parent.is_empty() || b.shared {
+        reject("autoresearch requires a standalone screen field (no --adapter or --shared-trunk)")?
+    }
+    let custom_teacher = !teacher_file.is_empty()
+    b.search = .Some(Search { custom_teacher })
+    check_bundle(b,b.dir,false)?
+    check_file("${b.dir}/autoresearch.json")?
+    let start_ns = std.sys.Clock.now()
+    let wasm = runtime()?
+    let code = screen_source_file(b.kind,"scene.json",teacher_file,false)?
+    let msl_code = msl(code)
+    let teacher_label = if custom_teacher { teacher_file.clone() } else { "teachers/${b.kind.name()}.wgsl" }
+
+    // Seal the coordinates before sampling any labels. Only the frozen
+    // winner goes through certify(), after selection and decode parity.
+    let certification = certificate_survey(true)
+    let validation = Survey { seed:29443, samples:8192, grid_z:0.31, grid_w:0.67 }
+    let parity = parity_survey()
+    let reserved = std.Set.new<u64>()
+    reserve_views(mut reserved,certification)?
+    reserve_views(mut reserved,validation)?
+    reserve_views(mut reserved,parity)?
+    let validation_data = survey(msl_code,validation)?
+    let hdr = is_hdr(code)
+    let base_ir = model_shape(b)?
+    let max_ir = shape(base_ir.frequency,b.limit)
+    let max_w = max_ir.width
+    let uniform = training_points()
+    check_views(reserved,uniform)?
+    let uniform_fit = sample_set(msl_code,move uniform,TRAIN)?
+
+    std.sys.Stdio.write_out(
+        "relic autoresearch · target=${b.kind.name()} · teacher=$teacher_label · budget=${b.limit} B (max w=$max_w) · cap=${max_trials} trials / ${max_seconds}s · validation seed=${validation.seed} · hdr=$hdr\n"
+    )?
+
+    let entries: Vec<ResearchEntry> = []
+    let base_out = run_trial(0,"baseline","uniform",base_ir,baseline_train_config(),uniform_fit,validation_data,code,wasm,b)?
+    print_row(base_out.entry," [BASELINE]")?
+    let baseline_entry = base_out.entry.clone()
+    entries.push(base_out.entry.clone())
+
+    let best_entry = base_out.entry.clone()
+    let best_net = base_out.net
+    let best_bundle = base_out.bundle
+    let best_ir = base_ir
+    let best_cfg = baseline_train_config()
+    let trial_id: u64 = 1
+
+    // Build shared candidate datasets on Metal (fast: ~5 ms each).
+    let qmc_fit = make_qmc_boundary_set(msl_code,reserved,RESEARCH_TRAIN,4111)?
+    let pool1 = make_pool(msl_code,reserved,RESEARCH_POOL,17291)?
+    let res_fit = make_residual_guided_set(pool1,RESEARCH_TRAIN,9013)
+    let err_fit = make_error_guided_set(msl_code,reserved,best_bundle,pool1,RESEARCH_TRAIN,0.025,21011)?
+
+    // Phase 1: Architecture & Fourier frequency sweep (with cosine QAT on qmc-boundary).
+    let p1_cfg = TrainConfig { steps:3200, lr:0.006, cosine:true, qat_start:0.75, residual_weight:0.0, tail_weight:0.0, seed:7351 }
+    let best_f = base_ir.frequency
+    let best_w = max_w
+    let best_p1_psnr = -std.f64.MAX
+    for f in [2u32,3,4,5,6,8] {
+        if !budget_left(start_ns,max_seconds,trial_id,max_trials) { break }
+        let ir = IR { arch:0, quant:0, split:true, frequency:f, width:max_w }
+        if size(ir) > b.limit { continue }
+        let out = run_trial(trial_id,"arch","qmc-boundary",ir,p1_cfg,qmc_fit,validation_data,code,wasm,b)?
+        let mark = if out.entry.psnr > best_entry.psnr { " *NEW BEST*" } else { "" }
+        print_row(out.entry,mark)?
+        entries.push(out.entry.clone())
+        if out.entry.psnr > best_p1_psnr {
+            best_p1_psnr = out.entry.psnr
+            best_f = f
+            best_w = max_w
+        }
+        if out.entry.psnr > best_entry.psnr {
+            best_entry = out.entry.clone()
+            best_net = out.net
+            best_bundle = out.bundle
+            best_ir = ir
+            best_cfg = p1_cfg
+        }
+        trial_id += 1
+    }
+
+    // Check one narrower width within budget to confirm width scaling vs quantization noise.
+    if max_w >= 48 && budget_left(start_ns,max_seconds,trial_id,max_trials) {
+        let narrow_w = max_w-8
+        let ir = IR { arch:0, quant:0, split:true, frequency:best_f, width:narrow_w }
+        if size(ir) <= b.limit {
+            let out = run_trial(trial_id,"arch","qmc-boundary",ir,p1_cfg,qmc_fit,validation_data,code,wasm,b)?
+            let mark = if out.entry.psnr > best_entry.psnr { " *NEW BEST*" } else { "" }
+            print_row(out.entry,mark)?
+            entries.push(out.entry.clone())
+            if out.entry.psnr > best_p1_psnr {
+                best_p1_psnr = out.entry.psnr
+                best_w = narrow_w
+            }
+            if out.entry.psnr > best_entry.psnr {
+                best_entry = out.entry.clone()
+                best_net = out.net
+                best_bundle = out.bundle
+                best_ir = ir
+                best_cfg = p1_cfg
+            }
+            trial_id += 1
+        }
+    }
+
+    // Phase 2: Training-data strategy sweep at the winning (best_f, best_w).
+    let p2_ir = IR { arch:0, quant:0, split:true, frequency:best_f, width:best_w }
+    let p2_cfg = TrainConfig { steps:3600, lr:0.006, cosine:true, qat_start:0.76, residual_weight:0.0, tail_weight:0.0, seed:7351 }
+    let best_data_idx: u64 = 1 // 0=uniform, 1=qmc-boundary, 2=residual-guided, 3=error-guided
+    let best_data_psnr = -std.f64.MAX
+
+    for d_idx in 0..4u64 {
+        if !budget_left(start_ns,max_seconds,trial_id,max_trials) { break }
+        let name = if d_idx == 0 { "uniform" } else if d_idx == 1 { "qmc-boundary" } else if d_idx == 2 { "residual-guided" } else { "error-guided" }
+        let ds = if d_idx == 0 { uniform_fit } else if d_idx == 1 { qmc_fit } else if d_idx == 2 { res_fit } else { err_fit }
+        let out = run_trial(trial_id,"data",name,p2_ir,p2_cfg,ds,validation_data,code,wasm,b)?
+        let mark = if out.entry.psnr > best_entry.psnr { " *NEW BEST*" } else { "" }
+        print_row(out.entry,mark)?
+        entries.push(out.entry.clone())
+        if out.entry.psnr > best_data_psnr {
+            best_data_psnr = out.entry.psnr
+            best_data_idx = d_idx
+        }
+        if out.entry.psnr > best_entry.psnr {
+            best_entry = out.entry.clone()
+            best_net = out.net
+            best_bundle = out.bundle
+            best_ir = p2_ir
+            best_cfg = p2_cfg
+        }
+        trial_id += 1
+    }
+
+    // Build round-2 error-guided dataset from the current best model on a fresh pool.
+    let pool2 = make_pool(msl_code,reserved,RESEARCH_POOL,53819)?
+    let err2_fit = make_error_guided_set(msl_code,reserved,best_bundle,pool2,32768,0.018,41903)?
+
+    let active_name = if best_data_idx == 0 { "uniform" } else if best_data_idx == 1 { "qmc-boundary" } else if best_data_idx == 2 { "residual-guided" } else { "error-guided" }
+    let active_ds = if best_data_idx == 0 { uniform_fit } else if best_data_idx == 1 { qmc_fit } else if best_data_idx == 2 { res_fit } else { err_fit }
+
+    // Phase 3: LR / QAT schedule, residual weighting & round-2 hard-example mining.
+    let schedules: Vec<TrainConfig> = [
+        TrainConfig { steps:4800, lr:0.006, cosine:true, qat_start:0.78, residual_weight:0.0, tail_weight:0.0, seed:7351 },
+        TrainConfig { steps:4800, lr:0.008, cosine:true, qat_start:0.80, residual_weight:0.0, tail_weight:0.0, seed:7351 },
+        TrainConfig { steps:4800, lr:0.0055, cosine:true, qat_start:0.82, residual_weight:1.0, tail_weight:0.0, seed:7351 },
+        TrainConfig { steps:6400, lr:0.006, cosine:true, qat_start:0.82, residual_weight:0.6, tail_weight:0.12, seed:7351 },
+        TrainConfig { steps:8000, lr:0.0065, cosine:true, qat_start:0.84, residual_weight:0.0, tail_weight:0.0, seed:7351 },
+        TrainConfig { steps:8000, lr:0.006, cosine:true, qat_start:0.84, residual_weight:0.8, tail_weight:0.0, seed:9973 },
+        TrainConfig { steps:12000, lr:0.0065, cosine:true, qat_start:0.86, residual_weight:0.0, tail_weight:0.0, seed:13107 },
+        TrainConfig { steps:12000, lr:0.006, cosine:true, qat_start:0.86, residual_weight:0.8, tail_weight:0.0, seed:15217 },
+        TrainConfig { steps:14000, lr:0.0055, cosine:true, qat_start:0.88, residual_weight:0.4, tail_weight:0.0, seed:17449 }
+    ]
+
+    for s_idx in 0..schedules.len() {
+        if !budget_left(start_ns,max_seconds,trial_id,max_trials) { break }
+        let use_r2 = s_idx%2 == 1 || s_idx >= 6
+        let ds_name = if use_r2 { "error-guided-r2" } else { active_name }
+        let ds = if use_r2 { err2_fit } else { active_ds }
+        let cfg = schedules[s_idx]
+        let out = run_trial(trial_id,"tune",ds_name,p2_ir,cfg,ds,validation_data,code,wasm,b)?
+        let mark = if out.entry.psnr > best_entry.psnr { " *NEW BEST*" } else { "" }
+        print_row(out.entry,mark)?
+        entries.push(out.entry.clone())
+        if out.entry.psnr > best_entry.psnr {
+            best_entry = out.entry.clone()
+            best_net = out.net
+            best_bundle = out.bundle
+            best_ir = p2_ir
+            best_cfg = cfg
+        }
+        trial_id += 1
+    }
+
+    // Final Polish: test neighbor frequencies & a fresh round-3 hard-example refinement if trial budget remains.
+    let polish_freqs: Vec<u32> = []
+    if best_ir.frequency > 1 { polish_freqs.push(best_ir.frequency-1) }
+    if best_ir.frequency < 10 { polish_freqs.push(best_ir.frequency+1) }
+    for pf in polish_freqs {
+        if !budget_left(start_ns,max_seconds,trial_id,max_trials) { break }
+        let ir = IR { arch:0, quant:0, split:true, frequency:pf, width:best_ir.width }
+        if size(ir) > b.limit { continue }
+        let out = run_trial(trial_id,"polish","error-guided-r2",ir,best_cfg,err2_fit,validation_data,code,wasm,b)?
+        let mark = if out.entry.psnr > best_entry.psnr { " *NEW BEST*" } else { "" }
+        print_row(out.entry,mark)?
+        entries.push(out.entry.clone())
+        if out.entry.psnr > best_entry.psnr {
+            best_entry = out.entry.clone()
+            best_net = out.net
+            best_bundle = out.bundle
+            best_ir = ir
+        }
+        trial_id += 1
+    }
+
+    if budget_left(start_ns,max_seconds,trial_id,max_trials) {
+        let err3_fit = make_error_guided_set(msl_code,reserved,best_bundle,pool1,32768,0.012,77321)?
+        let final_cfg = TrainConfig {
+            steps:std.num.max(best_cfg.steps,14000u64),
+            lr:best_cfg.lr,
+            cosine:true,
+            qat_start:0.88,
+            residual_weight:best_cfg.residual_weight,
+            tail_weight:0.0,
+            seed:19381
+        }
+        let out = run_trial(trial_id,"polish","error-guided-r3",best_ir,final_cfg,err3_fit,validation_data,code,wasm,b)?
+        let mark = if out.entry.psnr > best_entry.psnr { " *NEW BEST*" } else { "" }
+        print_row(out.entry,mark)?
+        entries.push(out.entry.clone())
+        if out.entry.psnr > best_entry.psnr {
+            best_entry = out.entry.clone()
+            best_net = out.net
+            best_bundle = out.bundle
+        }
+        trial_id += 1
+    }
+
+    // Strict promotion gate: must strictly beat baseline PSNR within byte budget AND match Metal decode.
+    let promoted = best_entry.trial != 0 && best_entry.psnr > baseline_entry.psnr && best_entry.packed_bytes <= b.limit
+    let check = survey(msl_code,parity)?
+    let trained_chk = evaluate(best_net,check,features(check.points,best_ir.frequency),hdr)
+    let decoded_chk = measure(check,native_predictions(best_bundle,check.points)?)
+    if (trained_chk.psnr-decoded_chk.psnr).abs() > 0.05 {
+        reject("Decoded Metal prediction differs from training (${trained_chk.psnr} vs ${decoded_chk.psnr})")?
+    }
+
+    let cert = certify(best_bundle,code,wasm)?
+    if custom_teacher {
+        std.sys.Fs.make_dir_all(b.dir)?
+        check_bundle(b,b.dir,false)?
+        let local = ".relic/${cert.teacher_crc32}.wgsl"
+        if std.sys.Fs.exists(local)? {
+            if std.sys.Fs.lstat(local)?.kind != .File || std.sys.Fs.read_text(local)? != code {
+                reject("Conflicting local teacher snapshot at $local. Use a separate project")?
+            }
+        } else { save(local,code)? }
+        save("${b.dir}/search-teacher.wgsl",code)?
+    }
+    persist(b,best_bundle,cert,wasm)?
+
+    let sorted = sort_leaderboard(entries.view_of())
+    let elapsed_s = (std.sys.Clock.now()-start_ns).to_f64()/1000000000.0
+    let report = ResearchReport {
+        target:b.kind.name(),
+        teacher:teacher_label, hdr, validation, parity, certification,
+        budget:b.limit,
+        max_trials,
+        max_seconds,
+        completed_trials:entries.len(),
+        elapsed_seconds:fmt2(elapsed_s),
+        promoted,
+        baseline:baseline_entry.clone(),
+        winner:best_entry.clone(),
+        psnr_gain_db:best_entry.psnr-baseline_entry.psnr,
+        ssim_gain:best_entry.ssim-baseline_entry.ssim,
+        p95_ratio:if baseline_entry.p95 > 0.0 { best_entry.p95.to_f64()/baseline_entry.p95.to_f64() } else { 1.0 },
+        max_error_ratio:if baseline_entry.max_error > 0.0 { best_entry.max_error.to_f64()/baseline_entry.max_error.to_f64() } else { 1.0 },
+        leaderboard:sorted.clone()
+    }
+    save("${b.dir}/autoresearch.json",std.json.encode(report))?
+
+    std.sys.Stdio.write_out("\n=== Autoresearch Validation Leaderboard (Top 5 of ${sorted.len()} trials · ${fmt2(elapsed_s)}s) ===\n")?
+    let top_n = std.num.min(5u64,sorted.len())
+    for i in 0..top_n {
+        let e = sorted[i]
+        let tag = if e.trial == best_entry.trial { " [WINNER]" } else if e.trial == 0 { " [BASELINE]" } else { "" }
+        print_row(e,tag)?
+    }
+    let verdict = if promoted { "PROMOTED" } else { "KEPT BASELINE" }
+    std.sys.Stdio.write_out(
+        "Result: $verdict · validation PSNR ${fmt2(baseline_entry.psnr)} -> ${fmt2(best_entry.psnr)} dB (+${fmt2(report.psnr_gain_db)} dB) · SSIM ${fmt4(baseline_entry.ssim)} -> ${fmt4(best_entry.ssim)} · p95 ${fmt4(baseline_entry.p95.to_f64())} -> ${fmt4(best_entry.p95.to_f64())} · max ${fmt4(baseline_entry.max_error.to_f64())} -> ${fmt4(best_entry.max_error.to_f64())} · ${best_entry.packed_bytes} B INT8 · ${b.dir}/autoresearch.json\n"
+    )?
+}

@@ -3,6 +3,20 @@ namespace relic
 priv const METAL: str = "#include <metal_stdlib>\nusing namespace metal;\n"
 priv const MARK: str = "// --- teacher ---"
 
+// A standalone directive in the base section opts into linear, unclipped
+// RGB. Keep SDR source byte-identical for existing manifests and replays.
+priv fn is_hdr(code:str) -> bool {
+    for line in code.lines() {
+        if line.trim() == MARK || line.trim() == "// --- residual ---" { break }
+        if line.trim() == "// relic: hdr" { return true }
+    }
+    false
+}
+
+priv fn rgb_expression(code:str,expr:str) -> str {
+    if is_hdr(code) { expr.clone() } else { "clamp($expr,vec3f(0.0),vec3f(1.0))" }
+}
+
 // Small common subset. Only the function signatures need structural lowering.
 priv fn msl(wgsl: str) -> str {
     let result = ""

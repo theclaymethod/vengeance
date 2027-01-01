@@ -16,6 +16,7 @@ pub struct Relic {
     priv shared: bool = false
     priv room: str = ""
     priv planned: bool = false
+    priv search: Option<Search> = .None
     priv exact_mask: u32 = 0
     priv exports: Vec<str> = []
 }
@@ -59,10 +60,16 @@ priv fn room_source(t:Target,path:str) -> str needs { std.sys.Fs, std.sys.Stdio 
 priv fn screen_source(t:Target,path:str,planned:bool) -> str needs { std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, GpuError }
 {
+    screen_source_file(t,path,"",planned)?
+}
+
+priv fn screen_source_file(t:Target,path:str,teacher_path:str,planned:bool) -> str needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, GpuError }
+{
     let scene: Scene = std.json.decode(std.sys.Fs.read_text(path)?)?
     let file = path.replace(".json",".wgsl")
     let custom = path.starts_with("rooms/") && std.sys.Fs.exists(file)?
-    let code = std.sys.Fs.read_text(if custom { file.clone() } else { "teachers/${t.name()}.wgsl" })?
+    let code = std.sys.Fs.read_text(if !teacher_path.is_empty() { teacher_path.clone() } else if custom { file.clone() } else { "teachers/${t.name()}.wgsl" })?
     if code.split(MARK).len() != 2 || !(scene.gain > 0.0 && scene.gain <= 4.0) {
         reject("Expected gain in (0,4] and one '$MARK' delimiter in the shader")?
     }
@@ -77,11 +84,14 @@ priv fn screen_source(t:Target,path:str,planned:bool) -> str needs { std.sys.Fs,
         baseline = "residualBase"
     }
     let teacher = parts[1].replace("base(","originalBase(").replace("fn teacher(","fn originalTeacher(")
-    "$base\nfn base(p:vec4f)->vec3f {\nreturn ${baseline}(p)*f32($gain);\n}\n$MARK\n$teacher\nfn teacher(p:vec4f)->vec3f {\nreturn clamp(originalTeacher(p)*f32($gain),vec3f(0.0),vec3f(1.0));\n}\n"
+    let output = rgb_expression(base,"originalTeacher(p)*f32($gain)")
+    "$base\nfn base(p:vec4f)->vec3f {\nreturn ${baseline}(p)*f32($gain);\n}\n$MARK\n$teacher\nfn teacher(p:vec4f)->vec3f {\nreturn $output;\n}\n"
 }
 
 @derive(std.Json)
 priv struct Certificate {
+    @std.Json(default: true, omit_empty: true) hdr:Option<bool>
+    @std.Json(default: true, omit_empty: true) survey:Option<Survey>
     @std.Json(default: true, omit_empty: true) views:Vec<Vec<f32>>
     target:str, scope:str, packed_bytes:u64, wasm_bytes:u64, adapter_bytes:u64
     samples:u64, sweep_tracks:u64, sweep_steps:u64, held_out:Metrics
@@ -92,13 +102,15 @@ priv fn certify(bundle: Artifact, code: str, wasm: [u8]) -> Certificate
     needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError, std.json.Bad }
 {
     let m: Manifest = std.json.decode(bundle.manifest)?
-    let hold = dataset(msl(code),10937,8192,true)?
+    let split = certificate_survey(m.search.is_some())
+    let hold = survey(msl(code),split)?
     let predicted = native_predictions(bundle,hold.points)?
     let metrics = measure(hold,predicted)
     let views:Vec<Vec<f32>> = if m.exact_mask.is_some() {
         [[0.08,0.12],[0.29,0.31],[0.50,0.50],[0.71,0.69],[0.92,0.88]]
     } else { [] }
-    Certificate { views,target:m.target.clone(),scope:"empirical",packed_bytes:m.count,wasm_bytes:wasm.len(),
+    Certificate { hdr:if is_hdr(code) { .Some(true) } else { .None }, survey:if m.search.is_some() { .Some(split) } else { .None },
+        views,target:m.target.clone(),scope:"empirical",packed_bytes:m.count,wasm_bytes:wasm.len(),
         adapter_bytes:m.adapter_bytes, samples:hold.count,sweep_tracks:TRACKS,sweep_steps:STEPS_TIME,
         held_out:metrics,weights_crc32:m.crc32,teacher_crc32:m.teacher_crc32,
         decoded_crc32:std.hash.crc32(floats(bundle.decoded)) }
@@ -159,14 +171,14 @@ pub fn Relic.compile(b:Relic, code:str, mut cache:Cache) needs { vgpu_metal.Meta
         frozen = Vec.filled(size(ir),0.0)
         if decoder.unpack(packed,mut frozen) != 1 { reject("Invalid trunk")? }
     }
-    let fit = dataset(msl(code),2817,TRAIN,false)?
+    let fit = sample_set(msl(code),training_points(),TRAIN)?
     let key = "${b.kind.name()}/${ir.width}/${b.parent}"
     if cache.key != key { cache.previous.clear() }
     let net = train(ir,features(fit.points,ir.frequency),fit.targets,frozen,cache.previous)
     let bundle = emit(ir,pack(net),code,wasm,b)
     let cert = certify(bundle,code,wasm)?
-    let check = dataset(msl(code),739,2048,true)?
-    let trained = evaluate(net,check,features(check.points,ir.frequency))
+    let check = survey(msl(code),parity_survey())?
+    let trained = evaluate(net,check,features(check.points,ir.frequency),is_hdr(code))
     let decoded = measure(check,native_predictions(bundle,check.points)?)
     if (trained.psnr-decoded.psnr).abs() > 0.05 { reject("Decoded Metal prediction differs from training")? }
     persist(b,bundle,cert,wasm)?
@@ -204,6 +216,7 @@ priv fn check_bundle(b:Relic,dir:str,shared:bool)
     }
     if !shared { check_file("$dir/weights.int8.bin")? }
     if shared || !b.parent.is_empty() { check_file("$dir/adapter.int8.bin")? }
+    if b.search is .Some(search) && search.custom_teacher { check_file("$dir/search-teacher.wgsl")? }
     if b.planned { check_file("$dir/plan.json")? }
     for target in b.exports {
         match target {
@@ -277,6 +290,16 @@ pub fn replay(dir:str) -> str needs { vgpu_metal.Metal, std.sys.Fs, std.sys.Stdi
     b.exports = m.exports.clone()
     if m.adapter { b.parent = "shared" }
     let ir = model_shape(b)?
+    if m.search.is_some() {
+        if m.version != 1 || m.adapter || !m.room.is_empty() || m.exact_mask.is_some() ||
+            m.ir.width < 4 || m.ir.width%4 != 0 || m.ir.width > shape(ir.frequency,b.limit).width ||
+            m.ir.frequency < 1 || m.ir.frequency > 9 {
+            reject("Invalid search layout")?
+        }
+        ir.width = m.ir.width
+        ir.frequency = m.ir.frequency
+        b.search = m.search
+    }
     if m.exact_mask is .Some(mask) {
         if m.adapter || m.ir.width > ir.width || m.ir.width == 0 || m.ir.width%4 != 0 || mask > 65535 {
             reject("Invalid planned screen layout")?
@@ -287,7 +310,21 @@ pub fn replay(dir:str) -> str needs { vgpu_metal.Metal, std.sys.Fs, std.sys.Stdi
     }
     let w = read_weights(dir,m)?
     if size(ir) != w.len() { reject("Invalid weight layout")? }
-    let code = if !m.room.is_empty() { room_source(kind,scene_path(m.room)?)? } else { screen_source(kind,"scene.json",b.planned)? }
+    // Never follow a path from the research report or execute a teacher
+    // supplied solely by the bundle. Match the trusted local bake snapshot.
+    let code = if m.search is .Some(search) && search.custom_teacher {
+        let local = ".relic/${m.teacher_crc32}.wgsl"
+        let snapshot = "$dir/search-teacher.wgsl"
+        if !std.sys.Fs.exists(local)? || !std.sys.Fs.exists(snapshot)? ||
+            std.sys.Fs.lstat(snapshot)?.kind != .File || std.sys.Fs.lstat(local)?.kind != .File {
+            reject("Missing search teacher snapshot. Re-run autoresearch in this project")?
+        }
+        let trusted = std.sys.Fs.read_text(local)?
+        if trusted != std.sys.Fs.read_text(snapshot)? {
+            reject("Modified search teacher snapshot. Re-run autoresearch")?
+        }
+        trusted
+    } else if !m.room.is_empty() { room_source(kind,scene_path(m.room)?)? } else { screen_source(kind,"scene.json",b.planned)? }
     let wasm = runtime()?
     let bundle = emit(ir,w,code,wasm,b)
     if text != bundle.manifest || !matches_runtime(dir,wasm,bundle.wgsl,bundle.metal)? {

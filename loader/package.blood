@@ -1,1 +1,1 @@
-Package { name: "decoder", src: ".", ffi: Ffi { symbols: ["decode","checksum"] } }
+Package { name: "decoder", src: ".", ffi: Ffi { symbols: ["decode","checksum","capture_axis"] } }
