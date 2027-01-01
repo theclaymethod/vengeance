@@ -164,6 +164,23 @@
       ]
     },
     {
+      "id": "the-relay",
+      "title": "The Relay",
+      "tier": "showcase",
+      "summary": "Follow a rover across Mars and scrub through the film’s original camera moves.",
+      "alt": "A six-wheeled silver rover throws dust behind it in a sunlit Martian valley.",
+      "thumb": "./examples/thumbs/the-relay.webp",
+      "embed": "./examples/the-relay/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/the-relay",
+      "credits": [
+        {
+          "before": "Adapted from ",
+          "name": "THE RELAY by Derek Nee",
+          "url": "https://flowith.io/community/the-relay"
+        }
+      ]
+    },
+    {
       "id": "pocket-tokyo",
       "title": "Pocket Tokyo",
       "tier": "showcase",
