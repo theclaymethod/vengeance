@@ -18,7 +18,7 @@ node examples/cinema/capture.mjs all .scratch/trailer
 node examples/cinema/capture.mjs maverick-rear .scratch/ridge
 ```
 
-`--check` loads every local scene and captures its first three frames. `all` records the full [shot list](cinema/shots.json) in order. A single shot uses the same timing as the batch. The [director](cinema/director.js) runs only in the capture process. It fixes the random stream, waits for scene readiness, and advances the scene on Pulse’s 60 Hz clock. Keep the shot, input assets and camera schedule unchanged across versions. GPU particle order and encoded bytes can vary.
+`--check` loads every local catalog shot and captures its first three frames. `all` records the full [shot list](cinema/shots.json) in order. A single shot uses the same timing as the batch. The [director](cinema/director.js) runs only in the capture process. It fixes the random stream, waits for scene readiness, and advances the scene on Pulse’s 60 Hz clock. Keep the shot, input assets and camera schedule unchanged across versions. GPU particle order and encoded bytes can vary.
 
 Use the clean, silent 1920×1080 MP4s as Pulse trailer sources. `clips.json` lists verified shots in edit order with their action, frame count and hash. Keep The Relay’s accompanying credits and license with any edit. A failed batch leaves individual receipts but no completed clip list. The four externally hosted projects below need their own rigs.
 

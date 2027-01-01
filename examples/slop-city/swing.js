@@ -64,11 +64,13 @@ export class Swing {
     this.follow = [0, 0, 0, 0]
     this.rates = [0, 0, 0, 0]
     this.motion = new WebAssembly.Instance(module).exports
-    // Reserve one page beyond Blood's stack and data for this swing's lifetime.
-    this.ptr = this.motion.memory.grow(1) * 65536
-    this.state = new Float64Array(this.motion.memory.buffer, this.ptr, 30)
+    // Reserve two pages beyond Blood's stack and data for this swing's lifetime.
+    this.ptr = this.motion.memory.grow(2) * 65536
+    const { buffer } = this.motion.memory
+    this.state = new Float64Array(buffer, this.ptr, 48)
     this.state[26] = 1
-    this.rig = new Float32Array(this.motion.memory.buffer, this.ptr + this.state.byteLength, 56 * 12)
+    this.rig = new Float32Array(buffer, this.ptr + this.state.byteLength, 160 * 12)
+    this.cloth = new Float32Array(buffer, this.rig.byteOffset + this.rig.byteLength, 2000 * 9)
   }
   attach(steer) {
     const [x, y, z] = this.p
@@ -177,7 +179,10 @@ export class Swing {
     this.state.set(this.v, 3)
     this.state[9] = +!!this.anchor
     this.state[11] = this.time
-    const count = this.motion.pose(this.ptr, this.state.length, this.rig.byteOffset, this.rig.length)
+    const count = this.motion.pose(
+      this.ptr, this.state.length, this.rig.byteOffset, this.rig.length,
+      this.cloth.byteOffset, this.cloth.length,
+    )
     if (count < 0) throw Error('Invalid swing rig')
     return count
   }

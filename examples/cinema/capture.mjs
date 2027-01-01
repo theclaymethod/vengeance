@@ -16,14 +16,18 @@ const check = name === '--check'
 const ids = check || name === 'all' ? Object.keys(shots) : [name]
 if (!directory || extra.length || !ids.every(id => Object.hasOwn(shots,id)))
   throw Error('Usage: node examples/cinema/capture.mjs <all|--check|'+Object.keys(shots).join('|')+'> NEW_OUTPUT_DIR')
-for (const entry of await readdir(root+'examples',{withFileTypes:true})) {
-  if (!entry.isDirectory() || !await stat(root+'examples/'+entry.name+'/index.html').catch(()=>null)) continue
-  if (!catalog.some(p=>p.embed==='./examples/'+entry.name+'/') || !shots[entry.name])
-    throw Error('Missing catalog entry or shot for '+entry.name)
-}
+// The catalog defines the capture set. Archived scenes may still have an
+// index.html, but cannot enter batch captures through a stale alternate shot.
+const local = new Set()
 for (const piece of catalog.filter(p=>p.embed.startsWith('./examples/'))) {
-  if (piece.embed !== './examples/'+piece.id+'/' || !shots[piece.id]) throw Error('Unwired catalog scene '+piece.id)
+  if (piece.embed !== './examples/'+piece.id+'/' || shots[piece.id]?.[0] !== piece.id)
+    throw Error('Unwired catalog scene '+piece.id)
+  await stat(root+piece.embed+'index.html')
   await stat(root+piece.thumb)
+  local.add(piece.id)
+}
+for (const [shot,[scene]] of Object.entries(shots)) {
+  if (!local.has(scene)) throw Error('Unlisted scene '+scene+' in shot '+shot)
 }
 const out = resolve(directory)
 await mkdir(out,{recursive:true})

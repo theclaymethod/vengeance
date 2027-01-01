@@ -73,7 +73,8 @@
       color: var(--ink);
     }
     button:disabled { opacity: .55; cursor: default; }
-    #swing { min-width: 7.5em; margin-left: auto; }
+    #wing { margin-left: auto; }
+    #swing { min-width: 7.5em; }
     #action {
       min-width: 6em;
       background: white;
@@ -137,6 +138,7 @@
     }
     #pad { display: none; }
     #pad button { touch-action: none; }
+    #pad #flare[hidden] { display: none; }
     #unavailable {
       position: absolute;
       left: 50%;
@@ -178,7 +180,9 @@
     }
     @media (max-width: 560px) {
       h1 { display: none; }
-      #swing { margin-left: 0; margin-right: auto; }
+      #wing { margin-left: 0; }
+      #swing { min-width: 0; margin-right: auto; }
+      header button, summary { padding: 0 12px; white-space: nowrap; }
       #panel { max-height: 46dvh; }
     }
     @media (orientation: landscape) and (max-height: 540px) {
@@ -194,6 +198,7 @@
   <main hidden>
     <header>
       <h1>Slop City</h1>
+      <button id="wing">Wingsuit</button>
       <button id="swing">Swing</button>
       <button id="action">Drive</button>
       <details id="camera">
@@ -243,7 +248,8 @@
       <div id="pad">
         <button data-key="ArrowLeft" aria-label="Left">◀</button
         ><button data-key="ArrowRight" aria-label="Right">▶</button
-        ><button data-key="ArrowDown">Brake</button><button data-key="ArrowUp">Gas</button>
+        ><button data-key="ArrowUp" id="flare" hidden>Flare</button
+        ><button data-key="ArrowDown">Brake</button><button data-key="ArrowUp" id="gas">Gas</button>
       </div>
     </footer>
   </main>

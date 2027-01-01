@@ -1,5 +1,6 @@
 import { shutterControls } from './shutter.js'
 import { Swing, facades } from './swing.js'
+import { Wingsuit } from './wingsuit.js'
 import { Water, dt } from './water.js'
 import { extent } from './fleet.js'
 import { replan } from './urban.js'
@@ -77,13 +78,15 @@ class Drive {
     const { before, x, z, yaw, time, swing } = this
     before.instances.set(this.instances)
     Object.assign(before, { x, z, yaw, time })
-    before.swing = swing && { route: swing, p: [...swing.p], follow: [...swing.follow], time: swing.time }
+    before.swing = swing && {
+      route: swing, p: [...swing.p], follow: [...swing.follow], view: swing.view && [...swing.view], time: swing.time,
+    }
   }
   // Draw a pose between the last two steps. Water and collisions keep their own clock.
   present(mix, draw) {
     const { before, instances, x, z, yaw, time, swing } = this
     const blend = (a, b) => a + (b - a) * mix
-    const now = swing && { p: swing.p, follow: swing.follow, time: swing.time }
+    const now = swing && { p: swing.p, follow: swing.follow, view: swing.view, time: swing.time }
     if (mix < 1) {
       this.shown.set(instances)
       for (let i = 0; i < instances.length; i += 8) {
@@ -99,6 +102,7 @@ class Drive {
       if (swing && before.swing?.route === swing) {
         swing.p = swing.p.map((v, k) => blend(before.swing.p[k], v))
         swing.follow = swing.follow.map((v, k) => blend(before.swing.follow[k], v))
+        if (swing.view) swing.view = swing.view.map((v, k) => blend(before.swing.view[k], v))
         swing.time = blend(before.swing.time, swing.time)
       }
     }
@@ -259,11 +263,31 @@ async function run() {
     debt = 0
   const action = $('#action')
   const hint = $('#hint').textContent
-  const gas = $('[data-key="ArrowUp"]')
+  const flare = $('#flare')
+  const hints = {
+    swing: 'Hold Space to swing · Release to fly · A/D steer · S dive · W pump',
+    flight: 'Space jump · A/D bank · S dive · W flare · Space low down to web · R restart',
+  }
+  // The controls change when the glide hands over to the web line.
+  function controls() {
+    const kind = s.swing ? (s.swing.phase === 'flight' ? 'flight' : 'swing') : 'car'
+    if (kind === shownControls) return
+    shownControls = kind
+    const flying = kind === 'flight'
+    $('#swing').textContent = s.swing ? 'Back to car' : 'Swing'
+    $('#car').hidden = !!s.swing
+    gas.dataset.key = s.swing ? 'Space' : 'ArrowUp'
+    flare.hidden = !flying
+    brake.textContent = s.swing ? 'Dive' : 'Brake'
+    $('#hint').textContent = s.swing ? hints[kind] : hint
+  }
+  let shownControls
+  const gas = $('#gas')
   const brake = $('[data-key="ArrowDown"]')
   function swingMode(active) {
     keys.clear()
-    s.swing = active ? new Swing(s, walls, swingModule) : null
+    const Rig = active === 'wing' ? Wingsuit : Swing
+    s.swing = active ? new Rig(s, walls, swingModule) : null
     s.tick = Math.round(s.time / (active ? dt / 2 : dt))
     if (active) {
       s.speed = 0
@@ -271,16 +295,11 @@ async function run() {
     }
     s.finished = false
     s.remember()
-    $('#swing').textContent = active ? 'Back to car' : 'Swing'
-    $('#car').hidden = active
-    gas.dataset.key = active ? 'Space' : 'ArrowUp'
-    gas.textContent = active ? 'Web' : 'Gas'
-    brake.textContent = active ? 'Dive' : 'Brake'
-    $('#hint').textContent = active
-      ? 'Hold Space to swing · Release to fly · A/D steer · S dive · W pump'
-      : hint
+    shownControls = null
+    controls()
   }
-  function reset(mode, auto = true, swinging = !!s?.swing) {
+  const current = () => s?.swing && (s.swing.phase ? 'wing' : 'swing')
+  function reset(mode, auto = true, swinging = current()) {
     if (modes[mode]?.disabled) mode = modes.findIndex(b => !b.disabled)
     s = new Drive(carData, mode, auto)
     swingMode(swinging)
@@ -294,11 +313,14 @@ async function run() {
   }
   function show(mix = 1) {
     s.present(mix, draw)
+    controls()
+    const flying = s.swing?.phase === 'flight'
+    gas.textContent = !s.swing ? 'Gas' : flying && !s.swing.air ? 'Jump' : 'Web'
     if (s.swing) {
       $('output').value = Math.round(Math.hypot(...s.swing.v) * 3.6) + ' km/h'
       $('#distance').textContent = s.finished
         ? 'Finish'
-        : Math.ceil(endZ - s.swing.p[2]) + ' m left'
+        : flying ? Math.round(s.swing.p[1]) + ' m up' : Math.ceil(endZ - s.swing.p[2]) + ' m left'
       action.textContent = 'Replay'
       return
     }
@@ -311,9 +333,14 @@ async function run() {
     s.auto = false
   }
   modes.forEach((b, i) => (b.onclick = () => reset(i)))
+  $('#wing').onclick = () => {
+    reset(s.weather, true, 'wing')
+    show()
+    $('#wing').blur()
+  }
   $('#swing').onclick = () => {
     if (s.finished && !s.swing) reset(s.weather)
-    swingMode(!s.swing)
+    swingMode(s.swing ? null : 'swing')
     show()
     $('#swing').blur()
   }
@@ -346,7 +373,8 @@ async function run() {
       if (e.repeat) return
       if (!s.swing) $('#swing').click()
       if (s.finished) reset(s.weather)
-      s.swing.auto = false
+      if (s.swing.phase === 'flight') s.swing.jump()
+      else s.swing.auto = false
       keys.add('Space')
     }
     if (key(e).startsWith('Arrow')) {
@@ -371,7 +399,8 @@ async function run() {
       if (!s.swing) manual()
       if (s.swing && b.dataset.key === 'Space') {
         if (s.finished) reset(s.weather)
-        s.swing.auto = false
+        if (s.swing.phase === 'flight') s.swing.jump()
+        else s.swing.auto = false
       }
       keys.add(b.dataset.key)
     }
@@ -384,7 +413,11 @@ async function run() {
     })
   }
   const initial = { dry: 0, rain: 1, pool: 2, night: 3, fog: 4, neon: 5, noir: 6 }[options.get('road')]
-  reset(Number.isInteger(initial) ? initial : 5, true, options.has('swing'))
+  reset(
+    Number.isInteger(initial) ? initial : 5,
+    true,
+    options.has('wingsuit') ? 'wing' : options.has('swing') ? 'swing' : null,
+  )
   show()
   await device.queue.onSubmittedWorkDone()
   if (stopped) return

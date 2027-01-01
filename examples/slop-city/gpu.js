@@ -262,10 +262,12 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   }
   const boxes = layout(32, 'instance', 0, 'float32x3', 'float32x3', 'uint32x2')
   const body = layout(28, 'vertex', 3, 'float32x3', 'float32x3', 'float32')
-  const limbs = buffer(96 * 48, U.VERTEX)
+  const limbs = buffer(160 * 48, U.VERTEX)
+  const fabric = buffer(2000 * 36, U.VERTEX)
   const walkers = buffer(peopleBytes, U.VERTEX)
   const gaits = new Float32Array(peopleBytes / 4)
   const segment = layout(48, 'instance', 0, 'float32x4', 'float32x4', 'float32x4')
+  const panel = layout(36, 'vertex', 0, 'float32x3', 'float32x3', 'float32x3')
   const particles = layout(16, 'instance', 6, 'float32x4')
   const lightFormat = 'rgba16float'
   const over = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }
@@ -343,6 +345,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     return {
       uniform: buffer(64, U.UNIFORM),
       samples,
+      wing: pipe('membrane', [panel], id === 2 ? undefined : 'fabric', samples),
       fleet: pipe('hauler', [boxes], id === 2 ? undefined : 'livery', samples, id === 2 ? undefined : { mirrored: +(id === 1) }),
       hologram: id === 2 ? null : pipe('box', [boxes], 'hologram', samples, { mirrored: +(id === 1) }),
       steam: id === 0 ? pipe('vent', [layout(16, 'instance', 0, 'float32x4')], 'steam', samples) : null,
@@ -413,8 +416,9 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   }
   function bindPasses() {
     const signs = { buffer: cards[theme] }
-    passes.forEach(({ pipelines, uniform, storefronts, fleet, hologram, steam }, id) => {
+    passes.forEach(({ pipelines, uniform, storefronts, fleet, hologram, steam, wing }, id) => {
       const camera = { buffer: uniform }
+      passes[id].wingGroup = group(wing, { 0: camera })
       const signage = { 0: camera, 3: sampler, 26: street.createView() }
       passes[id].fleetGroup = group(fleet, id === 2 ? { 0: camera, 28: { buffer: parts } } : {
         ...signage, 4: shadow.createView(), 5: compare, 6: probes.createView(), 7: { buffer: weights }, 8: wrap,
@@ -458,6 +462,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           { binding: 35, resource: wallDepth },
         )
         if (!id && k === 4) entries.push({ binding: 9, resource: { buffer: traffic } })
+        // The sky also draws the distant streets, hazed with the shop glow.
+        if (id !== 2 && k === 2) entries.push({ binding: 3, resource: sampler }, { binding: 26, resource: street.createView() })
         const tree = k === pipelines.length - 3 || k === pipelines.length - 2
         if (tree && (id !== 2 || k === pipelines.length - 2)) {
           entries.push({ binding: 20, resource: leafView }, { binding: 21, resource: leafFilter })
@@ -508,6 +514,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     }
     const segments = swing?.pose() || 0
     if (segments) q.writeBuffer(limbs, 0, swing.rig, 0, segments * 12)
+    const panels = segments ? swing.state[40] : 0
+    if (panels) q.writeBuffer(fabric, 0, swing.cloth, 0, panels * 9)
+    // The drop sees the whole city, so distant planting stays in the frame.
+    const aerialView = swing && swing.p[1] > 45
     const strides = s.probe ? 0 : posePeople(gaits, s.time, swing ? swing.p[2] - 8 : s.z - 10)
     if (strides) q.writeBuffer(walkers, 0, gaits, 0, strides * 12)
     let hero = 0
@@ -541,7 +551,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     }
     const encoder = device.createCommandEncoder()
     for (const id of s.mode ? [2, 1, 0] : [2, 0]) {
-      const { pipelines, groups, uniform, storefronts, storefrontGroups, fleet, fleetGroup, hologram, hologramGroup, steam, steamGroup } = passes[id]
+      const { pipelines, groups, uniform, storefronts, storefrontGroups, fleet, fleetGroup, hologram, hologramGroup, steam, steamGroup, wing, wingGroup } = passes[id]
       const follow = width < height ? 9 : 7.4
       uniforms.set([
         s.x - s.yaw * 3,
@@ -584,9 +594,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         const rise = 1.17 + lift
         // Leave from the driving camera, keep its momentum for a beat and let
         // the swinger pull away before the follow camera takes over.
-        const t = Math.min(1, swing.time / 1.1)
+        const since = swing.view ? 2 : swing.time
+        const t = Math.min(1, since / 1.1)
         const blend = t * t * (3 - 2 * t)
-        const lag = swing.time * Math.exp(-5 * swing.time)
+        const lag = since * Math.exp(-5 * since)
         const mix = (a, b) => a + (b - a) * blend
         uniforms.set([
           x + mix(uniforms[0] - s.x, -trail),
@@ -597,6 +608,15 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         uniforms[5] = mix(uniforms[5], (width < height ? 1.14 : 1.58) * (staged ? 1.12 : 1) * (1 - 0.17 * zoom))
         uniforms[14] = mix(uniforms[14] || Math.atan2(0.089, 0.996), Math.atan2(rise, distance) - 0.103)
         uniforms[15] = mix(uniforms[15], roll)
+        // Glide camera, easing into the swing camera after the catch.
+        const shot = swing.camera?.(width < height, reducedMotion.matches)
+        if (shot) {
+          const { weight, eye, yaw, lens, pitch, roll } = shot
+          const to = [...eye, uniforms[3], yaw, lens]
+          for (const k of [0, 1, 2, 4, 5]) uniforms[k] += (to[k] - uniforms[k]) * weight
+          uniforms[14] += (pitch - uniforms[14]) * weight
+          uniforms[15] += (roll - uniforms[15]) * weight
+        }
       }
       if (s.probe) {
         uniforms.set([0, 1.4, s.probe.z, 1, s.probe.yaw, 1])
@@ -659,7 +679,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           if (first < last) pass.drawIndexed(36, last - first, 0, 0, first)
         }
       }
-      const runs = visibleTrees(ranges, uniforms, districtMesh && !s.probe ? [170, 60][id] : Infinity)
+      const runs = visibleTrees(ranges, uniforms, districtMesh && !s.probe && !aerialView ? [170, 60][id] : Infinity)
       use(pipelines.length - 3)
       pass.setVertexBuffer(0, branches)
       for (const { start, end } of runs) pass.draw(42, end.branch - start.branch, 0, start.branch)
@@ -711,6 +731,12 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         if (!n) continue
         pass.setVertexBuffer(0, rig)
         pass.draw(12 * 7 * 6, n)
+      }
+      if (panels) {
+        pass.setPipeline(wing)
+        pass.setBindGroup(0, wingGroup)
+        pass.setVertexBuffer(0, fabric)
+        pass.draw(panels)
       }
       // Sky last, so only open sky pays for clouds and the moon.
       if (id !== 2) {

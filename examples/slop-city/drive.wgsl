@@ -408,6 +408,21 @@ fn moonlitSky(dir:vec3f,base:vec3f,pixel:f32)->vec3f {
  let disc=1.-smoothstep(moonRadius-pixel*.5,moonRadius+pixel*.5,apart);
  return air+moonlight()*18.*exp(-depth)*disc;
 }
+fn sprawl(p:vec3f,footprint:f32)->vec3f {
+ let block=p.xz/vec2f(54.,61.);
+ let street=abs(fract(block+.5)-.5)*vec2f(54.,61.);
+ let soft=max(1.,footprint*.7);
+ let road=1.-smoothstep(7.-soft,7.+soft,min(street.x,street.y));
+ let cell=floor(p.xz/7.);
+ let lit=step(.86,hash(cell))*(1.-smoothstep(3.,14.,footprint));
+ let roof=hash(floor(block)+17.);
+ let night=c.params.z>=5. || c.params.z==3.;
+ var base=select(vec3f(.17,.165,.15),vec3f(.014,.019,.027),night)*(.6+.8*roof);
+ base=mix(base,select(vec3f(.09,.09,.095),vec3f(.028,.024,.022),night),road);
+ // Far windows average into a glow before they can shimmer.
+ let glow=select(vec3f(0.),vec3f(1.,.55,.23),night)*(lit*.5*(1.-road)+road*.045+.012*smoothstep(3.,14.,footprint));
+ return aerial(base+glow,p);
+}
 @fragment fn horizon(@builtin(position) p:vec4f)->@location(0) vec4f{
  let ndc=1.-2.*p.xy/c.screen.xy;
  if(clearSky() || c.params.z>=5.){
@@ -415,8 +430,14 @@ fn moonlitSky(dir:vec3f,base:vec3f,pixel:f32)->vec3f {
   let uv=p.xy*select(1.,2.,c.params.w==1.)/c.screen.xy;
   let dir=pixelRay(vec2f(2.*uv.x-1.,1.-2.*uv.y));
   var air=airlight(dir);
-  if(c.params.z>=5.){air=moonlitSky(dir,air,length(vec2f(length(dpdx(dir)),length(dpdy(dir))))*.7);}
-  return vec4f(develop(air,dir),1.);
+  let spread=length(vec2f(length(dpdx(dir)),length(dpdy(dir))));
+  if(c.params.z>=5.){air=moonlitSky(dir,air,spread*.7);}
+  let open=vec4f(develop(air,dir),1.);
+  // From the drop the packed city ends inside the view. Carry its streets on to the haze.
+  let high=smoothstep(30.,70.,c.eye.y)*f32(c.clock.y<=0. && c.params.w==0.);
+  if(high<=0. || dir.y>-.015){return open;}
+  let range=(c.eye.y+3.4)/-dir.y;
+  return vec4f(mix(open.rgb,sprawl(c.eye.xyz+dir*range,range*spread/-dir.y),high*smoothstep(.015,.07,-dir.y)),1.);
  }
  var height=.46-p.y/c.screen.y;
  if(c.clock.y>0.){height=select(ndc.y,1.,c.clock.y==2.)/length(vec3f(ndc,1.));}
@@ -2511,6 +2532,40 @@ struct Limb {
   return vec4f(o.color*(vec3f(.46,.5,.57)+.14*n.y+vec3f(.72,.56,.37)*key)+vec3f(.44,.31,.17)*rim*(.4+.6*key),o.solid);
  }
  return vec4f(select(o.color*lit+vec3f(.22,.28,.31)*rim,o.color,o.color.x>1.),o.solid);
+}
+
+// Wing fabric and the jump plane's flat surfaces, triangles written by swing/motion.blood.
+struct Fabric {
+ @builtin(position) pos:vec4f,
+ @location(0) normal:vec3f,
+ @location(1) color:vec3f,
+ @location(2) world:vec3f,
+}
+@vertex fn membrane(@location(0) p:vec3f,@location(1) normal:vec3f,@location(2) color:vec3f)->Fabric {
+ var o:Fabric;
+ o.pos=project(p);
+ o.normal=normal;
+ o.color=color;
+ o.world=p;
+ return o;
+}
+@fragment fn fabric(o:Fabric)->@location(0) vec4f {
+ let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.);
+ let view=normalize(eye-o.world);
+ var n=normalize(o.normal);
+ if(dot(n,view)<0.){n=-n;}
+ let key=max(0.,dot(n,sunDir()));
+ let rim=pow(1.-saturate(dot(n,view)),3.);
+ // Ripstop weave, fading out before it can shimmer.
+ let weave=1.+.07*sin(o.world.x*90.)*sin(o.world.z*90.)*(1.-smoothstep(3.,9.,distance(eye,o.world)));
+ if(c.params.z>=5.){
+  let noir=c.params.z==6.;
+  let value=dot(o.color,vec3f(.3,.59,.11));
+  let cloth=mix(vec3f(value),o.color,select(.72,.5,noir))*(.2+.24*max(0.,n.y)+.3*key)*weave;
+  let edge=select(vec3f(.34,.24,.2),vec3f(.4,.26,.14),noir)*rim+o.color*.06;
+  return vec4f(exposed(cloth+edge),0.);
+ }
+ return vec4f(o.color*(vec3f(.46,.5,.57)+.14*n.y+vec3f(.72,.56,.37)*key)*weave,0.);
 }
 
 // The MSAA resolve carries rig coverage in inverse alpha. Exclude those

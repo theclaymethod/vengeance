@@ -24,6 +24,7 @@
     'sdf-singularity': () => window.race,
     'slop-city': () => window.drive,
     swing: () => window.drive,
+    wingsuit: () => window.drive,
     'spectral-glass': () => window.scene,
     statue: () => window.__ready,
     'the-relay': () => window.__RELAY_CONTROL__,
@@ -72,7 +73,7 @@
         $('#elevation').value = 18 + 32 * Math.sin(Math.PI * u)
         $('.controls').dispatchEvent(new Event('input'))
         break
-      case 'slop-city': case 'swing':
+      case 'slop-city': case 'swing': case 'wingsuit':
         if (frame && (drive.state.swing || frame % 2 === 0)) drive.state.step()
         drive.show()
         break

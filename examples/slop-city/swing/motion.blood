@@ -1,7 +1,9 @@
 // Shared f64 lanes: position 0..2, velocity 3..5, anchor 6..8, active 9,
 // side 10, clock 11, length 12, age 13, steering 14, tension 15, reach 16..18,
 // reach blend 19, bank/pitch/leg sweep and rates 20..25, somersault phase 26,
-// cable load in local g 27, bottom compression 28, launch extension 29.
+// cable load in local g 27, bottom compression 28, launch extension 29,
+// wingsuit blend 30, flight clock 31, time since the jump 32, dive 33, flare 34,
+// heading 35, plane origin 36..38, wing bank 39, fabric vertex count 40.
 fn vector(a: [f64], i: u64) -> math.DVec3 {
     math.DVec3.new(a[i], a[i + 1], a[i + 2])
 }
@@ -22,6 +24,8 @@ pub fn advance(mut a: [f64], h: f64, steer: f64, pump: f64, dive: f64, hold: f64
         a[26] = 0.0
     }
     a[26] = std.num.min(1.0, a[26] + h / 0.61)
+    // Zip the wings shut while the body swings upright.
+    a[30] = std.num.max(0.0, a[30] - h / 0.75)
     let held = attached && hold > 0.0
     a[14] += (steer - a[14]) * (1.0 - std.f64.exp(-11.0 * h))
     let edge = std.num.max(0.0, p.x.abs() - 5.0)
@@ -82,6 +86,201 @@ pub fn advance(mut a: [f64], h: f64, steer: f64, pump: f64, dive: f64, hold: f64
     if release { 1 } else { 0 }
 }
 
+fn ease(x: f64) -> f64 {
+    let t = std.num.clamp(x, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn blend(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+// Where the glide hands over to the web line, and how low it arrives.
+fn entry() -> math.DVec3 { math.DVec3.new(0.0, 23.0, -440.0) }
+
+// Returns 1 once the flier is ready to catch the first line.
+@export("glide")
+pub fn glide(mut a: [f64], h: f64, steer: f64, dive: f64, flare: f64, jump: f64) -> i32 {
+    if a.len() < 48 { return -1 }
+    a[31] += h
+    a[14] += (steer - a[14]) * (1.0 - std.f64.exp(-7.0 * h))
+    a[33] += (dive - a[33]) * (1.0 - std.f64.exp(-5.0 * h))
+    a[34] += (flare - a[34]) * (1.0 - std.f64.exp(-5.0 * h))
+    if a[32] <= 0.0 {
+        if jump == 0.0 && a[31] < 2.0 {
+            a[0] = a[36]
+            a[1] = a[37]
+            a[2] = a[38] + 52.0 * a[31]
+            a[3] = 0.0
+            a[4] = 0.0
+            a[5] = 52.0
+            return 0
+        }
+        a[3] = -3.5
+        a[4] = 1.5
+        a[5] = 46.0
+    }
+    a[32] += h
+    let open = ease((a[32] - 0.35) / 0.9)
+    let goal = entry()
+    let left = goal.z - a[2]
+    let near = ease(1.0 - left / 250.0)
+    // The flight lane narrows into the street as the ground comes up.
+    let half = 5.0 + std.num.max(0.0, a[1] - 30.0) * 0.45
+    let side = if a[0] > 0.0 { -1.0 } else { 1.0 }
+    let fence = side * std.num.clamp((a[0].abs() - half * 0.6) / half, 0.0, 1.0)
+    let aim = std.f64.atan2(-a[0], std.num.max(45.0, left))
+    let turn = blend(a[14] * 0.66 * (1.0 - near * 0.7) + fence * 0.55, aim + a[14] * 0.12, near * near)
+    a[35] += (turn - a[35]) * (1.0 - std.f64.exp(-2.4 * h))
+    let lean = std.num.clamp(a[14] * 0.78 + (turn - a[35]) * 1.5, -1.05, 1.05)
+    a[39] += (lean - a[39]) * (1.0 - std.f64.exp(-6.0 * h))
+    let u = std.f64.sqrt(a[3] * a[3] + a[5] * a[5])
+    let cruise = blend(37.0 + 13.0 * a[33] - 13.0 * a[34], 31.0, near * near)
+    u += (cruise - u) * (1.0 - std.f64.exp(-0.8 * h))
+    // Sink that would land on the entry point, loosened while it is far away.
+    let needed = (a[1] - goal.y) / std.num.max(0.75, left / u)
+    let natural = 14.0 + 24.0 * a[33] - 9.0 * a[34]
+    let sink = std.num.clamp(blend(natural + (needed - natural) * 0.35, needed, near), 0.0, 44.0)
+    let fall = std.num.clamp((-sink - a[4]) * (0.6 + 2.0 * open), -18.0, 30.0)
+    a[4] += blend(-14.0, fall, open) * h
+    if left > 35.0 && a[1] < goal.y + 9.0 {
+        a[4] = std.num.max(a[4], (goal.y - a[1]) * 0.6)
+    }
+    a[3] = u * std.f64.sin(a[35])
+    a[5] = u * std.f64.cos(a[35])
+    for i in 0..3 { a[i] += a[i + 3] * h }
+    let wall = if a[1] < 42.0 { 7.5 } else { half * 1.7 }
+    if a[0].abs() > wall {
+        a[0] = std.num.clamp(a[0], -wall, wall)
+        a[35] *= 0.9
+    }
+    let caught = jump > 0.0 && left < 60.0 && a[1] < goal.y + 12.0
+    if left <= 0.0 || caught { 1 } else { 0 }
+}
+
+// A billowed fabric sheet stretched between two three-point edges.
+struct Sheet {
+    a0: math.DVec3,
+    a1: math.DVec3,
+    a2: math.DVec3,
+    b0: math.DVec3,
+    b1: math.DVec3,
+    b2: math.DVec3,
+    back: math.DVec3,
+    bulge: f64,
+    phase: f64,
+    scallop: f64
+}
+
+fn along(a: math.DVec3, b: math.DVec3, c: math.DVec3, t: f64) -> math.DVec3 {
+    if t < 0.5 { a.lerp(b, t * 2.0) } else { b.lerp(c, t * 2.0 - 1.0) }
+}
+
+fn Sheet.at(s: Sheet, u: f64, v: f64) -> math.DVec3 {
+    let arc = std.f64.sin(3.14159265 * u)
+    let t = v - s.scallop * arc * v * v
+    let puff = s.bulge * arc * std.f64.sin(2.7 * v)
+    let flutter = 0.012 * s.bulge * 14.0 * v * v * std.f64.sin(s.phase - 11.0 * u - 8.0 * v)
+    along(s.a0, s.a1, s.a2, t).lerp(along(s.b0, s.b1, s.b2, t), u).add(s.back.scale(puff + flutter))
+}
+
+fn vertex(mut out: [f32], mut n: u64, p: math.DVec3, normal: math.DVec3, color: math.Vec3) {
+    if n + 9 > out.len() { return }
+    out[n] = p.x.to_f32()
+    out[n + 1] = p.y.to_f32()
+    out[n + 2] = p.z.to_f32()
+    out[n + 3] = normal.x.to_f32()
+    out[n + 4] = normal.y.to_f32()
+    out[n + 5] = normal.z.to_f32()
+    out[n + 6] = color.x
+    out[n + 7] = color.y
+    out[n + 8] = color.z
+    n += 9
+}
+
+fn quad(mut out: [f32], mut n: u64, a: math.DVec3, b: math.DVec3, c: math.DVec3, d: math.DVec3, color: math.Vec3) {
+    let normal = c.sub(a).cross(d.sub(b)).normalize_or_zero()
+    vertex(mut out, mut n, a, normal, color)
+    vertex(mut out, mut n, b, normal, color)
+    vertex(mut out, mut n, c, normal, color)
+    vertex(mut out, mut n, a, normal, color)
+    vertex(mut out, mut n, c, normal, color)
+    vertex(mut out, mut n, d, normal, color)
+}
+
+fn corner(mut out: [f32], mut n: u64, s: Sheet, u: f64, v: f64, color: math.Vec3) {
+    let p = s.at(u, v)
+    let du = s.at(u + 0.03, v).sub(s.at(u - 0.03, v))
+    let dv = s.at(u, v + 0.03).sub(s.at(u, v - 0.03))
+    vertex(mut out, mut n, p, du.cross(dv).normalize_or_zero(), color)
+}
+
+// Arm wings carry a bright leading edge on side b. The tail wing on both.
+fn sheet(mut out: [f32], mut n: u64, s: Sheet, arm: bool) {
+    let dark = math.Vec3.new(0.07, 0.2, 0.36)
+    let copper = math.Vec3.new(1.0, 0.38, 0.05)
+    let teal = math.Vec3.new(0.02, 0.72, 0.74)
+    let shell = math.Vec3.new(0.83, 0.91, 0.91)
+    for i in 0..8 {
+        let u0 = i.to_f64() / 8.0
+        let u1 = (i + 1).to_f64() / 8.0
+        let edge = if arm { i == 4 || i == 5 } else { i == 0 || i == 7 }
+        for j in 0..10 {
+            let v0 = j.to_f64() / 10.0
+            let v1 = (j + 1).to_f64() / 10.0
+            let color = if edge { copper } else if j == 9 { teal } else if j == 8 { shell } else { dark }
+            corner(mut out, mut n, s, u0, v0, color)
+            corner(mut out, mut n, s, u1, v0, color)
+            corner(mut out, mut n, s, u1, v1, color)
+            corner(mut out, mut n, s, u0, v0, color)
+            corner(mut out, mut n, s, u1, v1, color)
+            corner(mut out, mut n, s, u0, v1, color)
+        }
+    }
+}
+
+// An original twin-engine jump plane. Its open door sits beside the flier.
+fn plane(a: [f64], mut out: [f32], mut i: u64, mut cloth: [f32], mut n: u64) {
+    let t = a[31]
+    let gone = a[32]
+    let c = math.DVec3.new(a[36] + 1.55 + 2.4 * gone * gone, a[37] + 0.25 + 0.7 * gone * gone, a[38] + 52.0 * t)
+    let bank = std.num.min(0.5, gone * 0.22)
+    let (sb, cb) = std.f64.sin_cos(bank)
+    let f = Frame { p: c, right: math.DVec3.new(cb, -sb, 0.0), up: math.DVec3.new(sb, cb, 0.0), forward: math.DVec3.new(0.0, 0.0, 1.0) }
+    let paint = math.Vec3.new(0.62, 0.68, 0.72)
+    let stripe = math.Vec3.new(0.95, 0.3, 0.05)
+    let black = math.Vec3.new(0.02, 0.03, 0.045)
+    let glass = math.Vec3.new(0.16, 0.34, 0.46)
+    bone(mut out, mut i, f.at(0.0, 0.0, -2.6), f.at(0.0, 0.0, 2.8), 1.18, 1.18, paint)
+    bone(mut out, mut i, f.at(0.0, 0.0, 2.8), f.at(0.0, -0.22, 5.3), 1.18, 0.46, paint)
+    bone(mut out, mut i, f.at(0.0, 0.0, -2.6), f.at(0.0, 0.52, -7.6), 1.18, 0.24, paint)
+    bone(mut out, mut i, f.at(0.0, 0.3, 3.4), f.at(0.0, 0.16, 4.35), 0.9, 0.62, glass)
+    for s in 0..2 {
+        let k: f64 = if s == 0 { -1.0 } else { 1.0 }
+        bone(mut out, mut i, f.at(k * 1.15, -0.42, -2.5), f.at(k * 1.15, -0.42, 3.0), 0.075, 0.075, stripe)
+        for w in 0..3 {
+            let z = 1.25 + 0.72 * w.to_f64()
+            bone(mut out, mut i, f.at(k * 1.08, 0.38, z), f.at(k * 1.08, 0.38, z + 0.2), 0.16, 0.16, glass)
+        }
+        bone(mut out, mut i, f.at(k * 3.3, 1.02, -0.4), f.at(k * 3.3, 1.02, 2.0), 0.47, 0.34, paint)
+        for blade in 0..3 {
+            let spin = t * 43.0 + 2.0943951 * blade.to_f64()
+            let (ss, cs) = std.f64.sin_cos(spin)
+            bone(mut out, mut i, f.at(k * 3.3, 1.02, 2.4), f.at(k * 3.3 + cs * 1.15, 1.02 + ss * 1.15, 2.4), 0.07, 0.035, black)
+        }
+        let lamp = if s == 0 { math.Vec3.new(3.2, 0.12, 0.08) } else { math.Vec3.new(0.1, 2.8, 0.7) }
+        bone(mut out, mut i, f.at(k * 8.55, 1.34, 0.4), f.at(k * 8.55, 1.34, 0.6), 0.09, 0.09, lamp)
+        quad(mut cloth, mut n, f.at(k * 0.2, 1.3, 1.5), f.at(k * 8.6, 1.36, 0.95), f.at(k * 8.6, 1.34, -0.1), f.at(k * 0.2, 1.24, -0.6), paint)
+        quad(mut cloth, mut n, f.at(k * 6.6, 1.37, 1.06), f.at(k * 8.6, 1.37, 0.94), f.at(k * 8.6, 1.35, -0.08), f.at(k * 6.6, 1.34, -0.22), stripe)
+        quad(mut cloth, mut n, f.at(k * 0.2, 0.52, -6.3), f.at(k * 3.4, 0.56, -7.1), f.at(k * 3.4, 0.56, -7.8), f.at(k * 0.2, 0.52, -7.7), paint)
+    }
+    quad(mut cloth, mut n, f.at(0.0, 0.6, -5.6), f.at(0.0, 3.3, -7.5), f.at(0.0, 3.3, -8.3), f.at(0.0, 0.6, -7.9), stripe)
+    // The open jump door and its lit sill.
+    quad(mut cloth, mut n, f.at(-1.2, -0.72, -0.95), f.at(-1.2, 0.72, -0.95), f.at(-1.2, 0.72, 0.65), f.at(-1.2, -0.72, 0.65), black)
+    for z in [-1.0f64, 0.7] {
+        bone(mut out, mut i, f.at(-1.2, -0.74, z), f.at(-1.2, 0.74, z), 0.055, 0.055, stripe)
+    }
+    bone(mut out, mut i, f.at(-1.22, -0.78, -0.95), f.at(-1.22, -0.78, 0.65), 0.06, 0.06, math.Vec3.new(2.4, 1.5, 0.5))
+}
+
 struct Frame {
     p: math.DVec3,
     right: math.DVec3,
@@ -119,9 +318,16 @@ fn bone(mut out: [f32], mut i: u64, a: math.DVec3, b: math.DVec3, r: f32, tip: f
 
 // Write the renderer's tapered capsule stream directly into WASM memory.
 @export("pose")
-pub fn pose(a: [f64], mut out: [f32]) -> i32 {
-    if a.len() < 30 || out.len() < 56 * 12 { return -1 }
+pub fn pose(mut a: [f64], mut out: [f32], mut cloth: [f32]) -> i32 {
+    if a.len() < 48 || out.len() < 160 * 12 { return -1 }
     let i: u64 = 0
+    let n: u64 = 0
+    let morph = ease(a[30])
+    // Leaving the door: a crouch unfolds into the flying shape.
+    let exit = ease(a[32] / 0.75)
+    let inflate = ease((a[32] - 0.25) / 0.9) * ease(a[30] * 1.2 - 0.1)
+    let dive = a[33]
+    let flare = a[34]
     let p = vector(a, 0)
     let v = vector(a, 3)
     let dark = math.Vec3.new(0.052, 0.09, 0.14)
@@ -142,7 +348,33 @@ pub fn pose(a: [f64], mut out: [f32]) -> i32 {
     let up = math.DVec3.new(a[20] * cy + sa * sy, ca, sa * cy - a[20] * sy).normalize_or_zero()
     let right = up.cross(math.DVec3.new(ca * sy, -sa, ca * cy)).normalize_or_zero()
     let forward = right.cross(up)
+    // Prone along the flight path, chest to the ground, rolled into the turn.
+    let path = std.f64.atan2(-v.y, std.f64.sqrt(v.x * v.x + v.z * v.z))
+    let nose = path * 0.72 - 0.04 - 0.34 * flare + 0.16 * dive
+    let (sn, cn) = std.f64.sin_cos(nose)
+    let (sh, ch) = std.f64.sin_cos(a[35])
+    let head = math.DVec3.new(cn * sh, -sn, cn * ch)
+    let down = math.DVec3.new(0.0, -1.0, 0.0)
+    let chest = down.sub(head.scale(down.dot(head))).normalize_or_zero()
+    let across = head.cross(chest).normalize_or_zero()
+    let (sb, cb) = std.f64.sin_cos(a[39])
+    let belly = chest.scale(cb).sub(across.scale(sb))
+    // In the doorway the flier stands side on, facing out.
+    let stand = math.DVec3.new(-0.24, 0.9, 0.36).normalize_or_zero()
+    let out_door = math.DVec3.new(-0.94, -0.2, 0.1).normalize_or_zero()
+    let spine = stand.lerp(head, exit).normalize_or_zero()
+    let front = out_door.lerp(belly, exit)
+    let wing_front = front.sub(spine.scale(front.dot(spine))).normalize_or_zero()
+    let wing = Frame { p, right: spine.cross(wing_front).normalize_or_zero(), up: spine, forward: wing_front }
+    if morph > 0.0 {
+        up = up.lerp(wing.up, morph).normalize_or_zero()
+        let face = forward.lerp(wing.forward, morph)
+        forward = face.sub(up.scale(face.dot(up))).normalize_or_zero()
+        right = up.cross(forward).normalize_or_zero()
+    }
     let f = Frame { p, right, up, forward }
+    let back = forward.scale(-1.0)
+    let left_leg = [p, p, p]
     bone(mut out, mut i, f.at(0.0, -0.12, 0.0), f.at(0.0, 0.32, 0.0), 0.135, 0.208, dark)
     bone(mut out, mut i, f.at(0.0, 0.16, -0.035), f.at(0.0, 0.35, -0.03), 0.153, 0.195, teal)
     bone(mut out, mut i, f.at(0.0, 0.4, 0.0), f.at(0.0, 0.57, 0.04), 0.09, 0.078, dark)
@@ -164,6 +396,13 @@ pub fn pose(a: [f64], mut out: [f32]) -> i32 {
         bone(mut out, mut i, f.at(s * 0.129, 0.58, 0.043), f.at(s * 0.136, 0.65, 0.048), 0.033, 0.035, teal)
         bone(mut out, mut i, f.at(s * 0.11, -0.107, 0.0), f.at(s * 0.144, 0.055, 0.0), 0.045, 0.031, copper)
         let shoulder = f.at(0.221 * s, 0.35, 0.0)
+        // Hands: on the door frame, then spread, swept back to dive, forward to flare.
+        let reach = math.DVec3.new(s * (0.76 - 0.2 * dive + 0.05 * flare), 0.05 - 0.2 * dive + 0.22 * flare, -0.02 + 0.07 * flare)
+        let grab = math.DVec3.new(s * 0.34, 0.5, 0.34)
+        let spot = grab.lerp(reach, exit)
+        let flap = 0.012 * std.f64.sin(a[11] * 23.0 + s * 1.7) * exit
+        let wing_hand = f.at(spot.x, spot.y, spot.z + flap)
+        let wing_elbow = shoulder.lerp(wing_hand, 0.5).add(f.up.scale(0.04 + 0.06 * (1.0 - exit)))
         let near = a[10] == s
         let lift = if near { a[19] } else { 0.0 }
         let spread = 0.61 - 0.28 * run - 0.25 * curl + 0.23 * fall - 0.21 * brace
@@ -177,13 +416,17 @@ pub fn pose(a: [f64], mut out: [f32]) -> i32 {
             hand = shoulder.add(hand.sub(shoulder).normalize_or_zero().scale(0.669))
         }
         let elbow = joint(shoulder, hand, f.at(s * 0.4, -0.45, -1.0).sub(p), 0.335)
+        if morph > 0.0 {
+            hand = hand.lerp(wing_hand, morph)
+            elbow = elbow.lerp(wing_elbow, morph)
+        }
         bone(mut out, mut i, shoulder, elbow, 0.092, 0.062, dark)
         bone(mut out, mut i, shoulder, shoulder.lerp(elbow, 0.35), 0.103, 0.09, shell)
         bone(mut out, mut i, elbow, hand, 0.078, 0.043, teal)
         bone(mut out, mut i, hand.lerp(elbow, 0.36), hand, 0.066, 0.05, copper)
         bone(mut out, mut i, hand, elbow.lerp(hand, 1.28), 0.055, 0.044, dark)
         bone(mut out, mut i, f.at(0.155 * s, 0.404, -0.172), f.at(0.012 * s, 0.22, -0.227), 0.025, 0.019, shell)
-        if a[9] > 0.0 && near {
+        if a[9] > 0.0 && near && morph < 0.35 {
             // The line bows during reach and straightens as the first load arrives.
             let anchor = vector(a, 6)
             let slack = std.num.max(0.0, 1.0 - a[15] * 3.5)
@@ -207,13 +450,46 @@ pub fn pose(a: [f64], mut out: [f32]) -> i32 {
             foot = hip.add(foot.sub(hip).normalize_or_zero().scale(0.92))
         }
         let knee = joint(hip, foot, forward.add(right.scale(s * 0.28)), 0.461)
-        let toe = foot.add(forward.scale(0.18))
-        let sole = up.scale(-0.05)
+        if morph > 0.0 {
+            let stance = math.DVec3.new(s * 0.17, -0.34, 0.36).lerp(math.DVec3.new(s * (0.19 - 0.07 * dive), -0.5, 0.01), exit)
+            let sole_at = math.DVec3.new(s * 0.15, -0.74, 0.1).lerp(math.DVec3.new(s * (0.31 - 0.14 * dive), -0.93, -0.03 - 0.1 * flare), exit)
+            knee = knee.lerp(f.at(stance.x, stance.y, stance.z), morph)
+            foot = foot.lerp(f.at(sole_at.x, sole_at.y, sole_at.z), morph)
+        }
+        let toe = foot.add(forward.scale(0.18).lerp(up.scale(-0.18), morph))
+        let sole = up.scale(-0.05).lerp(forward.scale(-0.05), morph)
+        if inflate > 0.02 {
+            let waist = f.at(s * 0.12, 0.08, 0.0)
+            let thigh = hip.lerp(knee, 0.94).add(f.right.scale(s * 0.05))
+            let tip = hand.add(hand.sub(elbow).scale(0.75 * inflate))
+            // The trailing edge draws back into the arm as the wing zips shut.
+            sheet(mut cloth, mut n, Sheet {
+                a0: shoulder,
+                a1: shoulder.lerp(waist, inflate).lerp(shoulder.lerp(elbow, 0.6), 1.0 - inflate),
+                a2: hand.lerp(thigh, inflate),
+                b0: shoulder, b1: elbow, b2: tip,
+                back, bulge: 0.085 * inflate, phase: a[11] * 31.0 + s, scallop: 0.07 * inflate
+            }, true)
+            if k == 0 {
+                left_leg = [hip, knee, foot]
+            } else {
+                let lo = left_leg[0]
+                let mid = left_leg[1]
+                let end = left_leg[2]
+                sheet(mut cloth, mut n, Sheet {
+                    a0: lo, a1: mid.lerp(knee, 0.5 - 0.5 * inflate), a2: end.lerp(foot, 0.5 - 0.5 * inflate),
+                    b0: hip, b1: knee.lerp(mid, 0.5 - 0.5 * inflate), b2: foot.lerp(end, 0.5 - 0.5 * inflate),
+                    back, bulge: 0.055 * inflate, phase: a[11] * 27.0, scallop: 0.16
+                }, false)
+            }
+        }
         bone(mut out, mut i, hip, knee, 0.112, 0.076, dark)
         bone(mut out, mut i, knee, foot, 0.089, 0.052, teal)
         bone(mut out, mut i, knee, knee.lerp(foot, 0.28), 0.091, 0.085, shell)
         bone(mut out, mut i, foot, toe, 0.073, 0.055, dark)
         bone(mut out, mut i, foot.add(sole), toe.add(sole), 0.034, 0.025, copper)
     }
+    if a[30] >= 1.0 && a[31] < 8.0 { plane(a, mut out, mut i, mut cloth, mut n) }
+    a[40] = (n / 9).to_f64()
     (i / 12).to_i32()
 }

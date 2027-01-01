@@ -34,6 +34,10 @@ Shops, a cinema, a hotel, the terminal, kiosks and bus shelters line the route. 
 
 Choose **Swing** to launch from the car and automatically chain lines between building façades. Hold **Space** (touch **Web**) to take over, release to coast and tuck, and hold again to catch the next wall. A/D steer, W pumps and S dives. **Back to car** returns to the parked vehicle. Use `?swing` to start in the air.
 
+Choose **Wingsuit** (`?wingsuit`) to start in the door of a jump plane 262 m up. Space (touch **Jump**) leaves early, otherwise you go after two seconds. A/D bank, S dives for speed and W flares to slow the sink. Steer nothing and it flies two wide turns, dives and flares on its own. Inside the street, about 23 m up, the wings zip shut and the first web line catches with the same position and velocity. Once low and close you can press Space to catch early. If you hold Dive through the catch, release it and press again to dive out of the swing. R or the **Wingsuit** button drops again.
+
+The glide is guided. The flight lane narrows into the avenue as you descend, and the sink rate is steered to arrive at the entry point, so dive and flare change speed and timing more than the destination. There is no building collision on the way down. [Blood](swing/motion.blood) owns the flight, the blend into the swing pose, the billowed wing fabric and the plane. [wingsuit.js](wingsuit.js) holds the inputs, the scripted line and the camera. Above 30 m the sky pass continues the streets past the edge of the packed city.
+
 The swing follows the same 182 m corridor. [Blood](swing/motion.blood) runs two 120 Hz physics substeps per 60 Hz game tick. It releases on the rising side of the arc as the line angles behind the player. Letting go carries the current velocity into flight. The cable bows until it takes weight. Pumping adds speed along the tangent near the bottom. The leading knee folds under load, the legs sweep through after the torso, and the free arm spreads on the fall. The module writes the articulated pose directly into the WebGPU segment buffer source. [The browser](swing.js) handles wall selection, vehicle and street contacts, and the chase camera.
 
 Rebuild the zero-import module with Blood 0.0.30 and `wasm-ld` from the repository root.
@@ -43,6 +47,8 @@ cd examples/slop-city/swing
 blood check && blood lint
 blood build --target wasm32-unknown-unknown --emit cdylib --opt s -o swing.wasm
 ```
+
+If `wasm-ld` is not on `PATH`, point `BLOOD_WASM_LD` at one, for example the copy under a Rust toolchain's `gcc-ld`.
 
 The lock ranks reachable façades by heading, steering input, distance and height. It checks the cable against building volumes and keeps the chosen point fixed until release. A spring and damper apply tension along the line, with powered take-up for low catches. The chase camera trails acceleration and banks under load. Speed widens the lens and adds peripheral blur and a vignette. The system reduced-motion setting disables these camera effects. The character uses two-link arm and leg solutions, velocity-driven lean, a procedural tuck and a trailing scarf. The street bounds and approximate vehicle roofs constrain movement. There is no free-roaming building collision or cable wrapping.
 
