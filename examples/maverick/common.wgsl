@@ -1,4 +1,9 @@
 diagnostic(off,derivative_uniformity);
+struct Blast {
+ body:vec4f,  // xyz: centre, w: fireball radius
+ look:vec4f,  // x: heat, y: opacity, z: seed, w: cloud transmission to the camera
+ wave:vec4f,  // x: shock radius, y: shock strength, z: light, w: age
+}
 struct Gate { center:vec4f, axis:vec4f, right:vec4f }
 struct Frame {
  camPos:vec4f,   // w: time
@@ -14,7 +19,9 @@ struct Frame {
  flow:vec4f,     // xy: flight vanishing point (uv), z: mission period, w: cloud bank start
  wake:array<vec4f,64>,
  gates:array<Gate,3>,
- air:vec4f,      // x: moisture on the wings, y: cloud deck closure, z: recent hit
+ air:vec4f,      // x: moisture on the wings, y: cloud deck closure, z: recent hit, w: speed brake
+ blasts:array<Blast,4>,
+ wreck:vec4f,    // x: jet destroyed, y: live blasts, z: fireball in front of the jet, w: fade
 }
 @group(0) @binding(0) var<uniform> u:Frame;
 const LOOP=6283.18531;

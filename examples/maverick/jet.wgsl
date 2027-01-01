@@ -5,31 +5,48 @@
 
 struct Vertex{@location(0) p:vec3f,@location(1) n:vec3f,@location(2) info:vec4f}
 
-// Control surfaces rotate about their hinge lines in model space.
-fn articulate(p:vec3f,part:f32)->vec3f{
- var q=p;
- let id=i32(part+.5);
+// Same rigid hinge for the shadow, lit position and normal. Keep the
+// original model coordinates for paint, fasteners and panel seams.
+struct Pose { p:vec3f, n:vec3f }
+fn pivot(v:vec3f,axis:vec3f,c:f32,s:f32)->vec3f{
+ return v*c+cross(axis,v)*s+axis*dot(axis,v)*(1.-c);
+}
+fn articulate(v:Vertex)->Pose{
+ let id=i32(v.info.y+.5);
+ if(id==0){return Pose(v.p,v.n);}
  let side=select(1.,-1.,(id&1)==1);
- if(id==1||id==2){
-  let a=u.surf.x;let rel=q.z+6.35;let h=q.y;
-  q.y=h*cos(a)-rel*sin(a);q.z=-6.35+h*sin(a)+rel*cos(a);
- }else if(id==3||id==4){
-  let height=dot(q-vec3f(1.06*side,.36,0.),vec3f(.343*side,.939,0.));
-  let hinge=mix(-4.5,-5.96,height/3.15);
-  q+=vec3f(.939*side,-.343,0.)*side*(hinge-q.z)*sin(u.surf.y);
- }else if(id==5||id==6){
-  let hinge=mix(1.5-(abs(q.x)-1.5)*.49+.26,-2.95+(abs(q.x)-1.5)*.055,.75);
-  q.y+=(hinge-q.z)*sin(u.surf.z)*side;
- }else if(id==7||id==8){
-  let hinge=mix(1.5-(abs(q.x)-1.5)*.49,-2.95+(abs(q.x)-1.5)*.055,.75);
-  q.y-=(hinge-q.z)*sin(u.surf.w);
+ let brake=u.air.w;
+ let roll=u.surf.z*side;
+ var origin=vec3f(1.28*side,.04,-6.35);
+ var axis=vec3f(1.,0.,0.);
+ var angle=u.surf.x+.34*roll;
+ if(id>=9){
+  // Petals and ceramic liner open together about the fixed collar.
+  let radial=normalize(vec3f(v.p.x-.74*side,v.p.y,0.));
+  let slope=.105*u.jetPos.w+.065*(1.-u.jetFwd.w)-.035;
+  let offset=slope*(-7.24-v.p.z);
+  let n=v.n+vec3f(0.,0.,slope*dot(v.n,radial));
+  return Pose(v.p+radial*offset,normalize(n));
+ }else if(id>=5){
+  // Quarter-chord from the trailing edge, including the outer wing snag.
+  let outer=id<=6;
+  origin=vec3f(1.5*side,.27,mix(1.5+select(0.,.26,outer),-2.95,.75));
+  axis=normalize(vec3f(1.,-.038*side,mix(-.49,.055,.75)*side));
+  angle=select(.48*roll-u.surf.w-.34*brake,roll+.65*brake,outer);
+ }else if(id>=3){
+  // Canted, swept hinge. Toe both rudders inward for speed braking.
+  origin=vec3f(1.06*side,.36,mix(-2.05,-5.55,.70));
+  axis=normalize(vec3f(sin(.35)*side,cos(.35),mix(-2.85,-.85,.70)/3.15));
+  angle=.48*side*brake-u.surf.y;
  }
- return q;
+ angle=clamp(angle,-.7,.78);
+ let c=cos(angle);let s=sin(angle);
+ return Pose(origin+pivot(v.p-origin,axis,c,s),pivot(v.n,axis,c,s));
 }
 fn turn(v:vec3f)->vec3f{return u.jetRight.xyz*v.x+u.jetUp.xyz*v.y+u.jetFwd.xyz*v.z;}
 
 @vertex fn caster(v:Vertex)->@builtin(position) vec4f{
- let d=turn(articulate(v.p,v.info.y));
+ let d=turn(articulate(v).p);
  return vec4f(dot(d,SUN_RIGHT)/13.,dot(d,SUN_UP)/13.,.5-dot(d,SUN)/60.,1.);
 }
 
@@ -43,9 +60,9 @@ struct Skin{
  @location(5) @interpolate(flat) mat:u32,
 }
 @vertex fn skin(v:Vertex)->Skin{
- let local=articulate(v.p,v.info.y);
- let p=u.jetPos.xyz+turn(local);
- return Skin(project(p),p,turn(v.n),v.p,v.n,v.info.zw,u32(v.info.x+.5));
+ let local=articulate(v);
+ let p=u.jetPos.xyz+turn(local.p);
+ return Skin(project(p),p,turn(local.n),v.p,v.n,v.info.zw,u32(v.info.x+.5));
 }
 
 fn sunlit(p:vec3f,n:vec3f)->f32{

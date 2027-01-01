@@ -1,4 +1,4 @@
-import { inbound } from './combat.js'
+import { counter, inbound } from './combat.js'
 const ctx = document.querySelector('#sight').getContext('2d')
 const dot = (a, b) => a.reduce((n, x, i) => n + x * b[i], 0)
 const HALO = '#03161de6'
@@ -97,7 +97,24 @@ function threats(g, c, V, { x, y, w, h, scale, focal, line, text }) {
     }
     g.restore()
   }
-  if (missile) pointer(missile.p, DANGER, 18)
+  if (missile) {
+    // A second ring closes onto the first as the missile arrives.
+    g.save()
+    g.translate(x, y)
+    g.scale(scale, scale)
+    for (const [color, width] of [
+      [HALO, 7],
+      [DANGER, 3],
+    ]) {
+      g.beginPath()
+      g.arc(0, 0, 48 + Math.min(missile.arrival, 5) * 24, 0, Math.PI * 2)
+      g.strokeStyle = color
+      g.lineWidth = width
+      g.stroke()
+    }
+    g.restore()
+    pointer(missile.p, DANGER, 18)
+  }
   else if (c.threat && c.ambush <= 0)
     pointer(c.threat.p, track > 0.66 ? DANGER : WATCH, 11)
   // A marker that stays on screen and keeps its bearing when its point leaves it.
@@ -148,7 +165,17 @@ function threats(g, c, V, { x, y, w, h, scale, focal, line, text }) {
     )
   }
 }
+// Drives the warning colour and lights the one decoy button that works now.
+function cue(s) {
+  const live = !s.impact && !s.tour,
+    root = document.body.dataset,
+    alert = live && inbound(s.combat) ? 'missile' : '',
+    decoy = (live && counter(s.combat)?.stock) || ''
+  if (root.alert !== alert) root.alert = alert
+  if (root.decoy !== decoy) root.decoy = decoy
+}
 export function sight(s, V, w, h, path, profile, ground) {
+  cue(s)
   const g = ctx
   if (g.canvas.width !== w || g.canvas.height !== h) {
     g.canvas.width = w

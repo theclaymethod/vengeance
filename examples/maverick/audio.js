@@ -1,4 +1,9 @@
 import { inbound } from './combat.js'
+// Heat missiles trill fast and high. Radar missiles alternate slow and low.
+const warble = (seeker, at) =>
+  seeker === 'heat'
+    ? 820 + 240 * Math.sign(Math.sin(at * 38))
+    : 560 + 130 * Math.sign(Math.sin(at * 15))
 // Turbine whine, core roar, afterburner thunder and airframe wind, all synthesized.
 export function createEngine(context) {
   const seconds = 3
@@ -60,10 +65,28 @@ export function createEngine(context) {
   const wind = filtered('bandpass', 900, 0.45, 0.6)
 
   const weapons = filtered('bandpass', 850, 0.75, 0.8)
+  const release = filtered('bandpass', 1500, 0.7, 1.7)
+  const clear = tone('sine', 0)
   const impact = filtered('lowpass', 410, 1.4, 0.35)
-  let kills = 0
+  const rumble = filtered('lowpass', 95, 0.9, 1.9)
+  const thump = tone('sine', 0)
   return {
     master,
+    // A sharp crack, a falling thump and a rumble that outlasts both.
+    boom(power, at = context.currentTime) {
+      for (const [node, level, tail] of [
+        [impact, 1.9, 0.9],
+        [rumble, 3.2, 2.6],
+        [thump, 0.7, 0.7],
+      ]) {
+        node.out.gain.cancelScheduledValues(at)
+        node.out.gain.setValueAtTime(Math.max(0.001, level * power), at)
+        node.out.gain.exponentialRampToValueAtTime(0.001, at + tail * (0.5 + 0.5 * power))
+      }
+      thump.source.frequency.cancelScheduledValues(at)
+      thump.source.frequency.setValueAtTime(92, at)
+      thump.source.frequency.exponentialRampToValueAtTime(27, at + 0.6)
+    },
     set(
       { speed, boost, throttle, combat, wet = 0 },
       at = context.currentTime,
@@ -77,7 +100,7 @@ export function createEngine(context) {
       )
       const missile = combat && inbound(combat)
       const track = combat?.threat?.track ?? 0
-      to(threat.source.frequency, missile ? 820 + 240 * Math.sign(Math.sin(at * 38)) : 620)
+      to(threat.source.frequency, missile ? warble(missile.seeker, at) : 620)
       to(
         threat.out.gain,
         missile ? 0.035 : track > 0.12 && Math.sin(at * (9 + track * 16)) > 0.2 ? 0.022 : 0,
@@ -87,11 +110,13 @@ export function createEngine(context) {
         (combat?.burst > 0 ? 0.48 * (1 + Math.sin(at * 151)) : 0) +
           (combat?.cooldown > 0.46 ? 0.72 : 0),
       )
-      if (combat?.kills > kills) {
-        impact.out.gain.setValueAtTime(1.8, at)
-        impact.out.gain.exponentialRampToValueAtTime(0.001, at + 0.85)
-      }
-      kills = combat?.kills ?? 0
+      const flare = combat?.flare > 1.2,
+        chaff = combat?.chaffCooldown > 1.2
+      to(release.filter.frequency, chaff ? 5200 : 1500)
+      to(release.out.gain, flare || chaff ? 0.8 : 0)
+      const fooled = combat?.fooled ?? 0
+      to(clear.source.frequency, fooled > 0.5 ? 660 : 990)
+      to(clear.out.gain, fooled > 0 ? 0.06 : 0)
       const pitch = 1250 + throttle * 780 + boost * 420 + speed * 0.7
       whine.forEach((w, i) => {
         to(w.source.frequency, pitch * w.ratio)

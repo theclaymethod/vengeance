@@ -11,6 +11,34 @@
 fn hash(p:vec2f)->f32{return fract(sin(dot(p,vec2f(12.9898,78.233)))*43758.5453);}
 @group(0) @binding(10) var worldDepth:texture_depth_multisampled_2d;
 
+@group(0) @binding(11) var blastLayer:texture_2d<f32>;
+
+// A thin pressure shell bends the background as it expands.
+fn shock(r:vec3f)->vec2f{
+ var bend=vec2f(0);
+ for(var k=0;k<i32(u.wreck.y);k++){
+  let b=u.blasts[k];
+  if(b.wave.y<=0.){continue;}
+  let v=b.body.xyz-u.camPos.xyz;
+  let along=dot(v,r);
+  if(along<=0.){continue;}
+  let miss=v-r*along;let d=length(miss);
+  let x=(d-b.wave.x)/(b.wave.x*.09+.6);
+  let out=-miss/max(d,.01);
+  bend+=vec2f(dot(out,u.camRight.xyz)/u.camUp.w,-dot(out,u.camUp.xyz))*exp(-x*x)*b.wave.y*b.look.w;
+ }
+ return bend;
+}
+fn firelight(p:vec3f)->vec3f{
+ var sum=0.;
+ for(var k=0;k<i32(u.wreck.y);k++){
+  let b=u.blasts[k];
+  let d=length(p-b.body.xyz)/b.body.w;
+  sum+=b.wave.z*b.look.w/(1.+d*d*.55);
+ }
+ return vec3f(3.6,1.5,.42)*min(sum,.55);
+}
+
 // The march stops at 1500 m, so everything beyond that is one surface.
 fn sceneDistance(pixel:vec2i)->f32{
  let raw=textureLoad(worldDepth,pixel,0);
@@ -134,14 +162,18 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  let eye=vec3f(dot(rel,u.jetRight.xyz),dot(rel,u.jetUp.xyz),dot(rel,u.jetFwd.xyz));
  let raw=textureLoad(jetDepth,pixel,0);
  let limit=select(NEAR/raw/max(.05,dot(r,u.camFwd.xyz)),1e5,raw<=0.);
- let exhaust=plume(eye,local,limit,hash(i.p.xy+fract(t*7.)));
+ var exhaust=Exhaust(vec3f(0),0.);
+ if(u.wreck.x<.5){exhaust=plume(eye,local,limit,hash(i.p.xy+fract(t*7.)));}
  let fire=exhaust.fire;
 
  // Hot exhaust refracts whatever is behind it, well past the visible flame.
  let ripple=textureSampleLevel(grain,grainSampler,uv*vec2f(aspect,1.)*3.1+vec2f(t*1.9,-t*2.7),0.).gb-.5;
- let shimmer=ripple*.016*exhaust.haze*(1.-textureSampleLevel(jetLayer,linearClamp,uv,0.).a);
+ let bursting=u.wreck.y>.5;
+ var shimmer=ripple*.016*exhaust.haze*(1.-textureSampleLevel(jetLayer,linearClamp,uv,0.).a);
 
- let smear=rush*smoothstep(.5,1.1,radius)*.009;
+ let inset=min(uv,1.-uv);
+ if(bursting){shimmer+=shock(r)*smoothstep(0.,.07,min(inset.x,inset.y));}
+ let smear=rush*smoothstep(.45,1.05,radius)*.031;
  var bg=vec3f(0);
  if(smear>0.){
   let jitter=hash(uv*977.+fract(t));
@@ -153,9 +185,18 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  }else{
   bg=textureSampleLevel(source,linearClamp,uv+shimmer,0.).rgb;
  }
+ var blast=vec4f(0);
+ if(bursting){
+  let reach=min(NEAR/max(textureLoad(worldDepth,pixel,0),1e-6)/max(dot(r,u.camFwd.xyz),.05),3000.);
+  bg*=1.+firelight(u.camPos.xyz+r*reach);
+  blast=textureSampleLevel(blastLayer,linearClamp,uv+shimmer,0.);
+ }
  // Vapour is already soft, so one reconstruction serves both layers without smear.
  let vapour=upsample(uv+shimmer);
  bg=bg*(1.-vapour.total.a)+vapour.total.rgb;
+ // Cloud between the camera and the fireball is already in its opacity.
+ if(u.wreck.z<.5){bg=bg*(1.-blast.a)+blast.rgb;}
+ bg*=1.-.26*rush*smoothstep(.54,1.16,radius);
 
  let jet=textureSampleLevel(jetLayer,linearClamp,uv,0.);
  let near=vapour.near;
@@ -163,6 +204,7 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  // A little extinction keeps the flame's hues from washing out over sunlit rock.
  color*=1.-.55*saturate(dot(fire,vec3f(.25,.5,.25)));
  color+=fire*(1.-near.a*.6);
+ if(u.wreck.z>.5){color=color*(1.-blast.a)+blast.rgb;}
 
  let angle=atan2(away.y,away.x)/6.2831853;
  var streaks=0.;
@@ -179,7 +221,7 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  let bright=dot(color,vec3f(.21,.72,.07));
  color+=vec3f(.8,.88,1.)*streaks*smoothstep(.42,1.,radius)*rush*(.07+bright*.2)*(1.-jet.a);
  color=mix(color,vec3f(1.1,.16,.05),u.air.z*.34*smoothstep(.55,1.15,length((uv-.5)*vec2f(1.,1.15))*1.5));
- return vec4f(color,1);
+ return vec4f(color*(1.-u.wreck.w),1);
 }
 
 fn tap(uv:vec2f)->vec3f{return textureSampleLevel(source,linearClamp,uv,0.).rgb;}
@@ -196,7 +238,7 @@ fn box(uv:vec2f,d:vec2f)->vec3f{
  return vec4f(box(i.uv,1./vec2f(textureDimensions(source))),1);
 }
 @fragment fn spread(i:Screen)->@location(0) vec4f{
- let d=1./vec2f(textureDimensions(source));
+ let d=vec2f(2.1,.83)/vec2f(textureDimensions(source));
  return vec4f((box(i.uv,d*.7)+box(i.uv,d*1.6))*.5,1);
 }
 

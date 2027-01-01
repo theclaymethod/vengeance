@@ -21,24 +21,22 @@
  return vec4f(c,1);
 }
 
+@group(0) @binding(10) var<storage,read> terrainGrid:array<f32>;
 const COLUMNS=481u;
 // Rock resistance by elevation: drives ledges, their lighting and the colour beds.
 fn strataHeight(p:vec3f)->f32{return p.y+6.*sin(p.x*.013)+5.*sin(p.z*.021)+p.x*.018;}
 fn hardness(y:f32)->f32{return textureSampleLevel(detail,repeatSampler,vec2f(.87,y/230.),1.).r;}
 struct Ground{@builtin(position) clip:vec4f,@location(0) p:vec3f,@location(1) map:vec2f}
 @vertex fn terrain(@builtin(vertex_index)i:u32)->Ground{
- let row=f32(i/COLUMNS);let col=f32(i%COLUMNS)-240.;
- // Camera-centred grid with fine spacing near the aircraft on every heading.
- let dz=row-215.;
- let far=max(abs(dz)-115.,0.);
- let z=floor(u.camPos.z/4.)*4.+dz*4.+sign(dz)*far*far*.85;
- let outer=max(abs(col)-130.,0.);
- let x=floor(u.camPos.x/2.)*2.+col*2.+sign(col)*outer*outer*.7;
- let spacing=max(2.+outer*1.4,4.+far*1.7);
+ let x=terrainGrid[i%COLUMNS];
+ let z=terrainGrid[COLUMNS+i/COLUMNS];
+ // Filter continuously in metres, independent of the current row index.
+ let delta=abs(vec2f(x,z)-u.camPos.xz);
+ let spacing=max(4.,max(delta.x-160.,delta.y-320.)/16.);
  let s=textureSampleLevel(surfaceMap,terrainSampler,vec2f((x+2048.)/4096.,z/LOOP),clamp(log2(spacing*.4),0.,5.));
  var p=vec3f(x,max(s.r,0.),z);
  let tilt=length(s.gb);
- let ledge=(hardness(strataHeight(p))-.5)*19.*smoothstep(.3,.75,tilt)*smoothstep(5.,28.,s.r)*(1.-smoothstep(240.,320.,s.r))*(1.-smoothstep(900.,1800.,far*40.));
+ let ledge=(hardness(strataHeight(p))-.5)*19.*smoothstep(.3,.75,tilt)*smoothstep(5.,28.,s.r)*(1.-smoothstep(240.,320.,s.r))*(1.-smoothstep(540.,1080.,max(delta.x,delta.y)));
  let push=vec2f(select(s.g,-s.g,fract((x+2048.)/8192.)>=.5),s.b)/max(tilt,.001)*ledge;
  let map=p.xz;
  p.x+=push.x;p.z+=push.y;
@@ -317,7 +315,8 @@ fn jetShade(p:vec3f)->f32{
  var shadow=baked.r;
  // Walls span only a few heightfield texels, so their shadows are marched per pixel.
  let wall=smoothstep(.35,.75,length(macroN.xz));
- if(wall>0.&&dot(macroN,SUN)>-.15){
+ let facing=smoothstep(-.25,-.05,dot(macroN,SUN));
+ if(wall*facing>0.){
   let origin=q+macroN*3.5;
   let rise=SUN.y/length(SUN.xz);let heading=normalize(SUN.xz);
   var travel=3.5;var open=1.;
@@ -327,7 +326,7 @@ fn jetShade(p:vec3f)->f32{
    open=min(open,saturate((origin.y+travel*rise-h)/(2.+travel*.1)+.5));
    travel+=3.5+travel*.14;
   }
-  shadow=mix(shadow,open,wall);
+  shadow=mix(shadow,open,wall*facing);
  }
  shadow*=jetShade(p);
  let sun=max(dot(shadedNormal,SUN),0.);

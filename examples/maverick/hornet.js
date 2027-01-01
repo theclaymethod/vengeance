@@ -566,6 +566,7 @@ export function hornet() {
     )
 
     // F414 nozzle: collar, sixteen serrated flaps, liner and turbine face.
+    const nozzle = side < 0 ? 9 : 10
     const cx = 0.74 * side
     const circle = (r, z, count = 64, notch = 0) =>
       Array.from({ length: count }, (_, j) => {
@@ -594,7 +595,7 @@ export function hornet() {
       grid(
         [flap(0.548, -7.24, 0), flap(0.535, -7.7, 0), flap(0.47, -8.24, 0.1)],
         (i, j) => [k + j / 4, i / 2],
-        { mat: METAL, hint: radial, flat: true },
+        { mat: METAL, part: nozzle, hint: radial, flat: true },
       )
     }
     // Corrugated ceramic liner, recessed behind the petal tips.
@@ -616,7 +617,7 @@ export function hornet() {
         }),
       ),
       null,
-      { mat: TURBINE, closed: true, hint: (p) => mul(radial(p), -1), flat: true },
+      { mat: TURBINE, part: nozzle, closed: true, hint: (p) => mul(radial(p), -1), flat: true },
     )
     // Concentric V-gutter flameholder with radial struts.
     for (const [ring, tube] of [

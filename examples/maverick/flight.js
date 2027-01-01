@@ -1,4 +1,4 @@
-import { alarm, fight, patrol, relocate, trigger, geometry } from './combat.js'
+import { alarm, explode, fight, fireballs, patrol, relocate, settle, trigger, geometry } from './combat.js'
 import { createCover } from './cover.js'
 import { sight } from './hud.js'
 import { createEngine } from './audio.js'
@@ -20,10 +20,42 @@ const mod = (x, n) => x - Math.floor(x / n) * n
 const path = (z) => 92 * Math.sin(z * 0.004) + 49 * Math.sin(z * 0.007 + 1)
 const slope = (z) =>
   0.368 * Math.cos(z * 0.004) + 0.343 * Math.cos(z * 0.007 + 1)
+const smooth = (x) => {
+  const t = clamp(x, 0, 1)
+  return t * t * (3 - 2 * t)
+}
 const ramp = (x) => {
   const t = clamp(x, 0, 1)
   return t * t * t * (t * (t * 6 - 15) + 10)
 }
+// World-aligned terrain rings. At each doubling of the sample interval,
+// collapse odd vertices onto their inner neighbour before dropping them.
+// Crossing a cell boundary only renumbers the surviving ridge samples.
+function terrainAxis(out, offset, count, eye, base) {
+  const middle = (count - 1) / 2
+  const origin = Math.floor(eye / base) * base
+  out[offset + middle] = origin
+  for (const side of [-1, 1]) {
+    let x = origin, step = base
+    for (let i = 1; i <= middle; i++) {
+      const edge = 80 * base + 16 * step
+      x += side * step
+      let sample = x
+      if (step < 128 && x % (2 * step) !== 0) {
+        const distance = Math.abs(x - eye)
+        if (distance >= edge) {
+          x += side * step
+          sample = x
+          step *= 2
+        } else {
+          sample -= side * step * ramp(1 + (distance - edge) / (12 * step))
+        }
+      }
+      out[offset + middle + side * i] = sample
+    }
+  }
+}
+
 // High dive, canyon run, pull-up through the cloud bank, repeat.
 function profile(z) {
   const m = mod(z, MISSION)
@@ -61,12 +93,20 @@ const emitters = [
   { at: [-2.05, 0.42, 1.5], width: [0.16, 1.9], lex: true },
   { at: [2.05, 0.42, 1.5], width: [0.16, 1.9], lex: true },
 ]
+// Past these attitudes the stick runs out of authority instead of rolling over.
+const BANK_LIMIT = 1.24,
+  CLIMB_LIMIT = 1.05,
+  TOUCH_BANK = 1.2,
+  TOUCH_DEADZONE = 7
+const WRECK = 3.1
 const TRAIL = 34
 const SHEET = [10, 12, 4]
 const wake = new Float32Array(64 * 4)
 const S = {}
 let stick = [0, 0],
+  shape = 16 / 9,
   ground = () => 0,
+  terrainHeight = () => 0,
   cover,
   engine,
   muted = false
@@ -86,7 +126,8 @@ function route(z) {
 }
 
 function reset(at = 40) {
-  const z = at - 200
+  const z = at - 200,
+    veil = S.veil ?? 0
   Object.assign(S, {
     z,
     distance: 0,
@@ -102,8 +143,13 @@ function reset(at = 40) {
     pitch: 0,
     yaw: 0,
     throttle: 0.78,
+    spool: 0.78,
+    controls: [0, 0, 0],
+    held: [0, 0],
+    rest: 0,
     speed: 270,
     boost: 0,
+    brake: 0,
     g: 1,
     time: 0,
     auto: true,
@@ -113,7 +159,11 @@ function reset(at = 40) {
     recovering: false,
     warning: false,
     impact: false,
-    downed: false,
+    cause: null,
+    wreck: null,
+    shake: 0,
+    hitch: 0,
+    lift: 0,
     deck: 0,
     wet: 0,
     dew: 0,
@@ -130,6 +180,7 @@ function reset(at = 40) {
   wake.fill(0)
   while (S.z < at) step(1 / 60)
   S.time = 0
+  S.veil = veil
   S.combat = patrol(Math.floor(S.z / MISSION) * MISSION, path)
 }
 
@@ -162,25 +213,55 @@ function toggleSafety() {
 // arresting a descent, even if the aircraft is inverted.
 function terrain(dt) {
   const f = S.direction
-  let hit = Infinity
-  for (let i = 1; i <= 48; i++) {
-    const d = (S.speed * i) / 32
-    if (S.y + f[1] * d < ground(S.x + f[0] * d, S.z + f[2] * d) + 9) {
-      hit = i / 32
-      break
-    }
+  let hit = Infinity, clearance = Infinity
+  // A level jet can still meet a rising wall. Compare the terrain with
+  // the height the assist can gain after the controls start to respond.
+  for (let i = 1; i <= 80; i++) {
+    const t = i / 32
+    const d = S.speed * t
+    const gap = S.y + f[1] * d - ground(S.x + f[0] * d, S.z + f[2] * d)
+    if (gap < 9) hit = Math.min(hit, t)
+    clearance = Math.min(clearance, gap + 43 * Math.max(0, t - 0.25) ** 2)
   }
-  const deadline = 0.32 + (Math.max(0, -f[1]) * S.speed) / 155
   // Stay engaged until the nose clears the hazard. Separate entry and
   // exit thresholds prevent a sustained stick input from pulsing the assist.
   S.recovering =
     S.gcas &&
-    (hit < deadline ||
-      (S.recovering && (hit < deadline + 0.22 || f[1] < 0.015)))
+    (clearance < 9 || (S.recovering && (clearance < 19 || f[1] < 0.015)))
   S.recovery +=
     (Number(S.recovering) - S.recovery) *
     (1 - Math.exp(-dt * (S.recovering ? 19 : 4)))
   S.warning = hit < 1.5 || S.recovery > 0.08
+}
+
+// Keys squeeze a virtual stick: a tap nudges, a hold builds to full travel.
+function squeeze(i, target, dt) {
+  const v = S.held[i],
+    rate = target * v > 0 || (v === 0 && target) ? 6.5 : 8
+  S.held[i] = v + clamp(target - v, -rate * dt, rate * dt)
+  return S.held[i] * (0.6 + 0.4 * Math.abs(S.held[i]))
+}
+
+function command(dt, axis, bank, rudder) {
+  const climb = Math.asin(clamp(S.direction[1], -1, 1)),
+    upright = cross(S.direction, S.right)[1]
+  const keyRoll = squeeze(0, clamp(axis('KeyD', 'KeyA') + axis('ArrowRight', 'ArrowLeft'), -1, 1), dt)
+  const keyPitch = squeeze(1, clamp(axis('KeyS', 'KeyW') + axis('ArrowUp', 'ArrowDown'), -1, 1), dt)
+  const touching = stick[0] !== 0 || stick[1] !== 0
+  const busy = touching || rudder || Math.abs(keyRoll) + Math.abs(keyPitch) > 0.02
+  S.rest = busy ? 0 : S.rest + dt
+  // A finger sets the bank angle, so holding it still holds the turn.
+  let roll = touching && !keyRoll
+    ? clamp((stick[0] * TOUCH_BANK - bank) * 1.35, -1, 1)
+    : keyRoll * smooth((BANK_LIMIT - bank * Math.sign(keyRoll)) / 0.75)
+  let pitch = clamp(keyPitch + stick[1], -1, 1)
+  const toward = Math.sign(pitch * upright),
+    spare = smooth((CLIMB_LIMIT - climb * toward) / 0.45)
+  pitch *= 1 - (1 - spare) * Math.abs(upright)
+  // With the stick centred the jet rolls level, then slowly finds the horizon.
+  roll += clamp(-bank, -0.42, 0.42) * smooth((S.rest - 0.25) / 0.7)
+  pitch += clamp(-climb * 0.9, -0.15, 0.15) * smooth((S.rest - 0.8) / 1.2) * upright
+  return { roll, pitch }
 }
 
 function fly(dt, axis, ease) {
@@ -190,29 +271,31 @@ function fly(dt, axis, ease) {
     u = cross(f, r)
   const authority = clamp(S.speed / 210, 0.32, 1) * Math.min(1, 300 / S.speed)
   const bank = Math.atan2(-r[1], u[1])
-  const roll = S.auto
-    ? clamp(-bank * 1.7, -1, 1)
-    : clamp(
-        axis('KeyD', 'KeyA') + axis('ArrowRight', 'ArrowLeft') + stick[0],
-        -1,
-        1,
-      )
-  const pitch = S.auto
-    ? clamp(((S.hold - S.y) * 0.003 - f[1]) * 3, -1, 1) * u[1]
-    : clamp(
-        axis('KeyS', 'KeyW') + axis('ArrowUp', 'ArrowDown') + stick[1],
-        -1,
-        1,
-      )
   const rudder = axis('KeyE', 'KeyQ')
-  const maxPitch = Math.min(0.66 * authority, 82 / S.speed)
-  S.rollRate += (roll * 2.55 * authority - S.rollRate) * ease(9)
-  S.pitchRate +=
-    (pitch * maxPitch * (pitch < 0 ? 0.68 : 1) - S.pitchRate) * ease(7)
-  S.yawRate += (rudder * 0.28 * authority - S.yawRate) * ease(6)
+  const { roll, pitch } = S.auto
+    ? {
+        roll: clamp(-bank * 1.7, -1, 1),
+        pitch: clamp(((S.hold - S.y) * 0.003 - f[1]) * 3, -1, 1) * u[1],
+      }
+    : command(dt, axis, bank, rudder)
+  // Surfaces lead the airframe. A reversal has to arrest the old rotation
+  // before the jet can bank the other way. Recovery bypasses the stick.
+  const c = S.controls
+  c[0] += (roll - c[0]) * ease(13)
+  c[1] += (pitch - c[1]) * ease(11)
+  c[2] += (rudder - c[2]) * ease(10)
+  const loaded = clamp((Math.abs(S.g) - 1) / 7, 0, 1)
+  const rollPower = authority * (1 - 0.32 * loaded)
+  const maxPitch = Math.min(0.57 * authority, 68 / S.speed)
+  const rate = (current, demand, accel, response) =>
+    current + clamp((demand - current) * ease(response), -accel * dt, accel * dt)
+  S.rollRate = rate(S.rollRate, c[0] * 1.94 * rollPower, 5.8 * rollPower, 4.8)
+  S.pitchRate = rate(S.pitchRate, c[1] * maxPitch * (c[1] < 0 ? 0.61 : 1), maxPitch * 3.4, 4.2)
+  S.yawRate = rate(S.yawRate, c[2] * 0.22 * authority, 0.62 * authority, 3.9)
   // Integrate in the aircraft frame, then re-orthogonalize. No Euler
   // angle limits or horizon reference is needed to go over the top.
-  const turn = (-r[1] * 9.81) / (S.speed * Math.max(0.32, u[1]))
+  // Banking alone carries the nose around, without needing a pull as well.
+  const turn = (-r[1] * 9.81 * (1 + 1.5 * smooth(u[1] / 0.35))) / (S.speed * Math.max(0.32, u[1]))
   let delta = add(
     u.map((v) => v * (S.pitchRate + S.gust[1])),
     r,
@@ -229,12 +312,13 @@ function fly(dt, axis, ease) {
   S.direction = unit(add(f, delta, dt))
   S.right = reject(rotate(r, u, -(S.rollRate + S.gust[0]) * dt), S.direction)
   const load = u[1] + (dot(delta, u) * S.speed) / 9.81
-  S.g += (load - S.g) * ease(6)
+  S.g += (load - S.g) * ease(4.6)
   S.aoa +=
     (clamp((load - 1) * 0.011 * (255 / S.speed) ** 2, -0.08, 0.17) - S.aoa) *
     ease(5)
-  const thrust = 1 + 15 * S.throttle + 22 * S.boost
-  const drag = 0.000166 * S.speed ** 2 + 0.15 * S.g ** 2
+  S.spool += (S.throttle - S.spool) * ease(2.2)
+  const thrust = 1 + 15 * S.spool + 22 * S.boost
+  const drag = (0.000166 + 0.00032 * S.brake) * S.speed ** 2 + 0.23 * S.g ** 2 + 0.46 * S.rollRate ** 2
   S.speed = Math.max(58, S.speed + dt * (thrust - drag - 9.81 * S.direction[1]))
   ;[S.x, S.y, S.z] = add([S.x, S.y, S.z], S.direction, S.speed * dt)
   S.impact = S.y <= ground(S.x, S.z) + 2
@@ -248,8 +332,12 @@ function spring(state, target, stiffness, damping, dt) {
 
 function step(dt) {
   const axis = (a, b) => Number(keys.has(a)) - Number(keys.has(b))
+  if (S.wreck) return burnOut(dt)
+  // A survivable hit drags time for a moment.
+  S.hitch = Math.max(0, S.hitch - dt * 3.2)
+  S.veil = Math.max(0, (S.veil ?? 0) - dt * 2.8)
+  dt *= 1 - 0.6 * smooth(S.hitch)
   const ease = (k) => 1 - Math.exp(-dt * k)
-  if (S.impact) return
   S.time += dt
   S.throttle = clamp(S.throttle + axis('KeyF', 'KeyC') * dt * 0.48, 0, 1)
   const leg = mod(S.z, MISSION)
@@ -258,7 +346,8 @@ function step(dt) {
     keys.has('ShiftRight') ||
     pointers.size > 1 ||
     (S.tour && leg > 700 && leg < 1570)
-  S.boost += (Number(burn) - S.boost) * ease(burn ? 10 : 5)
+  S.boost += (Number(burn) - S.boost) * ease(S.tour ? (burn ? 10 : 5) : (burn ? 3 : 4))
+  S.brake += (Number(!S.tour && keys.has('KeyB') && !burn) - S.brake) * ease(5)
   const start = [S.x, S.y, S.z]
   S.still = calm.matches
   // The deck closes over the lane once the player has control.
@@ -298,12 +387,19 @@ function step(dt) {
   S.distance = end
   wake[3] = mod(end / 4, 64)
 
+  // The actuator leads the airframe. Rate feedback unloads the surface
+  // once the jet follows the stick and countersteers briefly on release.
+  const [aileron, elevator, pedal] = S.controls
+  const authority = clamp(270 / S.speed, 0.72, 1.15)
   S.surf = [
-    clamp(S.pitchRate * 0.32, -0.28, 0.28),
-    clamp(S.yawRate * 0.6, -0.3, 0.3),
-    clamp(S.rollRate * 0.24, -0.35, 0.35),
-    clamp((260 - S.speed) * 0.002, 0, 0.18),
-  ].map((v, i) => S.surf[i] + (v - S.surf[i]) * ease(8))
+    S.tour ? clamp(S.pitchRate * 0.65, -0.3, 0.3)
+      : clamp((0.41 * elevator - 0.38 * S.pitchRate) * authority + 0.24 * S.recovery, -0.44, 0.44),
+    S.tour ? clamp(S.roll * 0.15, -0.16, 0.16)
+      : clamp((0.52 * pedal - 0.65 * S.yawRate) * authority, -0.52, 0.52),
+    S.tour ? clamp(S.rollRate * 0.42, -0.4, 0.4)
+      : clamp((0.55 * aileron - 0.12 * S.rollRate) * authority, -0.55, 0.55),
+    clamp((260 - S.speed) * 0.002 + Math.max(0, S.g - 1) * 0.018, 0, 0.24),
+  ].map((v, i) => S.surf[i] + (v - S.surf[i]) * ease(S.tour ? 8 : 24))
 
   const [right, up, forward] = basis()
   emitters.forEach((e, i) => {
@@ -320,8 +416,88 @@ function step(dt) {
     S.trails[i].length = Math.min(S.trails[i].length, TRAIL)
   })
 
+  follow(dt, S.direction, 196, 27)
+  if (S.combat && !S.impact) {
+    const base = Math.floor(S.z / MISSION) * MISSION
+    if (base !== S.combat.base) relocate(S, base, path)
+    fight(S, dt, keys.has('Space'), { ground, cover, path, period: MISSION })
+  }
+  if (S.impact) crash()
+  announce()
+  engine?.set(S.impact ? { throttle: 0, speed: 0, boost: 0 } : { ...S, throttle: S.spool })
+}
+
+function announce() {
+  for (const b of S.combat?.blasts ?? []) {
+    if (b.heard) continue
+    b.heard = true
+    const range = Math.hypot(b.p[0] - S.x, b.p[1] - S.y, b.p[2] - S.z)
+    engine?.boom(clamp((b.r / 24) * (1.1 - range / 1600), 0.12, 1))
+  }
+}
+
+// The jet is gone. Park the camera's subject where it ended and light it up.
+function crash() {
+  const c = S.combat,
+    grounded = !S.cause
+  let p = [S.x, S.y, S.z],
+    normal
+  if (grounded) {
+    for (let i = 0; i < 24 && p[1] < ground(p[0], p[2]) + 2; i++) p = add(p, S.direction, -1)
+    const [x, , z] = p
+    normal = unit([ground(x - 6, z) - ground(x + 6, z), 12, ground(x, z - 6) - ground(x, z + 6)])
+    ;[S.x, S.y, S.z] = p
+  }
+  S.cause ??= 'Impact'
+  const drift = S.direction.map((v) => v * (grounded ? 0 : S.speed * 0.5))
+  S.wreck = { age: 0, v: drift, back: 0 }
+  c.shots = []
+  c.target = c.threat = c.shelter = c.notice = null
+  c.lock = c.burst = 0
+  explode(S, p, {
+    r: 20,
+    wreck: true,
+    v: drift,
+    life: 4.2,
+    chunks: 34,
+    sparks: 120,
+    normal,
+    lift: grounded ? 7 : 0,
+  })
+}
+
+function burnOut(real) {
+  const w = S.wreck
+  w.age += real
+  if (w.age >= WRECK) return reset()
+  S.veil = smooth((w.age - WRECK + 0.45) / 0.4)
+  // Full speed for the flash, then slow motion while the fireball opens.
+  const slow = S.still ? 0 : smooth((w.age - 0.07) / 0.1) * (1 - smooth((w.age - 0.75) / 1.1))
+  const dt = real * (1 - 0.8 * slow)
+  S.time += dt
+  S.speed *= Math.exp(-real * 5)
+  w.v = w.v.map((v) => v * Math.exp(-dt * 1.1))
+  ;[S.x, S.y, S.z] = add([S.x, S.y, S.z], w.v, dt)
+  S.y = Math.max(S.y, ground(S.x, S.z) + 2)
+  S.boost *= Math.exp(-real * 4)
+  w.back += (42 - w.back) * (1 - Math.exp(-real * 2.4))
+  const level = Math.hypot(S.boom[0], S.boom[2]) > 0.1 ? S.boom : S.direction
+  follow(real, unit([level[0], -0.26 * Math.hypot(level[0], level[2]), level[2]]), 9, 6)
+  const c = S.combat
+  c.struck = Math.max(0, (c.struck ?? 0) - real * 1.8)
+  for (const b of c.targets) if (b.hp) b.p = add(b.p, b.v, dt)
+  settle(c, dt, ground)
+  engine?.set({ throttle: 0, speed: 0, boost: 0 })
+}
+
+function follow(dt, heading, stiffness, damping) {
+  const right = S.right
   const still = calm.matches
-  spring(S.pull, S.boost + (still ? 0 : (S.combat?.punched ?? 0) * 0.5), 60, still ? 15.5 : 8.4, dt)
+  S.shake *= Math.exp(-dt * 3.4)
+  // A dive also widens the chase, even with the burners off.
+  const pace = clamp((S.speed - 230) / 125, 0, 1)
+  const retreat = still ? S.boost * .5 : .36 * pace + .84 * S.boost + (S.combat?.punched ?? 0) * .5
+  spring(S.pull, retreat, 60, still ? 15.5 : 8.4, dt)
   spring(S.kick, S.boost, 80, still ? 18 : 9.6, dt)
   // Transport the camera frame through vertical flight. A weak horizon
   // spring levels it afterwards, without flipping at the poles.
@@ -330,21 +506,32 @@ function step(dt) {
   S.boom = unit(
     S.boom.map((value, i) => {
       const state = [value, S.boomVelocity[i]]
-      spring(state, S.direction[i], 196, 27, dt)
+      spring(state, heading[i], stiffness, damping, dt)
       S.boomVelocity[i] = state[1]
       return state[0]
     }),
   )
   const side = reject(S.cameraRight ?? right, S.boom)
   const top = cross(S.boom, side)
-  const levelRate = -side[1] * 2.2 - S.rollRate * 0.23
+  const levelRate = -side[1] * 2.2 - (S.wreck ? 0 : S.rollRate * 0.23)
   S.cameraRight = rotate(side, top, levelRate * dt)
-  if (S.combat) {
-    const base = Math.floor(S.z / MISSION) * MISSION
-    if (base !== S.combat.base) relocate(S, base, path)
-    fight(S, dt, keys.has('Space'), { ground, cover, path, period: MISSION })
-  }
-  engine?.set(S.impact ? { throttle: 0, speed: 0, boost: 0 } : S)
+  // Ride up over ground that reaches the camera instead of popping onto it.
+  const eye = chase(shape),
+    ahead = add(eye, S.direction, S.wreck ? 0 : S.speed * 0.12)
+  const need = Math.max(terrainHeight(eye[0], eye[2]), terrainHeight(ahead[0], ahead[2])) + 4.5
+  S.lift += (Math.max(0, need - eye[1]) - S.lift) * (1 - Math.exp(-dt * (need > eye[1] + S.lift ? 16 : 3)))
+}
+
+function chase(aspect) {
+  const narrow = clamp(0.7 / aspect, 1, 1.6),
+    back = S.wreck?.back ?? 0,
+    up = cross(S.boom, S.cameraRight)
+  const behind = add([S.x, S.y, S.z], S.boom, -(20 + 4.8 * S.pull[0] + back) * narrow)
+  return add(
+    add(behind, up, 4.5 * narrow + back * 0.1),
+    S.cameraRight,
+    aspect < 1 ? 0 : -2.4,
+  )
 }
 
 function view(aspect) {
@@ -368,24 +555,19 @@ function view(aspect) {
   } else {
     right = S.cameraRight
     up = cross(S.boom, right)
-    const narrow = clamp(0.7 / aspect, 1, 1.6)
-    position = add(jet, S.boom, -(20 + 4.8 * S.pull[0]) * narrow)
-    position = add(
-      add(position, up, 4.5 * narrow),
-      right,
-      aspect < 1 ? 0 : -2.4,
-    )
-    position[1] = Math.max(position[1], ground(position[0], position[2]) + 4, 5)
+    position = chase(aspect)
+    position[1] = Math.max(position[1] + S.lift, terrainHeight(position[0], position[2]) + 1.5, 5)
     const lead = add(S.direction, S.boom, -1)
-    const aim = add(add(jet, lead, 5), up, 3)
+    const aim = add(add(jet, lead, 5), up, 3 + (S.wreck?.back ?? 0) * 0.14)
     forward = unit(add(aim, position, -1))
     right = reject(right, forward)
     up = cross(forward, right)
     const shake = calm.matches
       ? 0
-      : clamp((S.speed - 220) / 130, 0, 1) * 0.022 +
-        S.boost * 0.035 +
-        clamp(S.g - 1.5, 0, 6) * 0.006
+      : clamp((S.speed - 260) / 130, 0, 1) * 0.012 +
+        S.boost * 0.026 +
+        clamp(S.g - 2.5, 0, 6) * 0.004 +
+        S.shake * S.shake * 0.55
     const wobble = (a, b) =>
       Math.sin(S.time * a) * 0.6 + Math.sin(S.time * b + 1.7) * 0.4
     position = add(position, right, wobble(71, 113) * shake)
@@ -504,6 +686,13 @@ if (flares)
     trigger(S, 'KeyX')
     flares.blur()
   }
+const chaff = document.querySelector('#chaff')
+if (chaff)
+  chaff.onclick = () => {
+    sound()
+    trigger(S, 'KeyZ')
+    chaff.blur()
+  }
 const pilot = document.querySelector('#pilot')
 const safety = document.querySelector('#safety')
 const warning = document.querySelector('strong')
@@ -534,7 +723,7 @@ onkeydown = (e) => {
   }
   if (
     /Arrow|Key[WASDQE]/.test(e.code) ||
-    (S.tour && /Key[FC]|Shift/.test(e.code))
+    (S.tour && /Key[FCB]|Shift/.test(e.code))
   )
     manual()
 }
@@ -567,11 +756,18 @@ canvas.onpointermove = (e) => {
     return
   }
   const [a, b] = pointers.get(e.pointerId)
-  const radius = Math.min(115, Math.min(innerHeight, innerWidth) * 0.22)
-  stick = [e.clientX - a, b - e.clientY].map((delta) => {
-    const v = clamp((Math.abs(delta) - 4) / radius, 0, 1)
-    return Math.sign(delta) * v * (0.45 + 0.55 * v)
-  })
+  const radius = clamp(Math.min(innerHeight, innerWidth) * 0.24, 70, 120),
+    reach = Math.hypot(e.clientX - a, e.clientY - b) || 1
+  const unitX = (e.clientX - a) / reach,
+    unitY = (e.clientY - b) / reach
+  // The centre trails an overlong drag, so reversing answers straight away.
+  const limit = radius + TOUCH_DEADZONE
+  if (reach > limit)
+    pointers.set(e.pointerId, [e.clientX - unitX * limit, e.clientY - unitY * limit, true])
+  const v = clamp((reach - TOUCH_DEADZONE) / radius, 0, 1),
+    push = v * (0.4 + 0.6 * v)
+  if (v) pointers.get(e.pointerId)[2] = true
+  stick = [unitX * push, -unitY * push]
   if (stick.some(Boolean)) manual()
 }
 canvas.onpointerup =
@@ -583,7 +779,8 @@ canvas.onpointerup =
         e.type === 'pointerup' &&
         start &&
         pointers.size === 1 &&
-        Math.hypot(start[0] - e.clientX, start[1] - e.clientY) < 4
+        !start[2] &&
+        Math.hypot(start[0] - e.clientX, start[1] - e.clientY) < TOUCH_DEADZONE
       )
         trigger(S, 'KeyM')
       if (e.pointerId === yoke) {
@@ -628,8 +825,8 @@ async function start() {
     return module
   }
   const common = await source('common.wgsl')
-  const [bake, world, clouds, jet, post, combat, hostile] = await Promise.all(
-    ['bake', 'world', 'clouds', 'jet', 'post', 'combat', 'bandit'].map(async (name) => {
+  const [bake, world, clouds, jet, post, combat, hostile, blast] = await Promise.all(
+    ['bake', 'world', 'clouds', 'jet', 'post', 'combat', 'bandit', 'blast'].map(async (name) => {
       const code =
         (name === 'clouds' ? await source('cloud-light.wgsl') : '') +
         (await source(name + '.wgsl'))
@@ -732,6 +929,16 @@ async function start() {
       const j = Math.floor((mod(z, LOOP) / LOOP) * MAP[1]) % MAP[1]
       return Math.max(0, field[j * MAP[0] + i])
     }
+    terrainHeight = (x, z) => {
+      const dz = LOOP / MAP[1],
+        a = x / 2 - 0.5,
+        b = z / dz - 0.5,
+        i = Math.floor(a),
+        j = Math.floor(b)
+      const at = (m, n) => ground((i + m + 0.5) * 2, (j + n + 0.5) * dz)
+      const mix = (p, q, t) => p + (q - p) * t
+      return mix(mix(at(0, 0), at(1, 0), a - i), mix(at(0, 1), at(1, 1), a - i), b - j)
+    }
   }
 
   const noise = texture(
@@ -771,7 +978,8 @@ async function start() {
   const edge = device.createSampler(linear)
   const compare = device.createSampler({ ...linear, compare: 'less-equal' })
 
-  const params = new Float32Array(44 + 64 * 4 + 36 + 4)
+  const params = new Float32Array(44 + 64 * 4 + 36 + 4 + 4 * 12 + 4)
+  const blasts = params.subarray(340, 388)
   const uniform = buffer(params, GPUBufferUsage.UNIFORM)
   const particles = new Float32Array(4096 * 6 * 9)
   const contacts = buffer(particles, GPUBufferUsage.VERTEX)
@@ -828,6 +1036,8 @@ async function start() {
       )
     }
   const grid = buffer(indices, GPUBufferUsage.INDEX)
+  const axes = new Float32Array(COLUMNS + ROWS)
+  const terrainGrid = buffer(axes, GPUBufferUsage.STORAGE)
   const shadow = texture([2048, 2048], 'depth32float', SAMPLED | TARGET)
 
   const meshLayout = {
@@ -972,6 +1182,7 @@ async function start() {
         blend: over,
       },
       clouds: { module: clouds, fragment: 'march', targets: [HDR, HDR] },
+      burn: { module: blast, fragment: 'burn' },
       composite: { module: post, fragment: 'composite' },
       threshold: { module: post, fragment: 'threshold' },
       shrink: { module: post, fragment: 'shrink' },
@@ -1024,6 +1235,7 @@ async function start() {
       jetColor: make(HDR, 1, 4, TRANSIENT),
       jetDepth: make('depth32float', 1, 4),
       jet: make(HDR),
+      blast: make(HDR, 2),
       total: make(HDR, 3),
       near: make(HDR, 3),
       hdr: make(HDR),
@@ -1057,6 +1269,7 @@ async function start() {
         7: compare,
         8: gravel.createView(),
         9: strata.createView(),
+        10: { buffer: terrainGrid },
       }),
       jet: group(P.jet, {
         0: frame,
@@ -1075,6 +1288,12 @@ async function start() {
         5: edge,
         4: T.worldDepth,
       }),
+      burn: group(P.burn, {
+        0: frame,
+        1: noise.createView(),
+        2: repeat,
+        3: T.worldDepth,
+      }),
       composite: group(P.composite, {
         0: frame,
         1: T.world,
@@ -1084,6 +1303,7 @@ async function start() {
         5: T.jet,
         6: T.jetDepth,
         10: T.worldDepth,
+        11: T.blast,
         8: maps[3],
         9: repeat,
       }),
@@ -1113,7 +1333,11 @@ async function start() {
   const stats = (window.stats = { frames: [], gpu: [], adapter: adapter.info })
 
   function draw() {
-    const V = view(canvas.width / canvas.height)
+    shape = canvas.width / canvas.height
+    const V = view(shape)
+    terrainAxis(axes, 0, COLUMNS, V.position[0], 2)
+    terrainAxis(axes, COLUMNS, ROWS, V.position[2], 4)
+    device.queue.writeBuffer(terrainGrid, 0, axes)
     params.set([
       ...V.position,
       S.time,
@@ -1130,7 +1354,7 @@ async function start() {
       ...V.ju,
       V.rush,
       ...V.jf,
-      S.throttle,
+      S.spool,
       canvas.width,
       canvas.height,
       1 / canvas.width,
@@ -1147,7 +1371,13 @@ async function start() {
         r = unit(cross(vertical, f))
       params.set([path(z), profile(z), z, i, ...f, 0, ...r, 0], 300 + i * 12)
     }
-    params.set([S.dew, S.deck, S.combat.struck ?? 0, 0], 336)
+    params.set([S.dew, S.deck, S.combat.struck ?? 0, S.brake], 336)
+    const live = fireballs(S.combat, V, blasts, (a, b) =>
+      cover.transmission(a, b, S.time, S.deck),
+    )
+    const gap = (p) => dot(add(p, V.position, -1), V.forward)
+    const inFront = S.combat.blasts.some((b) => gap(b.p) < gap(V.jet))
+    params.set([Number(!!S.wreck), live, Number(inFront), S.veil ?? 0], 388)
     const [hulls, plumes] = geometry(S.combat, V, particles)
     device.queue.writeBuffer(contacts, 0, particles, 0, (hulls + plumes) * 9)
     const bandits = formation(S.combat.targets, poses)
@@ -1156,8 +1386,9 @@ async function start() {
     launch.disabled = S.combat.lock < 1 || S.combat.cooldown > 0 || S.impact
     if (flares)
       flares.disabled = S.combat.flare > 0 || S.combat.flares < 1 || S.impact
+    if (chaff) chaff.disabled = S.combat.chaffCooldown > 0 || S.combat.chaff < 1 || S.impact
     device.queue.writeBuffer(uniform, 0, params)
-    const count = ribbons(vapour, V.position)
+    const count = S.wreck ? 0 : ribbons(vapour, V.position)
     device.queue.writeBuffer(vapourBuffer, 0, vapour)
 
     const encoder = device.createCommandEncoder()
@@ -1194,7 +1425,7 @@ async function start() {
       [T.shadow, 1],
       (p) => {
         p.setVertexBuffer(0, plane)
-        draw(p, 'caster', mesh.opaque)
+        if (!S.wreck) draw(p, 'caster', mesh.opaque)
       },
       stamp && { querySet: queries, beginningOfPassWriteIndex: 0 },
     )
@@ -1238,6 +1469,7 @@ async function start() {
       [color(T.jetColor, { resolveTarget: T.jet, storeOp: 'discard' })],
       [T.jetDepth, 0],
       (p) => {
+        if (S.wreck) return
         p.setVertexBuffer(0, plane)
         draw(p, 'jet', mesh.opaque)
         p.setPipeline(P.glass)
@@ -1248,6 +1480,7 @@ async function start() {
       },
     )
     pass([color(T.total), color(T.near)], null, (p) => draw(p, 'clouds', 3))
+    if (live) pass([color(T.blast)], null, (p) => draw(p, 'burn', 3))
     pass([color(T.hdr)], null, (p) => draw(p, 'composite', 3))
     pass([color(T.bloom[0])], null, (p) => draw(p, 'threshold', 3))
     for (let i = 1; i < 5; i++)
@@ -1275,12 +1508,13 @@ async function start() {
       if (stats.gpu.length > 600) stats.gpu.shift()
       stamp.unmap()
     })
-    hud.value =
+    hud.value = S.wreck ? '' :
       Math.round(S.speed * 1.944) +
       ' KT     ' +
       S.g.toFixed(1) +
       ' G   ' +
       (S.boost > 0.5 ? 'AB' : Math.round(S.throttle * 100) + '%') +
+      (S.brake > 0.1 ? '   BRK' : '') +
       (S.combat.hull < 1 ? '   HULL ' + Math.round(S.combat.hull * 100) + '%' : '')
     const key = (name) => (keyboard.matches ? ` [${name}]` : '')
     label(
@@ -1291,16 +1525,17 @@ async function start() {
     )
     label(safety, 'GCAS ' + (S.gcas ? 'on' : 'off') + key('G'))
     label(launch, 'Missile' + key('M'))
+    if (chaff) label(chaff, 'Chaff ' + S.combat.chaff + key('Z'))
     if (flares) label(flares, 'Flares ' + S.combat.flares + key('X'))
     label(
       warning,
       S.impact
-        ? (S.downed ? 'Shot down' : 'Impact') + ' · Restart' + key('R')
+        ? S.cause
         : S.recovery > 0.08
           ? 'GCAS · Pull up'
           : S.warning
             ? 'Terrain · Pull up'
-            : alarm(S, key('X')),
+            : alarm(S, key('X'), key('Z')),
     )
   }
 
