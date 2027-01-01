@@ -15,7 +15,7 @@ fn level(i:vec2i)->f32{let s=cell(i);return s.x+s.y;}
 @compute @workgroup_size(8,8)
 fn seed(@builtin(global_invocation_id) id:vec3u){
     let q=world((vec2f(id.xy)+.5)/vec2f(grid));
-    let tile=textureSampleLevel(relief,lin,q*.47+.18,0.);
+    let tile=pavement(q);
     let crown=1.75-.85*abs(q.x+.24);
     let rut=abs(abs(abs(q.x+.24)-1.63)-.76);
     let bed=crown+3.4*(tile.z-.5)+2.6*(noise(q*2.8)-.5)+.64*(noise(q*13.)-.5)-1.05*exp(-sq(rut/.19));

@@ -23,6 +23,27 @@ fn noise(p:vec2f)->f32{
     return mix(mix(hash(i),hash(i+vec2f(1,0)),s.x),
                mix(hash(i+vec2f(0,1)),hash(i+1.),s.x),s.y);
 }
+// The baked relief repeats every 2.13 m. Blend three copies, each shifted by
+// a random offset per triangle-grid vertex. Shifts keep the baked slopes valid.
+fn pavement(q:vec2f)->vec4f{
+    let g=mat2x2f(1.,0.,-.57735,1.1547)*q/1.35;
+    let base=floor(g);
+    let t=fract(g);
+    let upper=step(1.,t.x+t.y);
+    let corner=abs(vec2f(upper)-t);
+    var w=vec3f(1.-corner.x-corner.y,corner.x,corner.y);
+    w=w*w*w;
+    w/=w.x+w.y+w.z;
+    let side=1.-2.*upper;
+    let a=base+upper;
+    var sum=vec4f(0.);
+    for(var i=0;i<3;i++){
+        let v=a+side*vec2f(f32(i==1),f32(i==2));
+        let shift=vec2f(hash(v+31.7),hash(v+84.1));
+        sum+=w[i]*textureSampleLevel(relief,lin,q*.47+shift,0.);
+    }
+    return sum;
+}
 // Vehicle centre (x,z), travel direction and distance. Camera looks along +z.
 fn vehiclePose(index:i32)->vec4f{return f.poses[index];}
 // Half track, half width, camera-facing overhang and half wheelbase.

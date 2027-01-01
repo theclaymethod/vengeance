@@ -74,7 +74,8 @@ the reusable effects, limitations and dependencies.
 
 The existing Relic relief model runs once on a 256 × 256 grid. Its
 height contributes to the roadbed, and its slope and roughness break up
-the reflections. The learned surface is synthetic. It is shared with Glaze
+the reflections. `pavement()` blends three randomly shifted copies so the
+2.13 m patch does not repeat down the road. The learned surface is synthetic. It is shared with Glaze
 and has not been fitted to a road scan.
 
 Water runs in two WebGPU compute passes per 1/90 second tick. Each of the
@@ -100,6 +101,8 @@ Two sizes of wind-driven rain fall through the same depth buffer as the cars.
 Larger drops and their expanding rings share a landing time and position.
 Over standing water, some impacts throw a small droplet back into the air.
 The rings perturb reflection normals without adding mass to the water grid.
+They also tilt the sky reflection, which keeps them visible away from lamps.
+Fine grit is fixed to the road and fades where a pixel covers several grains.
 The water solver accounts for rainfall separately.
 Glare, far-road water beyond 12.8 metres, airborne spray and falling streaks
 are visual approximations. This is a shallow-water simulation with tuned

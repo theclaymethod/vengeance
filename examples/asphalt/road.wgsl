@@ -70,11 +70,15 @@ fn city(p:vec2f,aspect:f32)->vec3f{
     for(var i=0;i<64;i++){
         let j=f32(i);
         let a=hash(vec2f(j,8.));
-        let b=hash(vec2f(j,6.));
         let t=hash(vec2f(j,4.));
-        let q=vec2f((a-.5)*1.35*k,-.014-b*b*(.06+.16*abs(a-.5)));
+        let radius=.003+.008*t;
+        let x=(a-.5)*1.35*k;
+        // The flare tail is invisible past 36 radii.
+        if(abs(p.x-x)>36.*radius){continue;}
+        let b=hash(vec2f(j,6.));
+        let q=vec2f(x,-.014-b*b*(.06+.16*abs(a-.5)));
         let color=select(mix(amber,white,t*t),cyan,t>.94);
-        c+=color*lens(p-q,.003+.008*t)*(.085+.61*sq(b));
+        c+=color*lens(p-q,radius)*(.085+.61*sq(b));
     }
     return c;
 }
@@ -106,7 +110,7 @@ fn readings(q:vec2f,s:vec4f)->vec3f{
         c+=vec3f(.006,.25,.53)*min(1.,speed*5.)+vec3f(.07,.36,.31)*smoothstep(.11,.5,speed);
         c+=vec3f(.72,.93,.93)*arrow;
     }else{
-        let tile=textureSampleLevel(relief,lin,q*.47+.18,0.);
+        let tile=pavement(q);
         let slope=vec2f(.5)-tile.xy;
         let b=smoothstep(-2.8,4.,s.y);
         c+=mix(vec3f(.014,.033,.07),vec3f(.92,.61,.25),b)*(.78+slope.x);
@@ -148,7 +152,6 @@ fn rainWaves(q:vec2f)->vec2f{
     let uv=pixel.xy/f.size;
     let aspect=f.size.x/f.size.y;
     let p=(uv-vec2f(.5,horizon))*vec2f(aspect,1.);
-    let grain=hash(pixel.xy);
     let y=max(p.y,.001);
     let q=vec2f(p.x,focal())*(eye/y)+vec2f(0.,f.cameraZ);
     if(f.mode==4.){
@@ -169,15 +172,29 @@ fn rainWaves(q:vec2f)->vec2f{
         let sample=textureSampleLevel(pool,edgeSampler,waterUV(top),0.);
         return vec4f(readings(top,sample),1.);
     }
-    let block=textureSampleLevel(relief,lin,q*.47+.18,0.);
+    var car=shutterLayer(cars,carMotion,edgeSampler,uv,f.blur>0.);
+    if(p.y<.4){
+        let px=vec2f(.91,0.)/f.size;
+        let py=vec2f(0.,.91)/f.size;
+        let blur=textureSampleLevel(cars,edgeSampler,uv+px,0.)+textureSampleLevel(cars,edgeSampler,uv-px,0.)
+                +textureSampleLevel(cars,edgeSampler,uv+py,0.)+textureSampleLevel(cars,edgeSampler,uv-py,0.);
+        car=mix(car,blur*.25,.48);
+    }
+    // Skip the background wherever a car hides it completely.
+    let exposed=car.a<.999;
     var c=vec3f(0.);
-    if(p.y<.046){c=city(vec2f(p.x,min(0.,p.y)),aspect);}
-    if(p.y>0.){
+    if(exposed&&p.y<.046){c=city(vec2f(p.x,min(0.,p.y)),aspect);}
+    if(exposed&&p.y>0.){
+        let block=pavement(q);
         let coarse=noise(q*vec2f(3.6,4.6));
         let mid=noise(q*13.);
         let grit=noise(q*66.);
         let stone=noise(q*137.);
         let sand=noise(q*302.);
+        // Millimetre grit fixed to the road. Where a pixel spans more than one
+        // grain, fade to the mean so the texture cannot crawl or alias.
+        let span=eye/(y*f.size.y)*max(1.,focal()/y);
+        let grain=mix(.5,.5*(noise(q*410.)+noise(q*730.+19.)),1.-smoothstep(.0012,.006,span));
         let aggregate=.29*grit+.46*stone+.25*sand;
         let coord=waterUV(q);
         let near=(1.-smoothstep(10.,12.7,q.y))*(1.-smoothstep(3.38,3.8,abs(q.x)));
@@ -209,12 +226,17 @@ fn rainWaves(q:vec2f)->vec2f{
         let normal=(block.xy-.5)*.098+(vec2f(mid,coarse)-.5)*.084;
         let facets=vec2f(stone+grit-1.,sand+grain-1.);
         var slope=normal*(1.-puddle*.88)+facets*mix(.121,.009,puddle)+ripple*puddle*.099;
+        var glint=0.;
         if(f.rain>0.&&puddle>.01&&q.y-f.cameraZ<5.){
             let fade=1.-smoothstep(1.6,5.,q.y-f.cameraZ);
-            slope+=rainWaves(q)*.085*puddle*fade;
+            let rings=rainWaves(q)*puddle*fade;
+            slope+=rings*.11;
+            glint=rings.y*fade;
         }
         let rough=mix(.041+.036*block.w,.005,puddle)+.085*dry;
-        let facing=pow(1.-min(1.,y),3.);
+        // Rings tilt the sky reflection, so they stay visible in dark water.
+        // The 2 cm solver waves are too coarse here and read as grey smears.
+        let facing=pow(1.-clamp(y+1.1*glint,0.,1.),3.);
         ground+=water*(.023+.18*facing)*vec3f(.21,.39,.64)*(.34+.74*puddle);
         let focus=smoothstep(.01,.23,y);
         let breakup=mix(.57,mix(.031+1.65*sq(fleck)*grain,.84+.23*grain,puddle),focus);
@@ -243,6 +265,8 @@ fn rainWaves(q:vec2f)->vec2f{
             let footprint=sqrt(vec2f(width*width,height*height)+travel*travel/6.);
             let w=footprint.x;
             let shift=slope.x*(.54+1.69*y)*mix(.05,1.,focus);
+            // Both lobes are below e^-7 here, under one 8-bit step.
+            if(abs(dx)-abs(shift)>19.6*w){continue;}
             let along=dy+slope.y*(.38+2.*y)*mix(.05,1.,focus);
             let spread=exp(-sq((dx+shift)/w));
             let shine=exp(-sq(along/footprint.y))*height/footprint.y;
@@ -251,21 +275,12 @@ fn rainWaves(q:vec2f)->vec2f{
             let halo=exp(-abs(dx+shift*.41)/(w*2.8)-y*5.);
             ground+=power*l.c*((beam*breakup+.055*halo)*water+(.009+.012*grain*focus)*halo*dry);
         }
-        ground+=vec3f(.095,.136,.186)*wet*exp(-edge*175.)*grain;
+        ground+=vec3f(.095,.136,.186)*wet*exp(-edge*175.)*grain*.3;
         for(var i=0;i<4;i++){
             let delta=abs(q-vehiclePose(i).xy);
             ground*=1.-.91*(1.-smoothstep(.71,1.22,max(delta.x/profile(i).y,delta.y/profile(i).z)));
         }
-        ground+=min(1.,state.w)*near*vec3f(.22,.32,.43)*grain;
         c=mix(c,ground,smoothstep(0.,.046,p.y));
-    }
-    var car=shutterLayer(cars,carMotion,edgeSampler,uv,f.blur>0.);
-    if(p.y<.4){
-        let px=vec2f(.91,0.)/f.size;
-        let py=vec2f(0.,.91)/f.size;
-        let blur=textureSampleLevel(cars,edgeSampler,uv+px,0.)+textureSampleLevel(cars,edgeSampler,uv-px,0.)
-                +textureSampleLevel(cars,edgeSampler,uv+py,0.)+textureSampleLevel(cars,edgeSampler,uv-py,0.);
-        car=mix(car,blur*.25,.48);
     }
     c=c*(1.-car.a)+car.rgb;
     let ray=normalize(vec3f(p.x,-p.y,focal()));
@@ -323,5 +338,6 @@ fn rainWaves(q:vec2f)->vec2f{
     let vignette=1.-.91*dot(uv-.5,uv-.5);
     c*=vignette*1.15;
     c=pow(c/(1.+c),vec3f(.49));
-    return vec4f(c+.016*(grain-.5),1.);
+    // One 8-bit step of dither hides banding in the fog.
+    return vec4f(c+(hash(pixel.xy)-.5)/255.,1.);
 }
