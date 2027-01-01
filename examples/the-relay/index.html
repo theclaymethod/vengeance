@@ -2,238 +2,105 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>THE RELAY — Blood WASM · Pure WebGPU Player</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>The Relay</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23070709'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23e07b39'/%3E%3Cpath d='M3 22 29 10' stroke='%23ecebe7' stroke-width='2'/%3E%3C/svg%3E" />
 <style>
-  :root {
-    color-scheme: dark;
-    --bg: #070709;
-    --fg: #ecebe7;
-    --muted: #8b8781;
-    --accent: #e07b39;
-    --line: rgba(255, 255, 255, 0.11);
-  }
+  :root { color-scheme: dark; --bg: #070709; --fg: #ecebe7; --muted: #8b8781; --accent: #e07b39; --line: rgba(255, 255, 255, 0.12); }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
-    width: 100%; height: 100%;
-    background: var(--bg);
-    color: var(--fg);
+  html, body { height: 100%; }
+  body {
+    height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr);
+    background: var(--bg); color: var(--fg); overflow: hidden; user-select: none;
     font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    user-select: none;
   }
-  .bar {
-    height: 138px;
-    padding: 0 36px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 24px;
-    background: #050507;
-    z-index: 5;
-  }
-  .bar.top {
-    border-bottom: 1px solid var(--line);
-    align-items: flex-end;
-    padding-bottom: 18px;
-  }
-  .bar.bottom {
-    border-top: 1px solid var(--line);
-    flex-direction: column;
-    justify-content: center;
-    align-items: stretch;
-    gap: 12px;
-    padding-top: 14px;
-  }
-  .brand {
-    display: flex;
-    align-items: baseline;
-    gap: 14px;
-  }
-  .brand h1 {
-    font-size: 16px;
-    font-weight: 600;
-    letter-spacing: 0.22em;
-  }
-  .credit {
-    font-size: 12px;
-    color: var(--muted);
-    letter-spacing: 0.02em;
-  }
-  .mono {
-    font-family: ui-monospace, "SF Mono", Menlo, monospace;
-    font-variant-numeric: tabular-nums;
-  }
-  .badge {
-    font-size: 11px;
-    color: #c9c3bb;
-    letter-spacing: 0.05em;
-  }
-  .stage {
-    position: relative;
-    width: 100%;
-    flex: 1 1 auto;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: #000;
-    overflow: hidden;
-  }
-  canvas#gpu {
-    width: 100%;
-    height: auto;
-    max-height: 100%;
-    aspect-ratio: 1920 / 804;
-    display: block;
-    background: #000;
-  }
+  header { padding: max(14px, env(safe-area-inset-top)) max(clamp(14px, 3vw, 36px), env(safe-area-inset-right)) 12px max(clamp(14px, 3vw, 36px), env(safe-area-inset-left)); display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+  h1 { font-size: 17px; font-weight: 600; white-space: nowrap; }
+  .credit { font-size: 13px; color: var(--muted); }
+  .credit a { color: inherit; }
+  main { position: relative; display: flex; align-items: center; justify-content: center; background: #000; overflow: hidden; container-type: size; }
+  .frame { position: relative; width: min(100cqw, 100cqh * 1920 / 804); aspect-ratio: 1920 / 804; container-type: inline-size; }
+  canvas#gpu { display: block; width: 100%; height: 100%; }
   #title-overlay {
-    position: absolute;
-    right: 64px;
-    bottom: 52px;
-    font-size: 18px;
-    letter-spacing: 0.22em;
-    font-weight: 500;
-    color: rgba(244, 238, 229, 0.92);
-    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85);
-    pointer-events: none;
-    opacity: 0;
+    position: absolute; right: 3.4cqw; bottom: 3.4cqw; font-size: clamp(10px, 1.1cqw, 20px); letter-spacing: 0.18em; font-weight: 500;
+    color: rgba(244, 238, 229, 0.92); text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85); pointer-events: none; opacity: 0;
   }
   #end-overlay {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    font-size: 26px;
-    font-weight: 400;
-    letter-spacing: 0.06em;
-    color: #f3f1ec;
-    background: rgba(5, 5, 7, 0.88);
-    pointer-events: none;
-    opacity: 0;
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1cqw;
+    font-size: clamp(13px, 2cqw, 30px); color: #f3f1ec; background: #050507; pointer-events: none; opacity: 0;
   }
-  .hud-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 20px;
-  }
-  .shot-info {
-    display: flex;
-    align-items: baseline;
-    gap: 16px;
-  }
-  #hud-shot {
-    font-size: 16px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    color: var(--fg);
-    min-width: 240px;
-  }
-  #hud-frame, #hud-lens, #hud-odo, #hud-perf {
-    font-size: 13px;
-    color: var(--muted);
-  }
-  #hud-perf {
-    color: #d7b292;
-  }
-  .tread-row {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    margin-left: 4px;
-  }
-  .tread-pip {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--accent);
-    opacity: 0.2;
-  }
-  .controls {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
+  #message { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; font-size: 15px; }
+  #message:empty { display: none; }
+  footer { min-width: 0; padding: 10px max(clamp(14px, 3vw, 36px), env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(clamp(14px, 3vw, 36px), env(safe-area-inset-left)); display: flex; flex-direction: column; gap: 8px; }
+  #shot { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  input#scrub { width: 100%; min-height: 28px; accent-color: var(--accent); cursor: pointer; }
+  .controls { display: flex; gap: 8px; }
   button {
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--fg);
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 4px 10px;
-    font-size: 11px;
-    letter-spacing: 0.04em;
-    cursor: pointer;
+    flex: none; min-height: 36px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap;
+    background: rgba(255, 255, 255, 0.06); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
   }
-  button:hover { background: rgba(255, 255, 255, 0.12); }
-  button.active {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #0b0705;
-    font-weight: 600;
+  @media (hover: hover) { button:not([aria-current="true"]):hover { background: rgba(255, 255, 255, 0.13); } }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button[aria-current="true"] { background: var(--accent); border-color: var(--accent); color: #0b0705; font-weight: 600; }
+  #cuts { position: static; width: auto; border: 0; background: none; color: inherit; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; }
+  #cuts button { padding-inline: 8px; }
+  #btn-cuts { display: none; }
+  #debug { font: 12px ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted); overflow-wrap: anywhere; }
+  @media (pointer: coarse) {
+    button, input#scrub { min-height: 44px; }
   }
-  #cut-chips {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    flex-wrap: nowrap;
+  @media (max-width: 640px) {
+    .controls button { flex: 1; font-size: 14px; }
   }
-  input#scrub {
-    width: 100%;
-    height: 3px;
-    accent-color: var(--accent);
-    cursor: pointer;
-    background: rgba(255, 255, 255, 0.14);
+  @media (max-width: 640px), (max-height: 520px) {
+    button, input#scrub { min-height: 44px; }
+    #btn-cuts { display: block; }
+    #cuts:not(:popover-open) { display: none; }
+    #cuts:popover-open {
+      position: fixed; inset: auto 0 calc(142px + max(12px, env(safe-area-inset-bottom))); padding: 12px 14px;
+      display: grid; grid-template-columns: 1fr 1fr; max-height: 50dvh; overflow: hidden auto; background: #141416; border-radius: 14px 14px 0 0;
+    }
+    #cuts button { white-space: normal; }
+    main:has(~ footer #cuts:popover-open) { align-items: start; }
+  }
+  @media (max-height: 520px) {
+    header { padding-block: 6px; }
+    footer { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 10px; padding-block: 4px max(6px, env(safe-area-inset-bottom)); }
+    #shot { display: none; }
+    #cuts:popover-open { grid-template-columns: repeat(4, 1fr); bottom: calc(52px + max(6px, env(safe-area-inset-bottom))); }
+    #debug { grid-column: 1 / -1; }
   }
 </style>
 </head>
 <body>
-  <header class="bar top">
-    <div class="brand">
-      <h1>THE RELAY</h1>
-      <span class="credit">by Derek Nee · MIT code / CC BY 4.0 art · real Conform.json + odometry.npz + hero geometry</span>
-    </div>
-    <div id="hud-wasm" class="badge mono">Loading Blood 0.0.30 WASM…</div>
+  <header>
+    <h1>The Relay</h1>
+    <p class="credit">A film by <a href="https://flowith.io/community/the-relay">Derek Nee</a>. MIT code, CC BY 4.0 art.</p>
   </header>
 
-  <main class="stage">
-    <canvas id="gpu"></canvas>
-    <div id="title-overlay"></div>
-    <div id="end-overlay">
-      <div>First we caught the rocket.</div>
-      <div>Then we crossed the dark.</div>
-      <div>Now, someone is home.</div>
+  <main>
+    <div class="frame">
+      <canvas id="gpu" aria-label="The Relay, rendered live"></canvas>
+      <div id="title-overlay"></div>
+      <div id="end-overlay">
+        <div>First we caught the rocket.</div>
+        <div>Then we crossed the dark.</div>
+        <div>Now, someone is home.</div>
+      </div>
     </div>
+    <div id="message" role="status">Loading the film…</div>
   </main>
 
-  <footer class="bar bottom">
-    <div class="hud-row">
-      <div class="shot-info">
-        <span id="hud-shot">Initializing…</span>
-        <span id="hud-frame" class="mono"></span>
-        <span id="hud-lens" class="mono"></span>
-        <span id="hud-odo" class="mono"></span>
-        <span class="tread-row" title="6-wheel odometry.npz tread contacts (48/rev)">
-          <span class="tread-pip"></span><span class="tread-pip"></span><span class="tread-pip"></span>
-          <span class="tread-pip"></span><span class="tread-pip"></span><span class="tread-pip"></span>
-        </span>
-      </div>
-      <div id="hud-perf" class="mono"></div>
+  <footer>
+    <div id="shot"></div>
+    <div class="controls">
+      <button id="btn-play">Pause</button>
+      <button id="btn-mode">Play full film</button>
+      <button id="btn-cuts" popovertarget="cuts">Shots</button>
     </div>
-    <input id="scrub" type="range" min="0" max="2519" step="1" value="1680" />
-    <div class="hud-row">
-      <div class="controls">
-        <button id="btn-play">Pause</button>
-        <button id="btn-mode">Showcase 6s</button>
-      </div>
-      <div id="cut-chips"></div>
-    </div>
+    <input id="scrub" type="range" min="0" max="2519" step="1" value="1680" aria-label="Film position" />
+    <nav id="cuts" popover aria-label="Jump to a shot"></nav>
+    <div id="debug" hidden></div>
   </footer>
 
   <script type="module" src="./app.js"></script>

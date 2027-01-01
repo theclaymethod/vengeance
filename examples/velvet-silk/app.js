@@ -158,7 +158,7 @@ async function start() {
     const pose = posed([...role.at, role.yaw], role.silk, role.velvet)
     // A row of three steps twice as far through time, which halves the cost of each solver.
     const wind = await createWind(device, windCode, home, noise.createView(), {STEP: ensemble ? 1 / 480 : 1 / 960, phase: role.phase})
-    const f = {role, pose, wind, scene: space(400, U.UNIFORM | U.COPY_DST), keyMap: shadow(ensemble ? 1536 : 2048), rimMap: shadow(ensemble ? 1536 : 2048),
+    const f = {role, pose, wind, scene: space(400, U.UNIFORM | U.COPY_DST), keyMap: shadow(2048), rimMap: shadow(2048),
       bounce: space(model.probes * 4), ground: texture([96, 96], 'rgba16float', T.TEXTURE_BINDING | T.STORAGE_BINDING).createView()}
     f.sceneGroup = group(sceneOnly, {0: f.scene, 11: pose})
     f.mirrorWorld = group(world, worldMap(f, blank))
@@ -181,7 +181,10 @@ async function start() {
       pass.setBindGroup(0, bind(points[silk], pose)); pass.setPipeline(every); pass.dispatchWorkgroups(...cover)
       pass.end()
       device.queue.submit([encoder.finish()])
-      return {cols, rows, mesh, meshing: wind.moved.map(copy => bind(copy[silk], pose)), fine: indices(cols, rows, 1), coarse: indices(cols, rows, 2), far: indices(cols, rows, ensemble ? 4 : 2), group: group(sheetLayout, {0: sheet, 1: mesh, 2: glow}), dark: group(sheetLayout, {0: sheet, 1: mesh, 2: noGlow}), glowGroup: group(glowLayout, {2: glow})}
+      // The narrow sash needs the same pleats in its shadow and reflection.
+      const coarse = indices(cols, rows, 2)
+      const far = ensemble && !silk ? indices(cols, rows, 4) : coarse
+      return {cols, rows, mesh, meshing: wind.moved.map(copy => bind(copy[silk], pose)), fine: indices(cols, rows, 1), coarse, far, group: group(sheetLayout, {0: sheet, 1: mesh, 2: glow}), dark: group(sheetLayout, {0: sheet, 1: mesh, 2: noGlow}), glowGroup: group(glowLayout, {2: glow})}
     })
     figures.push(f)
   }
@@ -193,7 +196,7 @@ async function start() {
   const pipelineLayout = (...bindGroupLayouts) => device.createPipelineLayout({bindGroupLayouts})
   const full = pipelineLayout(world, sheetLayout), flat = pipelineLayout(sceneOnly, sheetLayout)
   const hdr = 'rgba16float', depth = 'depth24plus'
-  // Three figures stand small enough for their soft shadows to take half the samples.
+  // Three figures stand small enough for their soft shadows to take fewer samples.
   const soft = ['velvet', 'silk', 'plinthStone', 'backdrop'], taps = ensemble ? {NEAR_TAPS: 8, LIT_TAPS: 10} : {}
   const draw = (vertex, fragment, {cull = 'none', count = 4, blend, write = true, test = 'less', l = full, zFormat = depth} = {}) => device.createRenderPipelineAsync({
     layout: l, vertex: {module: surface, entryPoint: vertex}, fragment: fragment ? {module: surface, entryPoint: fragment, constants: soft.includes(fragment) ? taps : {}, targets: [{format: hdr, blend}]} : undefined,
@@ -201,9 +204,10 @@ async function start() {
   const post = (entryPoint, target) => device.createRenderPipelineAsync({layout: 'auto', vertex: {module: post_, entryPoint: 'full'}, fragment: {module: post_, entryPoint, targets: [{format: target}]}})
   const over = {color: {srcFactor: 'one', dstFactor: 'one-minus-src-alpha'}, alpha: {srcFactor: 'one', dstFactor: 'one-minus-src-alpha'}}
   const map = {count: 1, l: flat, zFormat: 'depth32float'}, image = {count: 1}
-  const [keyDepth, keyPlinth, rimDepth, rimPlinth, backdrop, plinth, velvet, silk, pile, mirrored, mirroredPlinth, gather, illuminate, shrink, lift, show] = await Promise.all([
+  const [keyDepth, keyPlinth, rimDepth, rimPlinth, backdrop, plinth, velvet, silk, pile, binding, cap, mirrored, mirroredPlinth, gather, illuminate, shrink, lift, show] = await Promise.all([
     draw('keyDepth', null, map), draw('keyPlinth', null, map), draw('rimDepth', null, map), draw('rimPlinth', null, map),
     draw('room', 'backdrop', {write: false, test: 'less-equal'}), draw('plinth', 'plinthStone'), draw('drape', 'velvet'), draw('drape', 'silk'), draw('pile', 'strand', {cull: 'back', blend: over, write: false}),
+    draw('binding', 'velvet'), draw('cap', 'lacquer'),
     draw('mirrored', 'mirrorColour', image), draw('mirroredPlinth', 'mirrorStone', image),
     device.createComputePipelineAsync({layout: pipelineLayout(sceneOnly, empty, gatherLayout), compute: {module: perFrame, entryPoint: 'gather'}}),
     device.createComputePipelineAsync({layout: pipelineLayout(world, sheetLayout, glowLayout), compute: {module: perFrame, entryPoint: 'illuminate'}}),
@@ -228,6 +232,10 @@ async function start() {
   // ---- State ----
   const rad = Math.PI / 180, centre = [0.1, -0.1, 0.7], views = {
     whole: ensemble ? [0, -0.35, 0.72, -90, 9, 10.5] : [0.18, -0.2, 0.645, -87, 7, 5.6], silk: [0.045, -0.20, 1.17, -74, 10, 0.68], velvet: [-0.20, -0.20, 0.42, -122, 12, 1.05]}
+  // Too narrow for the row side by side, so a tall screen sees it from upwind, one figure behind another.
+  const whole = views.whole
+  const stand = () => { views.whole = !portrait() ? whole : ensemble ? [0.1, -0.2, 0.5, -150, 11, 13.5] : [0.4, -0.2, 0.7, -87, 7, 5.6] }
+  stand()
   let goal = [...(views[params.get('view')] || views.whole)], camera = [...goal], speed = goal.map(() => 0)
   let network = params.get('network') === '0' ? 0 : 1, blend = network, angle = Number(params.get('light')) || 0, time = Number(params.get('t')) || 0
   let paused = params.has('paused') || matchMedia('(prefers-reduced-motion: reduce)').matches, held = !!angle, raf = 0, last = 0, rimReady = false, pending = false, frames = 0, layers = 12, detail = 'fine', settling = true
@@ -249,7 +257,7 @@ async function start() {
     const composed = shot !== null && !taken && portrait()
     const room = composed ? 0 : shot !== null && !framed ? 1 : Math.min(1, Math.max(0, distance - 2))
     // The row is wider than a single figure, so it needs a wider screen before it can stop standing back.
-    const fit = 1 + (Math.max(1, (ensemble ? 1.6 : 0.9) / aspect) - 1) * room, angleOfView = fov * rad
+    const fit = 1 + (Math.max(1, (ensemble ? portrait() ? 0.46 : 1.6 : 1.04) / aspect) - 1) * room, angleOfView = fov * rad
     // Keep the sash clear of the controls in the full view.
     const lift = params.has('clean') ? 0 : Math.min(1, Math.max(0, distance - 3)) * 0.11
     const at = [x, y, z], eye = around(at, distance * fit, az * rad, el * rad)
@@ -264,7 +272,7 @@ async function start() {
     const inverse = invert(view)
     const pixel = 2 * Math.tan(angleOfView / 2) * distance * fit / h
     const near = Math.min(1, Math.max(0, (0.0016 - pixel) / 0.001))
-    layers = near > 0 ? 12 : ensemble ? 3 : 5
+    layers = near > 0 ? 6 : ensemble ? 0 : 3
     // Triangles smaller than a few pixels cost more shading than they add detail.
     detail = pixel > (ensemble ? 0.0024 : 0.0008) ? ensemble ? 'far' : 'coarse' : ensemble && pixel > 0.0008 ? 'coarse' : 'fine'
     // Every figure has the same lamps, standing around it.
@@ -286,6 +294,7 @@ async function start() {
     if (!w || !h) return
     if (!targets || w !== canvas.width || h !== canvas.height) resize(w, h)
     uniforms(w, h)
+    document.body.classList.toggle('close', shot !== null || camera[5] < 3)
     const encoder = device.createCommandEncoder(), measure = timed && !pending
     const colour = (view, resolveTarget) => ({view, resolveTarget, loadOp: 'clear', storeOp: resolveTarget ? 'discard' : 'store', clearValue: [0, 0, 0, 0]})
     const z = (view, keep) => ({view, depthLoadOp: 'clear', depthStoreOp: keep ? 'store' : 'discard', depthClearValue: 1})
@@ -347,13 +356,15 @@ async function start() {
       const [gown, sash] = f.sheets
       main.setBindGroup(1, gown.group)
       main.setPipeline(velvet); indexed(main, gown, detail)
+      main.setPipeline(binding); main.draw(224 * 12 * 6)
+      main.setPipeline(cap); main.draw(224 * 6 * 6)
       main.setBindGroup(1, sash.group); main.setPipeline(silk); indexed(main, sash, detail)
       main.setPipeline(plinth); main.draw(48 * 256)
     })
     main.setBindGroup(0, targets.world[figures.indexOf(hero)]); main.setBindGroup(1, sheets[1].group)
     main.setPipeline(backdrop); main.draw(3)
     main.setPipeline(pile)
-    figures.forEach((f, i) => { main.setBindGroup(0, targets.world[i]); main.setBindGroup(1, f.sheets[0].group); indexed(main, f.sheets[0], lod, layers) })
+    if (layers) figures.forEach((f, i) => { main.setBindGroup(0, targets.world[i]); main.setBindGroup(1, f.sheets[0].group); indexed(main, f.sheets[0], lod, layers) })
     main.end()
     quad(targets.halo, lift, targets.lift)
     for (const mip of targets.haloChain) quad(mip.view, shrink, mip.group)
@@ -399,7 +410,7 @@ async function start() {
       const [step, blasts] = shot === null ? [dt, figures.map(() => [strength * GALE])] : direct(dt)
       figures.forEach(({wind}, i) => {
         const still = wind.still
-        wind.advance(step, ...blasts[i])
+        wind.advance(Math.min(step, 1 / 40), ...blasts[i])
         blown ||= !(still && wind.still)
       })
     }
@@ -497,7 +508,15 @@ async function start() {
     if (move) turn(...move); else if (e.key === '+' || e.key === '=') zoom(0.85); else if (e.key === '-') zoom(1.18); else return
     e.preventDefault()
   }
-  window.onresize = refresh
+  let tall = portrait()
+  window.onresize = () => {
+    if (tall !== portrait()) {
+      tall = !tall
+      stand()
+      if (shot === null && chosen.dataset.view === 'whole') aim('whole')
+    }
+    refresh()
+  }
   document.onvisibilitychange = () => { cancelAnimationFrame(raf); raf = 0; refresh() }
   window.velvet = {samples, figures, length: film.length, model: model.bytes, get frames() { return frames }, get angle() { return angle }, wind, sheets, GALE, get camera() { return goal }, views, device,
     get shot() { return shot }, get slow() { return slow }, setCinema,

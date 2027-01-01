@@ -3,6 +3,8 @@
 @group(0) @binding(4) var surface:texture_2d<f32>;
 @group(0) @binding(5) var<uniform> f:Frame;
 @group(0) @binding(6) var film:texture_2d<f32>;
+@group(0) @binding(7) var touchWave:texture_2d<f32>;
+@group(0) @binding(8) var touchLight:texture_2d<f32>;
 @vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
     return vec4f(vec2f(f32((i<<1u)&2u),f32(i&2u))*2.-1.,1,1);
 }
@@ -12,7 +14,20 @@ fn bed(p:vec2f)->vec4f {
 fn water(p:vec2f)->vec4f {
     return textureSampleLevel(surface,linear,uv(p),0);
 }
-fn glow(p:vec2f)->f32 { return water(p).w; }
+fn touchUv(p:vec2f)->vec2f { return (p-vec2f(-4,1))/vec2f(8,5); }
+fn touchHeight(p:vec2f)->f32 { return textureSampleLevel(touchWave,linear,touchUv(p),0).x; }
+fn planktonLight(p:vec2f)->f32 {
+    let l=textureSampleLevel(touchLight,linear,touchUv(p),0);
+    return l.x+.55*l.y;
+}
+// The solver's tracer saturates under a finger, so compress it into a soft underlight.
+fn soft(w:f32)->f32 { return w/(1.+1.7*w); }
+fn glow(p:vec2f)->f32 { return .5*soft(water(p).w)+.3*soft(planktonLight(p)); }
+fn aces(x:vec3f)->vec3f { return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),vec3f(0),vec3f(1)); }
+// Deep blue through azure to ice, with a filmic shoulder (after Glowing Plankton).
+fn emission(g:f32)->vec3f {
+    return vec3f(.004,.2,.9)*g*.8+vec3f(.01,.34,.74)*g*g*.42+vec3f(.5,.8,1.)*g*g*g*.13;
+}
 fn dist(p:vec2f)->f32 { return sqrt(dot(p,p)); }
 const gold=vec3f(1.,.77,.48);
 const lights=array<f32,7>(-.735,-.522,-.474,-.187,.152,.417,.69);
@@ -75,8 +90,20 @@ fn rock(q:vec2f,y:f32)->vec3f {
     let bounced=wet*(.56*glow(edge)+.31*glow(q+norm.xy*.15)+.13*glow(q+norm.xy*.25));
     let view=normalize(vec3f(-q,1.-y));
     let sheen=pow(1.-clamp(dot(norm,view),0.,1.),4.)*wet;
-    return (vec3f(.032,.038,.055)+top)*(mineral*(1.-.28*wet))+vec3f(.022,.63,1.)*bounced
+    return (vec3f(.032,.038,.055)+top)*(mineral*(1.-.28*wet))+vec3f(.012,.4,.92)*bounced
         +vec3f(.195,.26,.39)*sheen*(.3+.7*key);
+}
+// Rare single cells blinking on their own in still water.
+fn twinkle(p:vec2f,t:f32)->f32 {
+    let g=p*vec2f(17,13);
+    let cell=floor(g);
+    let pick=hash(cell);
+    if(pick<.9) { return 0.; }
+    let at=vec2f(hash(cell+7.3),hash(cell+13.1))*.6+.2;
+    let beat=fract(t*(.09+.11*hash(cell+3.7))+pick*31.);
+    let pulse=sq(max(0.,1.-abs(beat-.5)*7.));
+    let d=fract(g)-at;
+    return pulse*(exp(-dot(d,d)*150.)+.18*exp(-dot(d,d)*22.));
 }
 fn reflections(p:vec2f,ripple:vec2f,rough:f32)->vec3f {
     let y=p.y;
@@ -106,12 +133,14 @@ fn sea(p:vec2f)->vec3f {
     let a=water(q+dx); let b=water(q-dx);
     let c=water(q+dx.yx); let d=water(q-dx.yx);
     let slope=vec2f(a.x-b.x,c.x-d.x)*inside/.042;
+    let tx=vec2f(.018,0);
+    let touched=vec2f(touchHeight(q+tx)-touchHeight(q-tx),touchHeight(q+tx.yx)-touchHeight(q-tx.yx))*inside/.036;
     let drift=vec2f(-.39,.78)*t;
     let broad=n(q*vec2f(1.6,3.9)+drift);
     let wind=n(q*vec2f(5.6,13.)+broad.xy*.74+drift*1.87);
     let chop=n(q*vec2f(13.,31.)+wind.zw+drift*2.45);
     let fine=n(q*vec2f(36,69)+chop.xy+drift*3.);
-    let ripple=(broad.xy+wind.yz*.55+chop.xy*.31+fine.zw*.16)*(.46+.46*f.drive)+slope*3.6;
+    let ripple=(broad.xy+wind.yz*.55+chop.xy*.31+fine.zw*.16)*(.46+.46*f.drive)+slope*3.6+touched*1.5;
     // Directional gravity waves perturb the reflected sky under the capillary ripples.
     let swell=sin(dot(q,vec2f(2.32,13.4))+t*10.4+1.4*broad.x)
         +.56*sin(dot(q,vec2f(-5.5,22.1))+t*14.7+1.6*wind.z);
@@ -135,7 +164,7 @@ fn sea(p:vec2f)->vec3f {
         seaColor*=1.-.77*shadow;
         // Reflect the dusk sky at grazing angles. Follow the transmitted ray
         // through the surface to a depth estimate from the same seabed.
-        let normal=normalize(vec3f(-slope-.095*ripple-vec2f(.004,.024)*swell,1.));
+        let normal=normalize(vec3f(-slope-touched*.7-.095*ripple-vec2f(.004,.024)*swell,1.));
         let incident=normalize(vec3f(p.x,1.,-p.y));
         let mu=clamp(-dot(normal,incident),0.,1.);
         let fresnel=.0204+.9796*pow(1.-mu,5.);
@@ -153,9 +182,15 @@ fn sea(p:vec2f)->vec3f {
         let horizonLight=exp(-sq((reflectedRay.z-.09)*9.));
         let glint=smoothstep(.09,.36,p.y)*(1.-shadow)*horizonLight;
         seaColor+=mix(vec3f(.33,.52,.77),vec3f(1.,.73,.56),dusk)*glint*(.19+.74*fresnel);
-        // Emissive plankton illuminate the refracted bottom as well as the surface.
+        // Light the near and far faces of the finger's ripples so the hollow reads.
+        let facing3=dot(touched,vec2f(-.35,.94));
+        seaColor*=1.+clamp(facing3*.9,-.38,.4);
+        seaColor+=vec3f(.2,.34,.55)*smoothstep(.08,.5,facing3)*.22;
+
+        // Emissive plankton: a soft underlight from the solver, sharp light where fingers shear.
         let halo=(glow(q+.11*dx/.021)+glow(q-.11*dx/.021)+glow(q+.11*dx.yx/.021)+glow(q-.11*dx.yx/.021))*.25;
-        let scatter=.46*halo+.38*s.w+.16*glow(below);
+        let spread=glow(q+vec2f(.17,.12))+glow(q-vec2f(.17,.12))
+            +glow(q+vec2f(.12,-.17))+glow(q-vec2f(.12,-.17));
         let pattern=q+ripple*.008+.006*wind.xy+drift*.029;
         let cloud=n(pattern*22.+broad.xy*2.);
         let cells=n(pattern*89.+cloud.xy*1.36);
@@ -164,20 +199,25 @@ fn sea(p:vec2f)->vec3f {
         let point=hash(floor(specks));
         let mote=fract(specks)-.22-.56*vec2f(fract(point*13.),fract(point*27.));
         let radius=dot(mote,mote);
-        let spark=smoothstep(.76,1.,point)*(exp(-radius*75.)+4.*exp(-radius*560.));
-        let density=max(.03,.66+cloud.z+cells.w*.81+dust.y*.57);
-        let sparks=pow(max(0.,dust.z+.51),10.)*14.+pow(max(0.,cells.y+.5),12.)*5.+spark*16.;
-        let light=s.w*density;
+        let spark=smoothstep(.72,1.,point)*(exp(-radius*75.)+4.*exp(-radius*560.));
+        let grain=max(0.,.28+cloud.z*.9+cells.w*1.3+dust.y*.9);
         let crest=clamp(length(slope)*3.3,0.,1.);
-        let energy=(light*(.67+crest*1.67+sparks)+.14*halo);
-        let spread=glow(q+vec2f(.17,.12))+glow(q-vec2f(.17,.12))
-            +glow(q+vec2f(.12,-.17))+glow(q-vec2f(.12,-.17));
-        seaColor+=vec3f(.006,.052,.142)*sqrt(.25*spread+scatter);
-        seaColor+=vec3f(.008,.256,.48)*gravel*sqrt(scatter);
-        seaColor+=vec3f(.009,.38,.72)*(1.-exp(-energy*2.8));
-        seaColor+=vec3f(.025,.76,.62)*(1.-exp(-energy*.89));
-        seaColor+=vec3f(.82,1.,1.)*(1.-exp(-sq(energy*.358)));
-        seaColor+=vec3f(.61,.79,1.)*spark*min(1.,s.w*4.);
+        let broadLight=soft(s.w)*(.4+crest);
+        let struck=planktonLight(q);
+        let motes=pow(max(0.,dust.z+.5),10.)*9.+spark*7.;
+        let energy=broadLight*(.42*grain+.5*motes)+struck*(.34+.75*grain+.6*motes);
+        // Still water keeps a faint life: lapping at the rocks and stray blinks.
+        let shallows=exp(-max(0.,h-bed(q).x)*38.);
+        let patch_=smoothstep(.02,.34,n(q*2.6+vec2f(t*.035,0)).x);
+        let lap=shallows*patch_*sq(sq(max(0.,sin(t*.9+q.x*4.3+q.y*6.7+broad.x*14.))));
+        let idle=twinkle(q+.01*wind.xy,t)*1.5+lap*(.07+.22*motes);
+        let g=1.35*(1.-exp(-(energy+idle)*.72));
+        var light=emission(g)+vec3f(.002,.09,.34)*(.34*halo+.08*spread+.18*soft(struck))
+            +vec3f(.55,.8,1.)*spark*min(1.,struck*.8+soft(s.w)*.6);
+        light+=vec3f(.004,.12,.34)*gravel*(halo*.5+.2*soft(struck));
+        let shown=pow(aces(light*1.05),vec3f(1./2.2));
+        seaColor=1.-(1.-clamp(seaColor,vec3f(0),vec3f(1)))*(1.-shown*.96);
+        let scatter=.3*halo+.24*soft(s.w)+.12*soft(struck);
 
         // Shred the transported bubble field into thin films and small holes.
         let foam=textureSampleLevel(film,linear,uv(q+.009*wind.xy+.004*cells.zw),0).x;
@@ -187,7 +227,7 @@ fn sea(p:vec2f)->vec3f {
         let leadingEdge=smoothstep(.002,.007,s.x)*smoothstep(.08,.27,length(slope));
         let cover=clamp((.49*threads+.52*lace)*(.67+.85*leadingEdge),0.,.86);
         let skylight=vec3f(.36,.49,.66)*(.72+.32*facets+.46*dust.w);
-        let white=skylight+vec3f(.5,.86,1.)*sqrt(scatter);
+        let white=skylight+vec3f(.18,.42,.8)*sqrt(scatter);
         seaColor=mix(seaColor,white,cover);
     }
     return seaColor;

@@ -705,6 +705,7 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32)->vec4f{
   if(r<.033){rgb=vec3f(.11);}
   if(r>.06 && r<.18 && !rim){rgb+=.075+.04*sin(r*420.);}
   if(r>.22 && r<.234){rgb=vec3f(.68); }
+  if(c.params.z==6. && r<.234){rgb*=.48;}
  }else if(m==101 || m==109){
   let post=x>.71 && (abs(z+.155)<.045 || (b.local.z< -.92 && abs(z+1.22)<.036));
   rgb=vec3f(.01,.022,.038)+env*vec3f(.72,.84,.89)*select(.66,.34,m==109)+gloss*.12;
@@ -1679,9 +1680,78 @@ fn architecture(b:Hit,st:vec2f)->vec3f {
  return glass+interior*lamps*(1.-.74*shade)*(.59+.41*uv.y)*(.53+.47*step(.12,depth));
 }
 
-// One elevation of a shaded building. Bays and storeys fit the face exactly,
-// so no window is cut by a corner. Alpha-like `open` marks glass.
+// Tangent-space metres from the outside face. The window cuts a hole in a
+// larger room, so looking up reveals the ceiling rather than a deep sill.
+fn upstairs(uv:vec2f, aperture:vec2f, dir:vec3f, cell:f32, glow:vec3f, pixel:f32)->vec3f {
+ let style=fract(cell*43.7);
+ let sill=clamp(2.85-aperture.y,.07,.84);
+ let size=vec3f(aperture.x+.85,aperture.y+sill+.28,3.1+style*1.9);
+ let origin=vec3f(uv*aperture+vec2f(.425,sill),0.);
+ let inv=select(vec3f(-1.),vec3f(1.),dir>=vec3f(0.))/max(abs(dir),vec3f(.0001));
+ let exitAt=(select(vec3f(0.),size,dir>=vec3f(0.))-origin)*inv;
+ let t=min(exitAt.x,min(exitAt.y,exitAt.z));
+ let hit=origin+t*dir;
+ let ceiling=exitAt.y==t && dir.y>0.;
+ let side=exitAt.x==t;
+ let wall=select(hit.x,hit.z,side);
+ let pool=vec2f(hit.x-size.x*.5,hit.z-size.z*.5);
+ let wash=1./(1.+.27*dot(pool,pool));
+ var light=glow*(.42+.68*wash)*(.63+.47*hit.y/size.y);
+ if(ceiling){
+  let strip=abs(fract(hit.z/1.65+style)-.5);
+  let lamp=(1.-smoothstep(.075,.1+pixel,strip))*(1.-smoothstep(.55,.58+pixel,abs(pool.x)));
+  light=glow*(.68+.45*wash+lamp*2.8);
+ }else if(exitAt.y==t){
+  light=glow*(.12+.24*wash);
+ }else{
+  let trim=step(.13,hit.y)*step(.09,size.y-hit.y);
+  light*=mix(.46,1.,trim)*select(1.,.76,side);
+  // Light falls off from a pool below the ceiling fitting.
+  let offset=vec2f(wall-select(size.x*.5,size.z*.5,side),hit.y-size.y*.71);
+  light*=.8+.85/(1.+dot(offset,offset)*3.);
+  // Recessed shelving against one wall, with a dark kickboard.
+  if(!side && abs(offset.x)<.42 && abs(offset.y)<.29){
+   let print=max(abs(offset.x)/.42,abs(offset.y)/.29);
+   light*=select(.22,.55+.32*smoothstep(-.06,.06,offset.y+.12*sin(offset.x*9.+cell*12.)),print<.88);
+  }
+  if(wall>.24 && wall<1.21 && hit.y<1.86 && style>.35){
+   light*=.24+.27*step(.1,fract(hit.y*3.))*step(.13,fract(wall*6.));
+  }
+ }
+ // A desk slab with a separate monitor and pedestal, in front of the wall.
+ let deskX=size.x*(.32+.36*fract(cell*67.));
+ let deskZ=.78+.68*style;
+ let center=vec3f(deskX,.76,deskZ);
+ let halfSize=vec3f(.77,.046,.36);
+ let a=(center-halfSize-origin)*inv;
+ let b=(center+halfSize-origin)*inv;
+ let lo=min(a,b);
+ let hi=max(a,b);
+ let nearT=max(lo.x,max(lo.y,lo.z));
+ if(nearT<min(t,min(hi.x,min(hi.y,hi.z)))){
+  light=glow*select(.12,.53,nearT==lo.y && dir.y<0.);
+ }
+ let screenT=deskZ*inv.z;
+ let q=origin.xy+dir.xy*screenT-vec2f(deskX,1.19);
+ if(screenT<t && abs(q.x)<.35){
+  if(abs(q.y)<.205){
+   light=glow*.055;
+   if(style>.52 && abs(q.x)<.32 && abs(q.y)<.18){light+=vec3f(.11,.25,.33)*min(1.,glow.g*3.);}
+  }else if(q.y<0. && q.y>-.39 && abs(q.x)<.037){light=glow*.08;}
+ }
+ // Blinds hang just behind the glass. Integrate fine slats at a distance.
+ let blindY=origin.y+.09*dir.y*inv.z;
+ if(blindY>sill+aperture.y*(.28+fract(cell*19.3)*.94) && .09*inv.z<t){
+  let slat=abs(fract(blindY*15.)-.5);
+  let coverage=mix(.65,1.-smoothstep(.27,.38,slat),1.-smoothstep(.012,.045,pixel));
+  light=mix(light,glow*.34,coverage);
+ }
+ return light;
+}
+
+// Each elevation fits whole windows between the corners.
 struct Bay {
+ aperture:vec2f,
  open:bool,
  uv:vec2f,
  cell:f32,
@@ -1712,6 +1782,7 @@ fn elevation(b:Hit,face:f32,span:f32)->Bay {
  let id=floor(grid);
  let q=fract(grid);
  let inset=vec2f((1.-form.z)*.5,(1.-form.w)*.42);
+ bay.aperture=vec2f(max(.5,span-.8)/count,rise/floors)*form.zw;
  bay.uv=(q-inset)/form.zw;
  bay.open=all(bay.uv>vec2f(0.)) && all(bay.uv<vec2f(1.)) && x>.4 && x<span-.4;
  bay.cell=hash(id+vec2f(rnd,rnd*.37+f32(b.normal.x>.5)*19.+f32(b.normal.z>.5)*41.));
@@ -1862,6 +1933,50 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
  let rim=smoothstep(.23,.46,level)*(1.-film);
  return Weather(film,rim,wear,dust,shade,age);
 }
+@group(0) @binding(35) var wallDepth:texture_2d_array<f32>;
+
+// Tangent coordinates follow increasing facade U and world height. Depth grows
+// inward, so the view ray advances into the wall and the light ray climbs out.
+fn masonryHit(uv:vec2f,layer:i32,lod:f32,depthUV:vec2f,view:vec3f)->vec3f {
+ let delta=view.xy/max(.18,view.z)*depthUV;
+ let steps=ceil(clamp(length(delta)*512.*exp2(-lod),4.,12.));
+ var t=0.;
+ var gap=textureSampleLevel(wallDepth,tile,uv,layer,lod).r;
+ for(var i=0;i<12;i++){
+  if(gap<=0.){break;}
+  let next=t+1./steps;
+  let d=textureSampleLevel(wallDepth,tile,uv+next*delta,layer,lod).r-next;
+  if(d<=0.){
+   t=mix(t,next,gap/max(.00001,gap-d));
+   break;
+  }
+  t=next;
+  gap=d;
+ }
+ return vec3f(uv+t*delta,t);
+}
+
+fn masonryLight(hit:vec3f,layer:i32,lod:f32,depthUV:vec2f,key:vec3f)->f32 {
+ let t=hit.z;
+ var shade=0.;
+ if(key.z>.025 && t>.12){
+  let climb=key.xy/max(.14,key.z)*depthUV;
+  for(var i=1;i<=5;i++){
+   let rise=t*f32(i)/6.;
+   let blocker=textureSampleLevel(wallDepth,tile,hit.xy+rise*climb,layer,lod).r;
+   shade=max(shade,smoothstep(.07,.27,t-rise-blocker));
+  }
+ }
+ return 1.-shade;
+}
+
+fn lampOffset(p:vec3f,district:bool)->vec3f {
+ let localZ=p.z-lampBlock(p.z);
+ let dz=localZ-clamp(round(localZ/27.),-1.,1.)*27.;
+ return select(vec3f(abs(p.x)-6.8,p.y-5.8,p.z-22.*round(p.z/22.)),
+               vec3f(abs(p.x)-6.6,p.y-8.02,dz),district)*vec3f(select(1.,-1.,p.x<0.),1.,1.);
+}
+
 @fragment fn paint(b:Hit)->@location(0) vec4f{
  let p=b.world;
  let m=b.code.x;
@@ -1878,7 +1993,7 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
   shadow=textureSampleCompareLevel(depthMap,compare,light.xy*vec2f(.5,-.5)+.5,light.z-.00022);
  }
  let overcast=c.params.z==1. || c.params.z>=3.;
- let sun=max(0.,dot(n,sunDir()))*select(mix(.13,1.,shadow)*select(1.,.16,overcast),shadow,c.params.z>=5.);
+ var sun=max(0.,dot(n,sunDir()))*select(mix(.13,1.,shadow)*select(1.,.16,overcast),shadow,c.params.z>=5.);
  let rnd=f32(seed&255)/255.;
  var color=mix(vec3f(.33,.32,.315),vec3f(.86,.73,.55),rnd);
  var emit=vec3f(0);
@@ -1892,15 +2007,21 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
  var wall=m==1 || m==3;
  let horizontal=abs(n.y)>.5;
  let shaded=m>=50 && m<=55;
+ // Undo the tower rotation before choosing the horizontal UV axis.
+ let angle=select(0.,f32((seed>>24)&31u)*.2617994,m==25 || m==54 || m==55 || m==72);
+ let sideFace=abs(turn(n,-angle).x)>.5;
  var bay:Bay;
  if(shaded){
-  if(!horizontal){bay=elevation(b,select(b.local.x,b.local.z,abs(n.x)>.5),select(b.size.x,b.size.z,abs(n.x)>.5));}
+  if(!horizontal){bay=elevation(b,select(b.local.x,b.local.z,sideFace),select(b.size.x,b.size.z,sideFace));}
   pane=bay.open;
   wall=!pane;
  }
- let coords=select(st,p.xz,horizontal);
+ let along=turn(select(vec3f(1,0,0),vec3f(0,0,1),sideFace),angle);
+ let facade=select(st,vec2f(dot(p,along),p.y),angle!=0. && (m==54 || m==72));
+ let coords=select(facade,p.xz,horizontal);
  let dx=dpdx(coords);
  let dy=dpdy(coords);
+ var lampVisibility=1.;
  var roadReflection=vec3f(0.);
  if(m>=32 && m<=41){
   return vec4f(aerial(noirStone(architecture(b,st)),p),1.);
@@ -1922,7 +2043,36 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
   if(shaded && wall && !horizontal){layer=bay.layer;}
   if(m==72){layer=1;}
   let scale=array<vec2f,6>(vec2f(2.32,1.89),vec2f(4.8,3.5),vec2f(4.),vec2f(4.7),vec2f(2.6,3.5),vec2f(4.8,3.45))[layer];
-  let uv=coords/scale+select(vec2f(0.),vec2f(rnd,0.),wall);
+  var uv=coords/scale+select(vec2f(0.),vec2f(rnd,0.),wall);
+  if(!mirrored && !horizontal && !pane && (wall || m==72) && (!shaded || bay.tone.r>=.5)){
+   let range=distance(p,eye);
+   let incidence=-dot(ray,n);
+   if(range<12. && incidence>.09){
+    // Use pre-trace gradients for both fields. Fade before a joint becomes
+    // subpixel or the grazing ray would cross too many courses.
+    // Blend a little of mip one into magnified grain to stabilize thin bevels.
+    let lod=max(.38,log2(max(1.,512.*max(length(dx/scale),length(dy/scale)))));
+    let fade=(1.-smoothstep(5.,12.,range))*(1.-smoothstep(.55,2.,lod))*smoothstep(.09,.25,incidence);
+    if(fade>0.){
+     let view=vec3f(dot(ray,along),ray.y,incidence);
+     // The teacher's 0.68 and 0.65 steps occupy fractions of a 0.84 range.
+     let depthUV=select(.011,.005,layer==5)/scale;
+     let field=min(layer,2);
+     let hit=masonryHit(uv,field,lod,depthUV,view);
+     uv=mix(uv,hit.xy,fade);
+     if(sun>0. && (!nightScene() || district)){
+      let key=sunDir();
+      let light=vec3f(dot(key,along),key.y,dot(n,key));
+      sun*=mix(1.,masonryLight(hit,field,lod,depthUV,light),fade);
+     }
+     if(nightScene()){
+      let key=normalize(-lampOffset(p,district));
+      let light=vec3f(dot(key,along),key.y,dot(n,key));
+      lampVisibility=mix(1.,masonryLight(hit,field,lod,depthUV,light),fade);
+     }
+    }
+   }
+  }
   let base=textureSampleGrad(materials,tile,uv,layer,dx/scale,dy/scale);
   response=textureSampleGrad(materials,tile,uv,layer+6,dx/scale,dy/scale);
   if(pane && !horizontal && (c.params.z==1. || c.params.z==3. || c.params.z>=5.)){
@@ -1955,12 +2105,14 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
    let apron=select(.023,.0,c.params.z==2.)+.09*gutter;
    water.a=apron;
    if(fade>0. && all(uv>=vec2f(0.)) && all(uv<=vec2f(1.))){
-    water=mix(water,textureSampleLevel(surface,linearSampler,uv,0.),fade);
-    live=textureSampleLevel(reactions,linearSampler,local+.5,0.).rg*fade;
+    let roadFade=fade*(1.-smoothstep(7.9,8.5,l));
+    water=mix(water,textureSampleLevel(surface,linearSampler,uv,0.),roadFade);
+    live=textureSampleLevel(reactions,linearSampler,local+.5,0.).rg*roadFade;
    }
   }
   let pixel=max(abs(dx)+abs(dy),vec2f(1e-4));
-  let open=smoothstep(11.-pixel.y,11.+pixel.y,crossroad);
+  // Feather paint across the approach to the crosswalk, not the whole junction.
+  let open=smoothstep(11.-pixel.y,11.85+pixel.y,crossroad);
   let zebra=line(crossroad-10.,1.45,pixel.y)*dash(p.x*.98,.52,pixel.x*.98)*step(l,8.);
   let divider=line(l-.14,.058,pixel.x)*open;
   let stripe=max(line(l-3.3,.074,pixel.x)*dash(p.z/6.,.54,pixel.y/6.)*open,line(crossroad-13.,.18,pixel.y)*step(l,6.));
@@ -2082,7 +2234,7 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
   }
  }else if(m==21){emit=vec3f(1,.84,.54);}
  else if(pane && !horizontal){
-  let local=vec2f(select(b.local.x,b.local.z,abs(n.x)>.5),b.local.y)+.5;
+  let local=vec2f(select(b.local.x,b.local.z,sideFace),b.local.y)+.5;
   let framed=m==6 || shaded;
   let grid=st/vec2f(1.85,3.45);
   let uv=select(select(fract(grid),local,framed),bay.uv,shaded);
@@ -2100,11 +2252,20 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
   let blind=uv.y>min(1.,.34+cell*1.24);
   let slat=.68+.28*smoothstep(.02,.25,fract(uv.y*29.));
   var room=glow*select(.35+.65*recess,slat,blind);
+  let incidence=saturate(abs(dot(ray,n)));
+  let footprint=max(length(dx),length(dy));
+  if(district && m!=54 && footprint<.15){
+   let localRay=turn(ray,-angle);
+   let tangent=select(localRay.x,localRay.z,sideFace);
+   let aperture=select(vec2f(1.85,3.45),vec2f(select(b.size.x,b.size.z,sideFace),b.size.y),framed);
+   let traced=upstairs(uv,select(aperture,bay.aperture,shaded),vec3f(tangent,ray.y,incidence),cell,glow,footprint);
+   room=mix(traced,room,smoothstep(.055,.15,footprint));
+  }
   var env=skyColor(max(0.,reflectedRay.y))*.48;
   if(c.clock.y<=0. && abs(p.x)<32. && p.y<38.){
    env=lacquer(reflectedRay,p,response.y);
   }
-  let fresnel=pow(1.-abs(dot(ray,n)),3.);
+  let fresnel=select(pow(1.-incidence,3.),.04+.96*pow(1.-incidence,5.),district);
   color=albedo*(.6+dirt*.52);
   emit=room*(.76-.43*fresnel)+env*(.39+.46*fresnel)*(1.-.38*dirt);
   if(edge.x<.032 || edge.y<.04 || abs(uv.y-.71)<.011 || ((m==6 || m==50) && abs(uv.x-.5)<.014)){
@@ -2158,11 +2319,8 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
   let warm=vec3f(1.,.565,.239);
   let cool=vec3f(.19,.78,.98);
   let lamp=select(select(warm,cool,p.x>0.),lampTint(p.x),district);
-  let localZ=p.z-lampBlock(p.z);
-  let dz=localZ-clamp(round(localZ/27.),-1.,1.)*27.;
-  let d=select(vec3f(abs(p.x)-6.8,p.y-5.8,p.z-22.*round(p.z/22.)),
-               vec3f(abs(p.x)-6.6,p.y-8.02,dz),district);
-  let pool=18./(18.+dot(d,d));
+  let d=lampOffset(p,district);
+  let pool=lampVisibility*18./(18.+dot(d,d));
   let ambient=vec3f(.112,.156,.223)+lamp*.49*pool;
   var night=color*ambient;
   if(pane && !horizontal){

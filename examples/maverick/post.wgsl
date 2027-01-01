@@ -9,15 +9,53 @@
 @group(0) @binding(9) var grainSampler:sampler;
 
 fn hash(p:vec2f)->f32{return fract(sin(dot(p,vec2f(12.9898,78.233)))*43758.5453);}
-// A four-tap tent over the quarter-resolution march hides its sampling dither.
-fn soft(t:texture_2d<f32>,uv:vec2f)->vec4f{
- let d=1.5/vec2f(textureDimensions(t));
- return (textureSampleLevel(t,linearClamp,uv+d*vec2f(-.5,-.2),0.)+textureSampleLevel(t,linearClamp,uv+d*vec2f(.2,-.5),0.)
-  +textureSampleLevel(t,linearClamp,uv+d*vec2f(.5,.2),0.)+textureSampleLevel(t,linearClamp,uv+d*vec2f(-.2,.5),0.))*.25;
+@group(0) @binding(10) var worldDepth:texture_depth_multisampled_2d;
+
+// The march stops at 1500 m, so everything beyond that is one surface.
+fn sceneDistance(pixel:vec2i)->f32{
+ let raw=textureLoad(worldDepth,pixel,0);
+ return min(NEAR/max(raw,1e-6),1500.);
 }
-fn backdrop(uv:vec2f)->vec3f{
- let c=soft(cloudTotal,uv);
- return textureSampleLevel(source,linearClamp,uv,0.).rgb*(1.-c.a)+c.rgb;
+struct Vapour{total:vec4f,near:vec4f}
+// A one-texel tent followed by bilinear filtering removes the march's 2x2 offset.
+// Where depth changes, texels marched against another surface are rejected.
+fn upsample(uv:vec2f)->Vapour{
+ let size=vec2f(textureDimensions(cloudTotal));
+ let full=vec2f(textureDimensions(worldDepth));
+ let q=uv*size-.5;
+ let base=floor(q);
+ let t=q-base;
+ var wx=array<f32,4>((1.-t.x)*.25,.5-t.x*.25,.25+t.x*.25,t.x*.25);
+ var wy=array<f32,4>((1.-t.y)*.25,.5-t.y*.25,.25+t.y*.25,t.y*.25);
+ let here=sceneDistance(vec2i(clamp(uv,vec2f(0),vec2f(.9999))*full));
+ var uneven=false;
+ for(var k=0;k<4;k++){
+  let corner=base+vec2f(f32(k&1),f32(k>>1))*3.-1.;
+  let there=sceneDistance(vec2i(clamp((corner+.5)/size,vec2f(0),vec2f(.9999))*full));
+  uneven=uneven||abs(there-here)>.08*min(there,here);
+ }
+ var total=vec4f(0);var near=vec4f(0);
+ if(!uneven){
+  let low=vec2f(wx[0]+wx[1],wy[0]+wy[1]);
+  let a=base-1.+vec2f(wx[1],wy[1])/low;
+  let b=base+1.+vec2f(wx[3],wy[3])/(1.-low);
+  for(var k=0;k<4;k++){
+   let right=(k&1)==1;let down=k>1;
+   let at=(vec2f(select(a.x,b.x,right),select(a.y,b.y,down))+.5)/size;
+   let w=select(low.x,1.-low.x,right)*select(low.y,1.-low.y,down);
+   total+=textureSampleLevel(cloudTotal,linearClamp,at,0.)*w;
+   near+=textureSampleLevel(cloudNear,linearClamp,at,0.)*w;
+  }
+  return Vapour(total,near);
+ }
+ var sum=0.;
+ for(var y=0;y<4;y++){for(var x=0;x<4;x++){
+  let texel=vec2i(clamp(base+vec2f(f32(x),f32(y))-1.,vec2f(0),size-1.));
+  let there=sceneDistance(vec2i((vec2f(texel)+.5)/size*full));
+  let w=wx[x]*wy[y]/(1.+60.*abs(there-here)/min(there,here));
+  total+=textureLoad(cloudTotal,texel,0)*w;near+=textureLoad(cloudNear,texel,0)*w;sum+=w;
+ }}
+ return Vapour(total/sum,near/sum);
 }
 
 // Tapered afterburner volume marched in aircraft space.
@@ -103,17 +141,24 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  let ripple=textureSampleLevel(grain,grainSampler,uv*vec2f(aspect,1.)*3.1+vec2f(t*1.9,-t*2.7),0.).gb-.5;
  let shimmer=ripple*.016*exhaust.haze*(1.-textureSampleLevel(jetLayer,linearClamp,uv,0.).a);
 
- var bg=vec3f(0);
  let smear=rush*smoothstep(.5,1.1,radius)*.009;
- let jitter=hash(uv*977.+fract(t));
- for(var k=0;k<9;k++){
-  let f=(f32(k)+jitter)/9.-.5;
-  bg+=backdrop(uv+shimmer-(uv-u.flow.xy)*smear*f);
+ var bg=vec3f(0);
+ if(smear>0.){
+  let jitter=hash(uv*977.+fract(t));
+  for(var k=0;k<9;k++){
+   let f=(f32(k)+jitter)/9.-.5;
+   bg+=textureSampleLevel(source,linearClamp,uv+shimmer-(uv-u.flow.xy)*smear*f,0.).rgb;
+  }
+  bg/=9.;
+ }else{
+  bg=textureSampleLevel(source,linearClamp,uv+shimmer,0.).rgb;
  }
- bg/=9.;
+ // Vapour is already soft, so one reconstruction serves both layers without smear.
+ let vapour=upsample(uv+shimmer);
+ bg=bg*(1.-vapour.total.a)+vapour.total.rgb;
 
  let jet=textureSampleLevel(jetLayer,linearClamp,uv,0.);
- let near=soft(cloudNear,uv);
+ let near=vapour.near;
  var color=bg*(1.-jet.a)+jet.rgb*(1.-near.a)+near.rgb*jet.a;
  // A little extinction keeps the flame's hues from washing out over sunlit rock.
  color*=1.-.55*saturate(dot(fire,vec3f(.25,.5,.25)));
@@ -121,7 +166,8 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
 
  let angle=atan2(away.y,away.x)/6.2831853;
  var streaks=0.;
- for(var k=0;k<2;k++){
+ let speeding=rush>0.&&radius>.42;
+ for(var k=0;k<2&&speeding;k++){
   let bins=150.+f32(k)*90.;
   let cell=floor(angle*bins);
   let h=hash(vec2f(cell,f32(k)+4.));
@@ -132,6 +178,7 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  }
  let bright=dot(color,vec3f(.21,.72,.07));
  color+=vec3f(.8,.88,1.)*streaks*smoothstep(.42,1.,radius)*rush*(.07+bright*.2)*(1.-jet.a);
+ color=mix(color,vec3f(1.1,.16,.05),u.air.z*.34*smoothstep(.55,1.15,length((uv-.5)*vec2f(1.,1.15))*1.5));
  return vec4f(color,1);
 }
 

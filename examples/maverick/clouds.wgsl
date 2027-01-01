@@ -12,7 +12,8 @@ fn noise(p:vec3f)->f32{return textureSampleLevel(volume,repeatSampler,p/128.,0.)
 fn bank(z:f32)->f32{
  let period=u.flow.z;
  let m=(z-u.flow.w)-floor((z-u.flow.w)/period)*period;
- return smoothstep(0.,110.,m)*(1.-smoothstep(BANK-110.,BANK,m));
+ let deck=smoothstep(560.,700.,m)*(1.-smoothstep(1560.,1700.,m));
+ return max(smoothstep(0.,110.,m)*(1.-smoothstep(BANK-110.,BANK,m)),deck*u.air.y);
 }
 // The wake opens a widening tunnel and rolls the displaced vapour into a rim.
 fn wake(p:vec3f)->f32{
@@ -53,6 +54,7 @@ fn gateField(p:vec3f)->f32{
  let billow=curl*.55+noise(vec3f(q,z)*.17)*.3+noise(p*.48)*.15;
  return arch*saturate((20.-edgeDist+(billow-.5)*37.)*.105)*wake(p);
 }
+// cover.js repeats this field on the CPU. Change both together.
 fn density(p:vec3f,fine:bool)->f32{
  let b=bank(p.z);
  if(b<=0.){return 0.;}
@@ -90,7 +92,9 @@ struct Layers{@location(0) total:vec4f,@location(1) near:vec4f}
  let split=distance(u.jetPos.xyz,origin)-2.;
  var near=vec4f(0);var reached=false;
 
- let dither=fract(52.9829*fract(dot(floor(i.p.xy),vec2f(.067111,.005837))));
+ // A 2x2 ordered offset, which the composite's reconstruction cancels exactly.
+ let cell=vec2u(i.p.xy)&vec2u(1u);
+ let dither=(f32((2u*cell.x+3u*cell.y)&3u)+.5)*.25;
  var t=max(.6,begin+dither*(3.+max(begin-60.,0.)*.024));
  for(var j=0;j<88;j++){
   if(t>=end||trans<.015){break;}
@@ -100,7 +104,7 @@ struct Layers{@location(0) total:vec4f,@location(1) near:vec4f}
   let gate=gateField(p);
   var d=gate;
   if(p.y>FLOOR&&p.y<CEILING){
-   d=max(d,density(p,t<600.)*mix(.06,1.,smoothstep(20.,110.,abs(p.x-center(p.z)))));
+   d=max(d,density(p,t<600.)*mix(.06,1.,max(smoothstep(20.,110.,abs(p.x-center(p.z))),u.air.y)));
   }
   if(d>.002){
    let a=1.-exp(-d*step*.058);

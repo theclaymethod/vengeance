@@ -1,45 +1,63 @@
-# Tide and Cloud
+# Tide
 
 From the Relic root, run `python3 -m http.server 17907 --bind 127.0.0.1`.
 Open [Tide](http://127.0.0.1:17907/examples/tide/) in a WebGPU browser.
 Everything loads locally. If reduced motion is on, press **Resume** first.
 
 Tap the near water or drag with one or two fingers. Lift either finger to
-let its trail drift and fade while the other keeps stirring. Tap **Cloud**
-and tap or drag to place the light, even while paused. Pause the cloud to compare
-**Learned** and **Numerical** on the same density field. Switching Tide
+let its trail drift and fade while the other keeps stirring. Switching between **Learned** and **Numerical**
 changes future steps and keeps the current water state. For a controlled
 comparison start two instances from rest with identical input.
 
-## Use the passes separately or together
+## Touch and glow
 
-Keep the relative paths under `web/`, including the WGSL, model files,
-licenses and `relic.js`. Serve over localhost or HTTPS. In a module
-next to this README, given a GPUDevice and your own density texture:
+`touch.js` and `touch.wgsl` add a 512 × 320 grid (1.6 cm cells, 120 Hz) over
+x from −4 to 4 m and z from 1 to 6 m. It belongs to this example, on top of the
+shared water solver, which still receives the same strokes.
+
+- A pressed finger is a moving hollow with a raised rim and a small bow wave.
+  Lifting it lets the water rebound.
+- Plankton keep a short flash, a slower afterglow and a light reserve that
+  drains when stirred and refills over about seven seconds.
+- Glow breaks into filaments and grains and passes through a filmic curve, so
+  strong strokes keep their texture instead of clipping to flat cyan.
+- Still water has sparse blinks and faint lapping at the rocks.
+
+The waves are a plain damped wave equation, so long and short ripples travel at
+the same speed.
+
+### Credit
+
+The finger hollow and bow wave, the flash, afterglow and reserve model, the
+blue emission ramp and the filmic curve are adapted from
+[Glowing Plankton](https://github.com/aureliengmz/Glowing-plankton) by
+Aurélien Gmz ([@Aurelien_Gz](https://x.com/Aurelien_Gz), Lumaris), studied at
+commit [c324005](https://github.com/aureliengmz/Glowing-plankton/tree/c324005acc6c01a8ce7f3bfbf085be79a236331f).
+See the [live demo](https://aureliengmz.github.io/Glowing-plankton/) and
+[its MIT license](GLOWING-PLANKTON-LICENSE). The WGSL here was rewritten for
+WebGPU. No textures, rocks or other assets were taken. The filmic curve is
+Krzysztof Narkowicz's ACES approximation.
+
+## Reuse the water pass
+
+Keep the relative paths under `web/`, including the shaders, model, license
+and `relic.js`. From this directory, with your own GPUDevice:
 
 ```js
 import {createTide} from '../../web/tide.js'
-import {createVolumeLight} from '../../web/volume.js'
 
 const water = await createTide(device)
-const light = await createVolumeLight(device, density, {size: 32})
 
 function frame(secondsSinceLastFrame, point, stroke) {
   const encoder = device.createCommandEncoder()
   water.advance(encoder, secondsSinceLastFrame, {point, stroke})
-  // Encode any updates to your density texture before lighting it.
-  light.encode(encoder, {lamp: [-0.34, 0.13, 0.1]})
-  // Sample water.state and light.cache in your render pass here.
+  // Sample water.state in your render pass here.
   device.queue.submit([encoder.finish()])
 }
 ```
 
-Call each instance once per submission because uniforms use queue writes.
-Submit in order. Call `water.destroy()` and `light.destroy()` when finished.
-You own the device and input density. The example uses independent scenes,
-so only the visible scene advances.
-
-### Water
+Call `advance` once per submission because uniforms use queue writes.
+Submit in order. Call `water.destroy()` when finished.
 
 - `advance` takes elapsed seconds and returns simulated seconds. It carries
   fractional ticks at 90 Hz and drops time beyond five ticks per call.
@@ -61,35 +79,9 @@ so only the visible scene advances.
   background drift, mixes and retains 98.6% per tick before new emission.
   This is a stylized shallow-water effect. The glow is procedural.
 
-### Volume lighting
-
-Supply a filterable 3D texture with TEXTURE_BINDING usage and density in red
-from 0 to 1. Update its contents in place. The example fills 64³ voxels.
-The output side length must be divisible by four and defaults to 32.
-`cache` is a 3D RGBA16Float texture with linear RGB radiance and sampled
-density in alpha. Integrate extinction and tone map in your renderer.
-The example adds fine density detail during display.
-
-Positions use a cube from −1 to 1. Defaults are eye [0,0,−3], lamp [0,0,0]
-and sun direction [−0.7,0.56,−0.5]. Both paths sample eight points per
-optical-depth ray. The 3,936 INT8 weights approximate the numerical
-scattering function using six inputs. Neither path simulates gas motion
-or maintains lighting history. The numerical reference is approximate.
-There is no measured speed advantage implied by the solver names.
-
-## Choosing a path
-
-Water defaults to learned flux. Volume lighting defaults to the numerical
-reference. Pass `learned: true` or `learned: false` to either call to override
-it. Each example remembers its own selection for the current visit. Moving
-the lamp on a paused cloud reuses the existing density texture.
-
-On M1 Max Chrome, three alternating runs of 84 measured samples per path
-used two water ticks per sample and one 32³ lighting update over the same
-64³ cloud. Both water medians were about 0.20 ms. The numerical light pass
-took about 0.07 ms at the median versus 0.33 ms learned. Timestamp resolution
-was about 0.066 ms and some short samples rounded to zero. These are pass
-timings, excluding display and uploads. Recheck on the target device.
+Water defaults to learned flux. Pass `learned: false` to `advance` to use
+the numerical reference. Both water paths took about 0.20 ms at the median
+for two simulation ticks on M1 Max Chrome, excluding display and uploads.
 
 ## Local WebGPU comparison
 
@@ -99,12 +91,5 @@ Its centroid moved from (287.4,143.9) to (293.6,133.6) in cells.
 At tick 361 relative L2 error against the numerical field was 1.40%
 for displacement and 0.058% for emission.
 
-With the example lamp and cloud times 0, 3 and 6 seconds, all 32³ alpha
-values matched at each time. For density above 0.02, total absolute RGB
-error divided by total numerical RGB was 3.47%, 3.07% and 2.48%.
-These are cache comparisons before display on one GPU. Touch was emulated.
-
 Water and shoreline adapted from neural-physics-lab Tide (22e5127).
-Scattering uses the Fireflight smoke model and its numerical teacher.
-See [Tide license](../../web/tide/LICENSE) and
-[Fireflight license](../../web/volume/model/LICENSE).
+See the [Tide license](../../web/tide/LICENSE).

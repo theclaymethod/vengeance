@@ -12,13 +12,13 @@ Orbit, zoom or a named view takes the camera from the shot and leaves the slowed
 
 A tall screen, such as 9:16, gets its own camera path, framed around the cloth.
 
-[cinema.js](cinema.js) holds the camera path, the time curve and the gust. Slowed frames are split into whole substeps of at most 1/960 s, so slow motion advances evenly. Across two passes, at the default and full wind settings, no edge of the drawn silk crossed the drawn velvet at any of 48 sampled moments.
+[cinema.js](cinema.js) holds the camera path, the time curve and the gust. Slowed frames are split into whole substeps of at most 1/960 s, so slow motion advances evenly. In an earlier build, across two passes at the default and full wind settings, no edge of the drawn silk crossed the drawn velvet at any of 48 sampled moments.
 
 ## Ensemble
 
 **Ensemble** stands three figures in a row, and `?cinema&ensemble` starts them in their own eight-second shot. The button reloads the page. One gust crosses the row, reaching each figure 0.38 s after the last, and the clock drops to 0.08× once every sash is out. The figures share one drape, turned differently on three plinths: oxblood velvet with crimson silk, black with champagne, and midnight blue with crimson. Each has its own solver and lamps.
 
-To keep three affordable, their solvers step 480 times a second instead of 960, distant drapes are drawn at every fourth point, soft shadows take half the samples, and fuzz and contact shade are refreshed one figure at a time. Silk does not feel a neighbouring figure. The spacing and wind heading keep the sashes clear of the other gowns.
+To keep three affordable, their solvers step 480 times a second instead of 960, distant gowns are drawn at every fourth point and sashes at every second one, soft shadows take fewer samples, distant pile is not drawn, and fuzz and contact shade are refreshed one figure at a time. Each light uses a 2,048 × 2,048 shadow map. Distant sashes use the same mesh for their visible folds, shadows and reflections. Silk does not feel a neighbouring figure. The spacing and wind heading keep the sashes clear of the other gowns.
 
 ## What the network does
 
@@ -82,6 +82,8 @@ uv run --with mlx --with numpy train.py model
 Keep the constants in [fibres.metal](fibres.metal) and `glint` in [cloth.wgsl](cloth.wgsl) identical, then retrain after changing them.
 
 ## Speed
+
+These historical single-figure measurements predate the changes to pile, shadows and silk. They do not describe the three-figure view.
 
 Chrome 159 on an M1 Max at 1920 × 1080 with 4× multisampling, full wind, three runs on a quiet GPU: 85 to 87 FPS for the sculpture, 91 to 95 for silk and 78 to 79 for velvet, with no late frames. GPU time was at most 14.2 ms at the 95th percentile. The cloth takes 3.2 ms of each 60 Hz frame.
 

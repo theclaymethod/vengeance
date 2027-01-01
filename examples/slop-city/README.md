@@ -10,7 +10,7 @@ Open [Slop City](http://127.0.0.1:17907/examples/slop-city/).
 
 ## Set up
 
-`materials.bin` is 8,393,784 bytes and is not committed. Bake it on Apple Silicon with MLX and NumPy.
+`materials.bin` is 9,442,359 bytes and is not committed. Bake it on Apple Silicon with MLX and NumPy.
 
 ```sh
 uv run --with mlx --with numpy python examples/slop-city/materials.py
@@ -24,7 +24,7 @@ python3 examples/slop-city/prepare.py
 
 ## Drive
 
-The city opens in Neon. Choose Dry, Rain, Puddles, Night rain, Fog, Neon or Noir to replay the same 182 m drive through two junctions. Press Drive or steer to take over. Use WASD, arrows or the touch pedals and steering buttons. R replays the current weather. Manual acceleration includes water drag. The replay holds the same speed profile in all seven modes for comparison. Night rain uses the rain simulation, a separate nighttime reflection field, moving headlight and brake-light pools, and live wet-road reflections. Fog uses dry-road handling.
+The city opens in Neon. Open **Scene** to choose Dry, Rain, Puddles, Night rain, Fog, Neon or Noir to replay the same 182 m drive through two junctions. Press Drive or steer to take over. Use WASD, arrows or the touch pedals and steering buttons. R replays the current weather. Manual acceleration includes water drag. The replay holds the same speed profile in all seven modes for comparison. Night rain uses the rain simulation, a separate nighttime reflection field, moving headlight and brake-light pools, and live wet-road reflections. Fog uses dry-road handling.
 
 The browser replans the packed grid into neighborhoods when it loads. The drive passes walk-ups and corner shops, a garden court, an arcaded transit hall with a clock tower facing a sunken plaza, then a park with a pond before downtown. Courtyard blocks, long slabs, brownstone rows, stepped and brutalist towers, a spire and twin towers vary the skyline. Edit the block table in [urban.js](urban.js) to change a district, then regenerate all four reflection fields. Trees, swing anchors and both alternate skylines follow the new layout.
 
@@ -36,7 +36,7 @@ Choose **Swing** to launch from the car and automatically chain lines between bu
 
 The swing follows the same 182 m corridor. Two 120 Hz physics substeps per 60 Hz pose update preserve tangential velocity when the line tightens. The lock ranks reachable façades by heading, steering input, distance and height. It checks the cable against building volumes and keeps the chosen point fixed until release. A spring and damper apply tension along the line, with powered take-up for low catches. The chase camera trails acceleration and banks under load. Speed widens the lens and adds peripheral blur and a vignette. The system reduced-motion setting disables these camera effects. The character uses two-link arm and leg solutions, velocity-driven lean, a procedural tuck and a trailing scarf. The street bounds and approximate vehicle roofs constrain movement. There is no free-roaming building collision or cable wrapping.
 
-Open **Camera** to adjust motion blur, focus and bloom. The default retains the original speed effect while swinging. Off (0°), Crisp (90°), Cinematic (180°), Smooth (270°), Full (360°) and custom angles replace it. For example, open `/examples/slop-city/?road=neon&shutter=180`. The shutter exposes `angle / (360 × frame rate)` seconds of the last displayed frame interval. Reduced motion disables both motion effects. Optics are off by default.
+Open **Scene** to adjust motion blur, focus and bloom. The default retains the original speed effect while swinging. Off (0°), Crisp (90°), Cinematic (180°), Smooth (270°), Full (360°) and custom angles replace it. For example, open `/examples/slop-city/?road=neon&shutter=180`. The shutter exposes `angle / (360 × frame rate)` seconds of the last displayed frame interval. Reduced motion disables both motion effects. Optics are off by default.
 
 For a scripted moving shot, set these values before drawing. Distances are camera-space metres. Aperture is an artistic blur multiplier from 0 to 16.
 
@@ -77,7 +77,13 @@ Use **Next car** to cycle through fastback, saloon, hatch and touring bodies wit
 
 The WebGPU avenue grows trees from the city pack’s trunk positions. Each seed controls branching, crown shape, leaf distribution and color. The renderer builds four twig textures at startup and uses the same wind motion for the main camera, shadow map and wet reflections.
 
-Brick, limestone, cast concrete, paving, asphalt and window glass use neural textures. Run `python3 examples/slop-city/materials.py` with MLX and NumPy to regenerate `materials.bin` from seamless procedural examples. Each material has its own 4 → 16 → 8 decoder. WebGPU expands the learned codes at startup into ten mip levels starting at 512 × 512 with color, two surface slopes, roughness, occlusion and deposits. Storefronts, signs and awnings draw in their own pipelines, so their shading does not slow the rest of the city. Each window traces a shallow room with stock, a counter and staff. After changing the materials, regenerate the reflection field below.
+Brick, limestone, cast concrete, paving, asphalt and window glass use neural textures. Run `python3 examples/slop-city/materials.py` with MLX and NumPy to regenerate `materials.bin` from seamless procedural examples. Each material has its own 4 → 16 → 8 decoder. WebGPU expands the learned codes at startup into ten mip levels starting at 512 × 512 with color, two surface slopes, roughness, occlusion and deposits.
+
+For an existing 8,393,784-byte bake, append `--heights-only` to the setup command to preserve all learned weights and codes.
+
+The final 1,048,575 bytes hold ten mip levels of R8 depth for brick, limestone and concrete in that order at each level. The teacher supplies the same bevels, pits and grooves used for the slopes. Close vertical walls trace the view ray through roughly 9 mm of mortar or 4 mm of formwork relief. The sun, moon and nearest lamp trace back out from the hit. Only their direct terms receive the shadow. The view trace takes up to 12 steps, each light up to five. It fades from 5 to 12 m and sooner for coarse footprints and grazing angles. Glass, metal spandrels and wet reflections skip the trace. Relief stays within the original face silhouette.
+
+Storefronts, signs and awnings draw in their own pipelines. Shop windows trace shallow rooms with stock, counters and staff. In Neon and Noir, upper windows trace a separate room in the local coordinates of each façade. Ceiling lights, blinds, desks and monitors sit at different depths behind reflective glass. As the projected window shrinks, the shader fades to the cheaper window shading. Arched bays keep their lattice. After changing the materials, regenerate the reflection field below.
 
 Paint and glass sample a baked field along the 182 m route. A small neural decoder reconstructs sharp and soft reflections from four channels per sample. This captures static surroundings including the sky overhead. For nearby traffic, the shader traces a single reflected ray against simplified bodies and sloped cabins from the live vehicle stream. It uses the closest hit, fades it out between 9 and 13 m, and keeps the baked field beyond that. The wet road still reflects the full vehicle meshes. After dark, paint and glass also trace the real signs, tubes and shopfronts. [cards.js](cards.js) sorts them into 4 m bins along each side of the street, and a reflected ray crosses at most twelve bins to find the nearest one, then reads the same lettering atlas as the sign itself. Shop interiors are simplified, and awnings, holograms and media walls are left to the baked field. To regenerate [the field](avenue.bin) for a different city pack, run `python3 examples/slop-city/reflections.py` with the Relic root served on port 17907, Chrome installed and MLX, NumPy, Pillow and Playwright available. Pass `--url` for a custom port. Repeat with `--night` to regenerate `night.bin`. Use `--district neon` and `--district noir` for the two alternate skylines. The game loads all four fields and switches the active decoder when the lighting changes.
 

@@ -41,20 +41,22 @@
         </div>
       </div>
 
+      <details id="adjust" open>
+      <summary>Adjust room</summary>
       <div class="colors">
         <div class="group">
-          <label class="row-label" for="floorColor">Floor Color <span id="floorHex"></span></label>
+          <label class="row-label" for="floorColor">Floor color <span id="floorHex"></span></label>
           <input type="color" id="floorColor">
         </div>
 
         <div class="group">
-          <label class="row-label" for="wallColor">Wall Color <span id="wallHex"></span></label>
+          <label class="row-label" for="wallColor">Wall color <span id="wallHex"></span></label>
           <input type="color" id="wallColor">
         </div>
       </div>
 
       <div class="group">
-        <label class="row-label" for="roughness">Floor Roughness <span id="roughVal">0.55</span></label>
+        <label class="row-label" for="roughness">Floor roughness <span id="roughVal">0.55</span></label>
         <input type="range" id="roughness" min="0.08" max="0.96" step="0.01" value="0.55">
       </div>
 
@@ -68,9 +70,12 @@
         <input type="range" id="sunEl" min="20" max="48" step="1" value="36">
       </div>
 
+      </details>
+
       <button class="reset" id="resetCam">Reset camera</button>
     </aside>
   </main>
+  <script>if (matchMedia('(max-width: 820px)').matches) document.querySelector('#adjust').open = false</script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

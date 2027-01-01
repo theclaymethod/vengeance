@@ -25,20 +25,25 @@
     }
     main {
       --scrim: 8 20 36;
+      --panel: 13 25 36;
+      --ink: #121f2a;
       background: linear-gradient(rgb(var(--scrim) / 60%), transparent 24%, transparent 68%, rgb(var(--scrim) / 68%));
       padding: 24px;
     }
-    main.noir { --scrim: 15 14 13; }
+    main.noir { --scrim: 15 14 13; --panel: 25 22 19; --ink: #191612; }
     header,
-    nav,
     footer,
     #pad {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
     }
-    header,
+    header { position: relative; }
     footer {
+      position: absolute;
+      bottom: max(24px, env(safe-area-inset-bottom));
+      left: max(24px, env(safe-area-inset-left));
+      right: max(24px, env(safe-area-inset-right));
       justify-content: space-between;
       text-shadow: 0 1px 6px #0009;
     }
@@ -46,43 +51,92 @@
       font-size: 23px;
       letter-spacing: -0.04em;
       margin: 0;
+      text-shadow: 0 1px 6px #0009;
     }
-    nav,
-    #pad {
-      background: #0d1924dc;
-      border-radius: 30px;
-      padding: 4px;
-    }
-    button {
+    button,
+    summary {
       font: inherit;
       border: 0;
       color: white;
-      background: transparent;
+      background: rgb(var(--panel) / 86%);
+      box-shadow: inset 0 0 0 1px #ffffff2e;
       border-radius: 26px;
       padding: 0 17px;
       min-height: 44px;
-      touch-action: none;
+      touch-action: manipulation;
       cursor: pointer;
     }
     button[aria-pressed='true'],
-    button:active {
+    button:active,
+    details[open] summary {
       background: #ffca68;
-      color: #121f2a;
+      color: var(--ink);
     }
-    footer {
+    button:disabled { opacity: .55; cursor: default; }
+    #swing { min-width: 7.5em; margin-left: auto; }
+    #action {
+      min-width: 6em;
+      background: white;
+      color: var(--ink);
+    }
+    summary {
+      display: grid;
+      place-items: center;
+      list-style: none;
+    }
+    summary::-webkit-details-marker { display: none; }
+    #panel {
       position: absolute;
-      bottom: 24px;
-      left: 24px;
-      right: 24px;
+      z-index: 1;
+      top: calc(100% + 8px);
+      right: 0;
+      width: min(360px, 100%);
+      max-height: calc(100dvh - 130px);
+      overflow: auto;
+      overscroll-behavior: contain;
+      padding: 12px 16px;
+      border-radius: 20px;
+      background: rgb(var(--panel) / 96%);
     }
+    #panel nav {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+    #panel button { padding: 0 4px; font-size: 14px; }
+    #panel button:not([aria-pressed='true'], :active) { background: #ffffff14; }
+    #car:not([hidden]) { display: block; width: 100%; margin-bottom: 8px; }
+    .optics > div {
+      display: grid;
+      grid-template-columns: 1fr 1.3fr;
+      align-items: center;
+      gap: 0 12px;
+      min-height: 50px;
+    }
+    #panel :is(select, input) {
+      font: inherit;
+      font-size: 16px;
+      width: 100%;
+      min-width: 0;
+      min-height: 44px;
+      margin: 0;
+      padding: 0 6px;
+      background: var(--ink);
+      color: inherit;
+      color-scheme: dark;
+      accent-color: #ffca68;
+    }
+    #panel input[hidden] { display: none; }
+    #degrees { grid-column: 2; }
+    #bloom-note { grid-column: 1 / -1; margin: 0 0 8px; font-size: 14px; }
+    #bloom-note:empty { display: none; }
     output {
       font-size: 26px;
       font-variant-numeric: tabular-nums;
     }
-    #pad {
-      display: none;
-    }
-    button:disabled { opacity: .55; cursor: default; }
+    #pad { display: none; }
+    #pad button { touch-action: none; }
     #unavailable {
       position: absolute;
       left: 50%;
@@ -90,7 +144,7 @@
       max-width: 75%;
       width: max-content;
       padding: 8px 12px;
-      background: #101a22ed;
+      background: rgb(var(--panel) / 93%);
       border-radius: 8px;
       text-align: center;
     }
@@ -100,122 +154,55 @@
       text-align: center;
       font-size: 22px;
     }
-    details {
-      position: absolute;
-      right: 24px;
-      margin-top: 8px;
-      border-radius: 16px;
-      background: #0d1924dc;
-      padding: 8px 13px;
-      font-size: 14px;
-    }
-    summary { cursor: pointer; }
-    details label { display: block; margin-top: 12px; }
-    details[open] { z-index: 1; max-height: 65vh; overflow: auto; background: #0d1924f5; }
-    details select, details input {
-      display: block;
-      font: inherit;
-      margin-top: 10px;
-      color-scheme: dark;
-      padding: 5px;
-      max-width: 166px;
-    }
-    details input[hidden] { display: none; }
-    #swing, #car { background: #0d1924dc; }
-    #action {
-      background: white;
-      color: #152131;
-    }
-    header nav button { padding: 0 12px; }
     @media (max-width: 1040px), (pointer: coarse) {
       main {
-        padding: 16px;
-      }
-      header {
-        flex-wrap: wrap;
-      }
-      h1 { display: none; }
-      header nav { flex-basis: 100%; justify-content: center; }
-      #pad button { padding: 0 6px; }
-      header button { font-size: 14px; }
-      header nav button { padding: 0 clamp(5px, 1.65vw, 14px); }
-      @media (max-width: 560px) {
-        header nav {
-          display: grid;
-          grid-template-columns: repeat(8, minmax(0, 1fr));
-          gap: 2px;
-          border-radius: 20px;
-        }
-        header nav button { grid-column: span 2; padding: 0; font-size: clamp(12px, 3.5vw, 14px); }
-        header nav button:nth-child(5) { grid-column: 2 / span 2; }
-      }
-
-      nav {
-        order: 3;
-        margin: 8px auto;
-      }
-      button {
-        padding: 0 12px;
+        padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
       }
       footer {
-        bottom: max(18px, env(safe-area-inset-bottom));
-        left: 12px;
-        right: 12px;
+        bottom: max(12px, env(safe-area-inset-bottom));
+        left: max(12px, env(safe-area-inset-left));
+        right: max(12px, env(safe-area-inset-right));
         flex-wrap: wrap;
       }
       #pad {
         display: flex;
         width: 100%;
-        justify-content: space-between;
       }
       #pad button {
-        min-width: 21%;
+        flex: 1;
+        padding: 0;
         height: 54px;
       }
-      #hint {
-        display: none;
-      }
-      output {
-        font-size: 20px;
-      }
-      h1 {
-        font-size: 20px;
-      }
+      #hint { display: none; }
+      output { font-size: 20px; }
     }
-    @media (max-height: 660px) {
-      details { padding: 7px 11px; margin-top: 4px; }
-      details label { margin-top: 6px; }
-      details select, details input { margin-top: 3px; min-height: 32px; }
-      main { padding: 8px; }
-      nav { margin: 0; }
-      footer { bottom: max(6px, env(safe-area-inset-bottom)); }
+    @media (max-width: 560px) {
+      h1 { display: none; }
+      #swing { margin-left: 0; margin-right: auto; }
+      #panel { max-height: 46dvh; }
     }
     @media (orientation: landscape) and (max-height: 540px) {
-      header { gap: 3px; }
-      header nav { display: flex; flex-wrap: nowrap; }
-      header nav button { font-size: 13px; padding: 0 6px; }
-      button, #pad button { height: 42px; min-height: 42px; }
-      details { right: 10px; }
-      details[open] { left: 10px; max-height: calc(100dvh - 190px); }
-      .optics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-      details select, details input { width: 100%; }
-      #pad button { padding: 0; }
+      #panel {
+        width: min(560px, 100%);
+        max-height: calc(100dvh - 150px - env(safe-area-inset-bottom));
+      }
+      #panel nav { grid-template-columns: repeat(7, 1fr); }
+      #pad button { height: 46px; }
     }
   </style>
   <canvas></canvas>
   <main hidden>
     <header>
       <h1>Slop City</h1>
+      <button id="swing">Swing</button>
+      <button id="action">Drive</button>
+      <details id="camera">
+        <summary>Scene</summary>
+        <div id="panel">
       <nav aria-label="City and weather">
         <button>Dry</button><button>Rain</button><button>Puddles</button><button>Night rain</button><button>Fog</button><button>Neon</button><button>Noir</button>
       </nav>
-      <button id="swing">Swing</button>
-      <button id="car">Next car</button>
-      <button id="action">Drive</button>
-    </header>
-    <p id="unavailable" role="status" hidden></p>
-    <details id="camera">
-      <summary>Camera</summary>
+          <button id="car">Next car</button>
       <div class="optics">
         <div>
           <label for="shutter">Motion blur</label>
@@ -241,11 +228,15 @@
           </select>
         </div>
         <div>
-          <label for="bloom">Bloom</label>
-          <input id="bloom" type="range" min="0" max="1" step=".05" value="0">
+          <label for="bloom"><span id="bloom-label">Bloom</span> · <span id="bloom-value">Off</span></label>
+          <input id="bloom" type="range" min="0" max="1" step=".05" value="0" aria-valuetext="Off" aria-describedby="bloom-note">
+          <p id="bloom-note"></p>
         </div>
       </div>
-    </details>
+        </div>
+      </details>
+    </header>
+    <p id="unavailable" role="status" hidden></p>
     <footer>
       <output></output><span id="hint">↑ Accelerate　 ↓ Brake　 ← → Steer　 R Replay</span>
       <span id="distance"></span>

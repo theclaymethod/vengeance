@@ -181,6 +181,37 @@ fn stones(p:vec2f)->vec2f{
  textureStore(detailOut,vec2i(id.xy),vec4f(saturate(s.x*34.),saturate(d*.3+.5),s.y));
 }
 
+// x: height in 0..1, y: how hard the bed is. v runs up the wall, so beds depend on it
+// alone and stay level where the projection changes axis.
+fn beds(p:vec2f)->vec2f{
+ let wave=gradient(p*vec2f(5.,9.),5,9,170u).x;
+ let chip=gradient(p*vec2f(23.,31.),23,31,171u).x;
+ let y=fract(p.y)*6.+.18*sin(p.y*6.283185*2.);
+ let bed=((i32(floor(y))%6)+6)%6;
+ let s=fract(y);
+ let kind=hash(vec2i(bed,0),172u);
+ let hard=kind.x*.5+.5;
+ // A recessed foot swelling to a lip that breaks off unevenly at the top.
+ let lip=.9+wave*.12+chip*.06;
+ let face=mix(.18,.62+.38*hard,smoothstep(0.,.75,s))*(1.-smoothstep(lip-.05,lip+.03,s))
+  +.1*smoothstep(lip,lip+.08,s);
+ let count=3+((bed*5)%4);
+ let u=fract(p.x+kind.y*.5+chip*.006)*f32(count);
+ let block=i32(floor(u))%count;
+ let gap=min(fract(u),1.-fract(u))/f32(count);
+ let joint=1.-smoothstep(.002,.012,gap);
+ let setback=(hash(vec2i(block,bed),173u).x*.5+.5)*.22;
+ let grit=gradient(p*61.,61,61,174u).x*.07+chip*.1;
+ return vec2f(saturate(face-setback*.7-joint*.4+grit+.08),hard);
+}
+@compute @workgroup_size(8,8) fn strata(@builtin(global_invocation_id)id:vec3u){
+ let size=f32(textureDimensions(detailOut).x);
+ let p=(vec2f(id.xy)+.5)/size;let e=2./size;
+ let h=beds(p);
+ let d=vec2f(beds(p+vec2f(e,0)).x-beds(p-vec2f(e,0)).x,beds(p+vec2f(0,e)).x-beds(p-vec2f(0,e)).x)/(2.*e);
+ textureStore(detailOut,vec2i(id.xy),vec4f(h.x,saturate(d*.02+.5),h.y));
+}
+
 fn average(i:vec2u)->vec4f{
  let p=vec2i(i)*2;let limit=vec2i(textureDimensions(mipIn))-1;
  return (textureLoad(mipIn,min(p,limit),0)+textureLoad(mipIn,min(p+vec2i(1,0),limit),0)

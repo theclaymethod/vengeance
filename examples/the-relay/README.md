@@ -4,7 +4,7 @@ A WebGPU player for scenes from [THE RELAY](https://flowith.io/community/the-rel
 
 ## Set up
 
-`relay_world.bin.gz` (25 MB) holds the Mars valley and is not committed. Build it from the film's public project files. The script checks each download against the hashes in `src_data/files.json` and keeps them in `.scratch/the-relay-src`.
+`relay_world.bin.gz` (40 MB) holds the Mars valley, the booster, the docking hardware, the dash console and the crew, and is not committed. Run the script again after pulling changes to `pack_world.py`. Build it from the film's public project files. The script checks each download against the hashes in `src_data/files.json` and keeps them in `.scratch/the-relay-src`.
 
 ```sh
 uv run --with numpy --with pillow --with scipy python examples/the-relay/fetch_world.py

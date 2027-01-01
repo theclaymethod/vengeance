@@ -404,7 +404,7 @@ struct Vapour{@builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) a
   let age=i.uv.y;
   let ragged=abs(i.uv.x)+(swirl-.5)*(.5+age)+(grain-.5)*.35;
   body=exp(-ragged*ragged*3.5)*(1.-smoothstep(.65,1.,abs(i.uv.x)))
-    *smoothstep(age*.6-.12,age*.6+.34,swirl*.6+grain*.5);
+    *smoothstep(age*(.6-.34*u.air.x)-.12,age*(.6-.34*u.air.x)+.34,swirl*.6+grain*.5);
  }
  let a=saturate(i.alpha*body*1.35);
  let sunward=pow(max(dot(normalize(i.p-u.camPos.xyz),SUN),0.),4.);

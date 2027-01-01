@@ -175,8 +175,6 @@ function play(gpu) {
     window.journey.startIndex = intervals.length
   }
   const path = $('#path')
-  let lastSample = 0,
-    samples = 0
   path.onclick = () => {
     const paths = { neural: 'dual', dual: 'neural' }
     gpu.selectPath(paths[gpu.path])
@@ -184,9 +182,6 @@ function play(gpu) {
       neural: 'Neural Portal',
       dual: 'Dual Geometry',
     }[gpu.path]
-    lastSample = performance.now()
-    samples = 0
-    $('#stats').textContent = ''
   }
   fly.onclick = () => (trip ? stop() : startTrip('auto'))
   dive.onclick = () => startTrip('dive')
@@ -422,17 +417,6 @@ function play(gpu) {
     update(dt)
     const s = current()
     gpu.render(s)
-    if (!lastSample) lastSample = now
-    else samples++
-    if (now - lastSample >= 660) {
-      $('#stats').textContent =
-        Math.round((1000 * samples) / (now - lastSample)) +
-        ' fps · ' +
-        gpu.destinationDraws +
-        ' destination draws'
-      samples = 0
-      lastSample = now
-    }
     const label = done ? 'Singularity Core restored' : names[world]
     function set(el, value) {
       if (el.textContent !== value) el.textContent = value

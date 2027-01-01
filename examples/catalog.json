@@ -3,6 +3,7 @@
     {
       "id": "forest-trail",
       "title": "Relic × Aether Forest Trail",
+      "tier": "showcase",
       "summary": "Drive a little truck through autumn mud and puddles, carving ruts as you go.",
       "alt": "A slate-teal 4WD wagon with a loaded roof rack follows muddy ruts through a misty autumn forest.",
       "thumb": "./examples/thumbs/forest-trail.webp",
@@ -19,6 +20,7 @@
     {
       "id": "sunspire",
       "title": "Sunspire Citadel",
+      "tier": "showcase",
       "summary": "Fly beneath seven viaducts at golden hour and move the sun.",
       "alt": "Red stone viaducts recede over turquoise water in low sun.",
       "thumb": "./examples/thumbs/sunspire.webp",
@@ -28,6 +30,7 @@
     {
       "id": "origami",
       "title": "Paper Alchemy",
+      "tier": "showcase",
       "summary": "Fold one sheet into a butterfly, a lotus, a plane or a cat, then scrub it back.",
       "alt": "An orange paper butterfly with hand-inked creases on a dark teal table.",
       "thumb": "./examples/thumbs/origami.webp",
@@ -37,6 +40,7 @@
     {
       "id": "pillars",
       "title": "Pillars of Creation",
+      "tier": "showcase",
       "summary": "Orbit five columns of interstellar dust and move the stars that light them.",
       "alt": "Five towers of amber dust rise into a blue nebula.",
       "thumb": "./examples/thumbs/pillars.webp",
@@ -53,6 +57,7 @@
     {
       "id": "black-sand",
       "title": "Arrow over Black Sand",
+      "tier": "showcase",
       "summary": "Follow a glowing arrow from volcanic sand to open water. Two small networks drive the wind and the light.",
       "alt": "A glowing white arrow kicks up dust as it curves over black volcanic sand.",
       "thumb": "./examples/thumbs/black-sand.webp",
@@ -75,6 +80,7 @@
     {
       "id": "statue",
       "title": "Statue",
+      "tier": "primitive",
       "summary": "Paint the floor crimson or emerald and watch the color climb onto the sculpture.",
       "alt": "A white sculpture in a white room, tinted pink by a crimson floor.",
       "thumb": "./examples/thumbs/statue.webp",
@@ -84,6 +90,7 @@
     {
       "id": "slop-city",
       "title": "Slop City",
+      "tier": "showcase",
       "summary": "Drive or web-swing down a 182-metre avenue through rain, fog, neon and noir.",
       "alt": "An orange car drives past neon shopfronts reflected in the rain-soaked avenue.",
       "thumb": "./examples/thumbs/slop-city.webp",
@@ -102,6 +109,7 @@
     {
       "id": "maverick",
       "title": "Maverick",
+      "tier": "showcase",
       "summary": "Dive a Super Hornet into a canyon, light the burners and climb out through the clouds.",
       "alt": "A grey fighter jet on afterburner banks between sunlit canyon walls above a river.",
       "thumb": "./examples/thumbs/maverick.webp",
@@ -111,6 +119,7 @@
     {
       "id": "velvet-silk",
       "title": "Velvet and Silk",
+      "tier": "showcase",
       "summary": "Raise the wind and turn the light as crimson silk billows over a black velvet gown.",
       "alt": "A crimson silk sash lifts in the wind from the hip of a headless black velvet gown on a stone plinth.",
       "thumb": "./examples/thumbs/velvet-silk.webp",
@@ -120,6 +129,7 @@
     {
       "id": "asphalt",
       "title": "Wet asphalt",
+      "tier": "showcase",
       "summary": "Steer through the rain, switch cars, then pause to study the wakes and reflections.",
       "alt": "Tail lights and street lamps smear across a rain-soaked road at night.",
       "thumb": "./examples/thumbs/asphalt.webp",
@@ -128,8 +138,9 @@
     },
     {
       "id": "tide",
-      "title": "Tide and Cloud",
-      "summary": "Stir a glowing shoreline, or carry a lamp through a cloud.",
+      "title": "Tide",
+      "tier": "showcase",
+      "summary": "Drag through the shallows and leave a trail of glowing plankton.",
       "alt": "A streak of blue bioluminescence glows between dark rocks at dusk.",
       "thumb": "./examples/thumbs/tide.webp",
       "embed": "./examples/tide/",
@@ -138,6 +149,7 @@
     {
       "id": "cascade",
       "title": "Cascade",
+      "tier": "showcase",
       "summary": "Orbit six ribbons of tumbling cubes, prisms and spheres lit by a small neural field.",
       "alt": "Purple, gold and orange blocks and beads stream in looping ribbons across a pale sky.",
       "thumb": "./examples/thumbs/cascade.webp",
@@ -154,6 +166,7 @@
     {
       "id": "pocket-tokyo",
       "title": "Pocket Tokyo",
+      "tier": "showcase",
       "summary": "Dive through a glass marble into Shinjuku after rain.",
       "alt": "A glass marble on a sunlit desk holds a neon Tokyo street.",
       "thumb": "./examples/thumbs/pocket-tokyo.webp",
@@ -163,6 +176,7 @@
     {
       "id": "pool",
       "title": "Pool",
+      "tier": "showcase",
       "summary": "Make ripples, go underwater and compare the neural light with a traced reference.",
       "alt": "Bright caustics ripple in a tiled pool edged with mossy garden stones.",
       "credits": [
@@ -179,6 +193,7 @@
     {
       "id": "relief",
       "title": "Tidal glaze",
+      "tier": "primitive",
       "summary": "Drag the light across a ceramic relief. The Blood original is on the left, the neural shader on the right.",
       "alt": "Green glaze pools between pale ceramic ridges.",
       "thumb": "./examples/thumbs/relief.webp",
@@ -190,6 +205,7 @@
     {
       "id": "sdf-singularity",
       "title": "SDF Singularity",
+      "tier": "showcase",
       "summary": "Race five rivals for three laps, diving through spherical gates from one world into the next.",
       "alt": "A white hover racer speeds under red torii gates on a rain-soaked canyon road.",
       "thumb": "./examples/thumbs/sdf-singularity.webp",
@@ -199,18 +215,28 @@
     {
       "id": "wormhole-tokyo",
       "title": "Wormhole Tokyo",
+      "tier": "showcase",
       "summary": "Light two beacons in Kyoto, then fly through the sphere into Tokyo.",
       "alt": "A wet Tokyo alley lined with red lanterns leads to a bright corner shop beneath a layered skyline.",
       "thumb": "./examples/thumbs/wormhole-tokyo.webp",
       "embed": "./examples/wormhole-tokyo/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/wormhole-tokyo"
+    },
+    {
+      "id": "spectral-glass",
+      "title": "Spectral glass",
+      "tier": "primitive",
+      "summary": "Steer a beam of white light through a prism and watch it fan into a spectrum.",
+      "alt": "A white beam enters a glass prism on a dark perforated bench and leaves as a rainbow fan.",
+      "thumb": "./examples/thumbs/spectral-glass.webp",
+      "embed": "./examples/spectral-glass/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/spectral-glass"
     }
   ],
   "hero": [
     "asphalt",
     "origami",
     "tide",
-    "pool",
-    "relief"
+    "pool"
   ]
 }

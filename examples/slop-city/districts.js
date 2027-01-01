@@ -1,11 +1,28 @@
 import { CANVAS, HOLOGRAM, lantern, sign, tube, TUBE } from './signage.js'
 
-// Older tenants upstairs, in the order the shops appear along the avenue.
-const upstairs = ['midnight', 'telecom', 'galaxy', 'chemist', 'star', 'sushi', 'sky', 'inn', 'central', 'bath', 'moon', 'pub', 'future', 'teahouse']
+// Each stretch of the avenue keeps its own upstairs tenants, sign paints and
+// paper lanterns. `until` is where it ends, in metres along the drive.
+const quarters = [
+  // Old Town: inns, baths and supper counters in warm paint, under tall lanterns.
+  { until: -395, names: ['inn', 'sushi', 'bath', 'midnight', 'teahouse', 'pub', 'eat-tall', 'chemist', 'central'],
+    paints: [['cream', 'red', 'lightbox'], ['brick', 'cream', 'lightbox'], ['oxblood', 'gold', 'bulbs'], ['slate', 'amber', 'neon'], ['butter', 'black', 'lightbox']],
+    lanterns: ['brick', 'brick', 'cream', 'brick'], paper: [0.38, 0.66] },
+  // The high street around the cinema: show bulbs and late bars, round lanterns.
+  { until: -345, names: ['star', 'pub', 'moon', 'teahouse', 'galaxy', 'sushi', 'chemist', 'midnight', 'books-tall'],
+    paints: [['black', 'amber', 'bulbs'], ['navy', 'cream', 'neon'], ['oxblood', 'cream', 'bulbs'], ['slate', 'red', 'neon'], ['cream', 'red', 'lightbox']],
+    lanterns: ['rust', 'butter', 'cream', 'butter'], paper: [0.48, 0.5] },
+  // The terminal: one plain civic lantern.
+  { until: -268, names: ['central', 'telecom', 'inn', 'sky'],
+    paints: [['navy', 'gold', 'bulbs'], ['teal', 'white', 'lightbox']],
+    lanterns: ['cream'], paper: [0.56, 0.4] },
+  // Downtown: electronics, telecoms and clubs in cold tube light.
+  { until: Infinity, names: ['future', 'telecom', 'galaxy', 'sky', 'star', 'central', 'moon', 'midnight', 'bath', 'sushi', 'chemist'],
+    paints: [['slate', 'teal', 'neon'], ['black', 'red', 'neon'], ['teal', 'white', 'lightbox'], ['navy', 'white', 'neon'], ['enamel', 'navy', 'lightbox'], ['black', 'amber', 'neon'], ['brick', 'cream', 'lightbox']],
+    lanterns: ['brick', 'teal', 'brick', 'butter'], paper: [0.42, 0.56] },
+]
+const quarterAt = (z) => quarters.find(({ until }) => z < until)
 const avenueTenants = [['music', 'navy', 'teal', 'neon'], ['ramen', 'brick', 'cream', 'lightbox'], ['pharmacy', 'mint', 'white', 'lightbox'], ['tickets', 'black', 'amber', 'neon'],
   ['steak', 'slate', 'red', 'neon'], ['laundry', 'teal', 'white', 'lightbox'], ['coffee', 'rust', 'cream', 'lightbox'], ['wine', 'black', 'red', 'neon']]
-const paints = [['brick', 'cream', 'lightbox'], ['slate', 'teal', 'neon'], ['cream', 'red', 'lightbox'], ['black', 'amber', 'neon'],
-  ['teal', 'white', 'lightbox'], ['slate', 'red', 'neon'], ['navy', 'cream', 'neon']]
 
 // Grates in the road and the carts on the pavement: x, y, z and plume size.
 export const vents = new Float32Array([
@@ -182,7 +199,9 @@ export function district(city, noir) {
         box(x, 2.5, z, 1.7, 0.14, 3.1, TUBE, tube('white', ['brick', 'teal', 'oxblood'][n % 3], 2))
         box(x - side * 0.8, 2.18, z, 0.05, 0.5, 2.7, CANVAS, (2 << 4) | [8, 1, 6][n % 3])
         box(x, 2.38, z, 0.1, 0.07, 2.5, TUBE, tube('amber', 'cream', 1))
-        for (const s of [-1, 0, 1]) box(x - side * 0.92, 2.12, z + s * 1.15, 0.34, 0.44, 0.34, CANVAS, lantern(n % 2))
+        const { lanterns, paper } = quarterAt(z)
+        const [wide, tall] = paper.map((size) => size * 0.8)
+        for (const s of [-1, 0, 1]) box(x - side * 0.92, 2.34 - tall / 2, z + s * 1.15, wide, tall, wide, CANVAS, lantern(lanterns[(n + s + 1) % lanterns.length]))
       } else if (pick < 5 && free(x, z, 0.5, 1)) {
         for (const s of pick === 4 ? [0] : [-0.5, 0.5]) {
           const [name, field, ink] = machines[(n + (s > 0)) % machines.length]
@@ -203,10 +222,11 @@ export function district(city, noir) {
     for (let k = 0; k < 9; k++) {
       const z = -462 + k * 31, y = 9.4 + (k % 3) * 1.3
       if (Math.abs(z - 88 * Math.round(z / 88)) < 11) continue
+      const { lanterns, paper: [wide, tall] } = quarterAt(z)
       for (let j = -8; j < 8; j++) {
         const t = (j + 0.5) / 8, sag = 1.5 * (1 - t * t)
         box(t * 13.6, y - sag, z, 1.72, 0.04, 0.04, 34, k)
-        if (k % 2 === 0) box(t * 13.6, y - sag - 0.3, z, 0.44, 0.54, 0.44, CANVAS, lantern(j % 4 === 0))
+        if (k % 2 === 0) box(t * 13.6, y - sag - 0.03 - tall / 2, z, wide, tall, wide, CANVAS, lantern(lanterns[(j + 8) % lanterns.length]))
       }
     }
   }
@@ -223,25 +243,32 @@ export function district(city, noir) {
   // Both night districts stack a second and third storey of tenants above the street's own signs.
   function tenants() {
     shops.sort((a, b) => a[1] - b[1])
+    const hung = new Map()
     shops.forEach(([x, z, d, own = 0], k) => {
+      const quarter = quarterAt(z)
       const side = Math.sign(x)
       let top = own
       for (let i = 0; i < city.length; i += 8) {
         const [bx, by, bz, w, h, depth] = data.subarray(i, i + 6)
         if (w > 5 && depth > 5 && bz - depth / 2 < z && bz + depth / 2 > z && Math.abs(bx - (side * w) / 2 - x) < 1.6) top = Math.max(top, by + h / 2)
       }
-      const blade = (name, base, at, width, out) => {
+      const blade = (storey, base, at, width, out) => {
         if (base + width * 4 > top + 2.5) return base
-        const [field, ink, finish] = paints[(k * 3 + name.length) % paints.length]
+        // Deal names in turn, so a tenant never returns until its quarter runs out.
+        const turn = hung.get(quarter) ?? 0
+        hung.set(quarter, turn + 1)
+        const { names, paints } = quarter
+        const name = names[turn % names.length]
+        const [field, ink, finish] = paints[(turn + Math.floor(turn / paints.length)) % paints.length]
         const cx = x - side * (out + width / 2)
-        box(cx, base + width * 2, at, width, width * 4, 0.34, 80, sign(name, field, ink, finish, noir && (k + name.length) % 3 === 0))
+        box(cx, base + width * 2, at, width, width * 4, 0.34, 80, sign(name, field, ink, finish, noir && (k + storey) % 3 === 0))
         for (const t of [0.15, 0.85]) box(x - side * (out + 0.1) / 2, base + width * 4 * t, at, out + 0.2, 0.12, 0.12, 34, k)
         return base + width * 4 + 0.5
       }
       // Each storey starts above the last, so no name covers another on its own wall.
-      let base = blade(upstairs[k % upstairs.length], 6.3 + (k % 3) * 0.7, z + d * 0.2, 1.45 + (k % 2) * 0.35, 0.5)
-      base = blade(upstairs[(k * 5 + 3) % upstairs.length], base, z - d * 0.12, 1.2 + ((k + 1) % 3) * 0.2, 0.5 + (k % 2) * 0.9)
-      if (k % 2) blade(upstairs[(k * 3 + 8) % upstairs.length], base, z + d * 0.3, 1.9, 0.4)
+      let base = blade(0, 6.3 + (k % 3) * 0.7, z + d * 0.2, 1.45 + (k % 2) * 0.35, 0.5)
+      base = blade(1, base, z - d * 0.12, 1.2 + ((k + 1) % 3) * 0.2, 0.5 + (k % 2) * 0.9)
+      if (k % 2) blade(2, base, z + d * 0.3, 1.9, 0.4)
       services(x - side * 0.3, z, side, d, (k * 7919 + 12345) & 0xffff)
     })
   }

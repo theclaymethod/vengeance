@@ -8,6 +8,11 @@ import { airborne, airborneBatches, fleetBatches, fleetTable, placeFleet, poseAi
 import { growTrees, leafAtlas, visibleTrees } from './trees.js'
 import { W, H, nearSize } from './water.js'
 
+// The HDR lens and multisampled scene scale with pixel count, including on Retina.
+export function renderScale() {
+  return Math.min(devicePixelRatio, Math.sqrt(1920 * 1080 / Math.max(1, innerWidth * innerHeight)))
+}
+
 const looks = ['neon', 'noir']
 const probeSize = [192, 80, 24]
 const bytes = probeSize[0] * probeSize[1] * probeSize[2] * 4
@@ -168,14 +173,33 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const info = await module.getCompilationInfo()
   for (const m of info.messages) if (m.type === 'error') throw Error(m.lineNum + ' ' + m.message)
   // Expand the four-channel latent mip chain once. The material pass then
-  // needs just two filtered texture fetches, including in the wet mirror.
-  function decodeMaterials() {
+  // needs just two filtered texture fetches outside close masonry.
+  async function decodeMaterials() {
     const layers = 6, levels = 10, side = 512
     const header = layers * (16 * 4 + 16 + 8 * 16 + 8) * 4
     const texels = layers * (4 ** levels - 1) / 3
-    if (materials.byteLength !== header + texels * 4) throw Error('Invalid material field')
+    const depthStart = header + texels * 4
+    // A cached pre-depth bake can survive a shader reload on the local server.
+    if (materials.byteLength === depthStart) {
+      const fresh = await fetch(new URL('./materials.bin', import.meta.url), { cache: 'reload' })
+      if (!fresh.ok) throw Error('Could not refresh materials.bin (' + fresh.status + ')')
+      materials = await fresh.arrayBuffer()
+    }
+    if (materials.byteLength !== depthStart + texels / 2)
+      throw Error('Rebake materials.bin with materials.py --heights-only')
+    const depth = device.createTexture({
+      size: [side, side, 3], format: 'r8unorm', mipLevelCount: levels,
+      usage: T.COPY_DST | T.TEXTURE_BINDING,
+    })
+    let offset = depthStart
+    for (let mipLevel = 0; mipLevel < levels; mipLevel++) {
+      const width = side >> mipLevel
+      q.writeTexture({ texture: depth, mipLevel }, materials, { offset, bytesPerRow: width, rowsPerImage: width },
+        [width, width, 3])
+      offset += width * width * 3
+    }
     const coefficients = upload(materials.slice(0, header), U.STORAGE)
-    const latent = upload(materials.slice(header), U.STORAGE)
+    const latent = upload(materials.slice(header, depthStart), U.STORAGE)
     const atlas = device.createTexture({
       size: [side, side, layers * 2], format: 'rgba8unorm', mipLevelCount: levels,
       usage: T.STORAGE_BINDING | T.TEXTURE_BINDING,
@@ -220,9 +244,9 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     q.submit([encoder.finish()])
     coefficients.destroy()
     latent.destroy()
-    return [atlas.createView({ dimension: '2d-array' }), moments.createView()]
+    return [atlas.createView({ dimension: '2d-array' }), moments.createView(), depth.createView()]
   }
-  const [atlas, moments] = decodeMaterials()
+  const [atlas, moments, wallDepth] = await decodeMaterials()
   const tile = device.createSampler({
     addressModeU: 'repeat', addressModeV: 'repeat',
     minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 4,
@@ -371,8 +395,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     }
   }
   function resize() {
-    width = canvas.width = Math.round(innerWidth * devicePixelRatio)
-    height = canvas.height = Math.round(innerHeight * devicePixelRatio)
+    width = canvas.width = Math.round(innerWidth * renderScale())
+    height = canvas.height = Math.round(innerHeight * renderScale())
     for (const t of targets) t.destroy()
     const half = [Math.ceil(width / 2), Math.ceil(height / 2)]
     targets = [
@@ -431,6 +455,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           { binding: 31, resource: moments },
           { binding: 33, resource: (id === 1 ? fallbackDepth : targets[3]).createView() },
           { binding: 34, resource: signs },
+          { binding: 35, resource: wallDepth },
         )
         if (!id && k === 4) entries.push({ binding: 9, resource: { buffer: traffic } })
         const tree = k === pipelines.length - 3 || k === pipelines.length - 2
@@ -450,8 +475,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const uniforms = new Float32Array(16)
   function draw(s) {
     if (
-      width !== Math.round(innerWidth * devicePixelRatio) ||
-      height !== Math.round(innerHeight * devicePixelRatio)
+      width !== Math.round(innerWidth * renderScale()) ||
+      height !== Math.round(innerHeight * renderScale())
     )
       resize()
     const districtMesh = districts[s.weather - 5]

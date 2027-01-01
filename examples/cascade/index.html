@@ -1,15 +1,16 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Cascade · Relic</title>
 <link rel="icon" href="data:,">
 <style>
 body{margin:0;background:#e6eef5;color:#1b2440;font:14px system-ui}
 canvas{display:block;width:100vw;height:100dvh;touch-action:none;cursor:grab}
 canvas:active{cursor:grabbing}
-footer{position:fixed;bottom:22px;left:32px;right:32px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
-button,a{font:inherit;color:inherit;pointer-events:auto;background:#ffffffb8;border:0;border-radius:24px;padding:10px 19px;cursor:pointer}
-button:hover,a:hover{background:white}
+footer{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:max(16px,env(safe-area-inset-left));right:max(16px,env(safe-area-inset-right));gap:12px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+button,a{font:inherit;color:inherit;pointer-events:auto;min-height:44px;display:flex;align-items:center;background:#ffffffb8;border:0;border-radius:24px;padding:0 19px;cursor:pointer;touch-action:manipulation}
+@media(hover:hover){button:hover,a:hover{background:white}}
+:focus-visible{outline:2px solid #1b2440;outline-offset:2px}
 a{text-underline-offset:3px;text-decoration-color:#1b244059}
 a:hover{text-decoration-color:currentColor}
 output{position:fixed;top:45%;text-align:center;width:100%;white-space:pre-wrap;pointer-events:none}

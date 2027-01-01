@@ -179,18 +179,71 @@ fn ground_layer(p: vec2<f32>, scale: f32, layer: i32, dx: vec2<f32>, dy: vec2<f3
     return detail(p * scale, layer, dx * scale, dy * scale);
 }
 
+struct Relief {
+    p: vec2<f32>,       // where the view ray meets the recessed height field
+    shadow: f32,        // direct-sun visibility inside it
+};
+
+// Parallax occlusion against one detail layer's height. Height one is the existing surface and relief
+// recesses below it, so wheel contact does not move. `fade` is zero once the relief is under a pixel,
+// beyond 15 m, or under a long motion blur.
+fn ground_trace(wp: vec3<f32>, scale: f32, layer: i32, depth: f32, dx: vec2<f32>, dy: vec2<f32>, fade: f32) -> Relief {
+    var out = Relief(wp.xy, 1.0);
+    if (fade <= 0.001) { return out; }
+    let V = normalize(frame.cam_pos_focal.xyz - wp);
+    let lod = max(log2(max(min(length(dx), length(dy)) * scale * 1024.0, 1.0)), 0.0);
+    let d = depth * fade;
+    let steps = i32(mix(24.0, 8.0, clamp(V.z, 0.0, 1.0)));
+    let slide = -V.xy / max(V.z, 0.12) * d;
+    var t = 0.0;
+    var gap = 1.0 - textureSampleLevel(detail_tex, aniso_samp, wp.xy * scale, layer, lod).g;
+    var above = 0.0;
+    var above_gap = gap;
+    for (var i = 0; i < steps && gap > 0.0; i++) {
+        above = t;
+        above_gap = gap;
+        t += 1.0 / f32(steps);
+        gap = (1.0 - textureSampleLevel(detail_tex, aniso_samp, (wp.xy + slide * t) * scale, layer, lod).g) - t;
+    }
+    for (var i = 0; i < 3; i++) {
+        let m = mix(above, t, clamp(above_gap / max(above_gap - gap, 0.0001), 0.0, 1.0));
+        let g = (1.0 - textureSampleLevel(detail_tex, aniso_samp, (wp.xy + slide * m) * scale, layer, lod).g) - m;
+        if (g > 0.0) { above = m; above_gap = g; } else { t = m; gap = g; }
+    }
+    out.p = wp.xy + slide * t;
+    let L = frame.sun_dir_night.xyz;
+    if (L.z > 0.0 && t > 0.01) {
+        let rise = L.xy / max(L.z, 0.12) * d;
+        var blocked = 0.0;
+        for (var i = 1; i <= 7; i++) {
+            let k = t * (1.0 - f32(i) / 7.5);
+            let h = textureSampleLevel(detail_tex, aniso_samp, (out.p + rise * (t - k)) * scale, layer, lod).g;
+            blocked = max(blocked, k - (1.0 - h));
+        }
+        out.shadow = 1.0 - clamp(blocked * 5.0, 0.0, 0.85) * fade;
+    }
+    return out;
+}
+
+fn relief_fade(wp: vec3<f32>, depth: f32, dx: vec2<f32>, dy: vec2<f32>, blur: vec2<f32>) -> f32 {
+    let dist = length(wp - frame.cam_pos_focal.xyz);
+    let pixels = depth / max(min(length(dx), length(dy)), 0.00001);
+    let smear = length(blur * vec2<f32>(1920.0, 804.0));
+    return smoothstep(1.0, 2.5, pixels) * smoothstep(15.0, 8.0, dist) * smoothstep(48.0, 20.0, smear);
+}
+
 fn bump(N: vec3<f32>, slope: vec2<f32>, amount: f32) -> vec3<f32> {
     return normalize(N + vec3<f32>(-(slope - 0.5) * 2.0 * amount, 0.0));
 }
 
-fn light_matte(wp: vec3<f32>, N: vec3<f32>, albedo: vec3<f32>, px: vec2<f32>, open: f32) -> vec3<f32> {
+fn light_matte(wp: vec3<f32>, N: vec3<f32>, albedo: vec3<f32>, px: vec2<f32>, open: f32, micro: f32) -> vec3<f32> {
     let L = frame.sun_dir_night.xyz;
     let V = normalize(frame.cam_pos_focal.xyz - wp);
     let ndl = max(dot(N, L), 0.0);
     let sh = sun_shadow(wp, N, px);
     // Fine dust scatters back toward the sun: bright with the sun behind camera, dark when backlit.
     let rim = mix(0.92, 1.42, smoothstep(-0.9, 0.9, dot(V, L)));
-    var c = albedo / PI * sun_irradiance() * ndl * sh * rim;
+    var c = albedo / PI * sun_irradiance() * ndl * sh * rim * micro;
     c += albedo * mars_ambient(wp, N, mix(0.10, 1.0, open)) * relic_bounce(wp) * 0.50;
     c += albedo * tail_spill(wp, N) * 0.42;
     c += albedo * porch_light(wp, N);
@@ -253,9 +306,11 @@ fn fs_valley(in: GroundOut) -> Lit {
     let dist = length(p - frame.cam_pos_focal.xyz);
     let steep = clamp((0.989 - base.z) * 2.986, 0.0, 1.0);
 
-    let g1 = ground_layer(p.xy, 0.431, L_GROUND, dx.xy, dy.xy);
-    let g2 = ground_layer(p.xy, 0.071, L_GROUND, dx.xy, dy.xy);
-    let g3 = ground_layer(p.yx, 1.9, L_TRAIL, dx.yx, dy.yx);
+    let near_fade = relief_fade(p, 0.035, dx.xy, dy.xy, motion(in.now, in.before)) * (1.0 - smoothstep(0.1, 0.4, steep));
+    let relief = ground_trace(p, 0.431, L_GROUND, 0.035, dx.xy, dy.xy, near_fade);
+    let g1 = ground_layer(relief.p, 0.431, L_GROUND, dx.xy, dy.xy);
+    let g2 = ground_layer(relief.p, 0.071, L_GROUND, dx.xy, dy.xy);
+    let g3 = ground_layer(relief.p.yx, 1.9, L_TRAIL, dx.yx, dy.yx);
 
     // Cliffs: side projections at two scales keep strata horizontal.
     let w = pow(abs(base), vec3<f32>(4.0));
@@ -287,7 +342,7 @@ fn fs_valley(in: GroundOut) -> Lit {
     let cavity = mix(1.0, 0.45 + 1.1 * mix(g1.g, near_cliff.g, steep), 0.6);
     let open = sky_vis(p, vec3<f32>(0.0, 0.0, 1.0), 0.75) * in.ao * in.ao * cavity;
     var out: Lit;
-    out.color = vec4<f32>(mars_air(light_matte(p, N, albedo, in.clip.xy, open), p), 1.0);
+    out.color = vec4<f32>(mars_air(light_matte(p, N, albedo, in.clip.xy, open, relief.shadow), p), 1.0);
     out.velocity = motion(in.now, in.before);
     return out;
 }
@@ -317,10 +372,11 @@ fn fs_road(in: GroundOut) -> Lit {
     let chatter = fbm(p.xy * vec2<f32>(14.9, 3.0));
     let worn = clamp((0.589 - abs(abs(in.lane) - 1.21) - chatter * 0.314) * 3.16, 0.0, 1.0);
 
-    let trail = ground_layer(p.xy, 0.619, L_TRAIL, dx, dy);
-    let grain = ground_layer(p.xy, 4.608, L_GRAIN, dx, dy);
-    let fines = ground_layer(p.yx, 12.94, L_GRAIN, dx.yx, dy.yx);
-    let broad = ground_layer(p.xy, 0.083, L_GROUND, dx, dy);
+    let relief = ground_trace(p, 0.619, L_TRAIL, 0.032, dx, dy, relief_fade(p, 0.032, dx, dy, motion(in.now, in.before)));
+    let trail = ground_layer(relief.p, 0.619, L_TRAIL, dx, dy);
+    let grain = ground_layer(relief.p, 4.608, L_GRAIN, dx, dy);
+    let fines = ground_layer(relief.p.yx, 12.94, L_GRAIN, dx.yx, dy.yx);
+    let broad = ground_layer(relief.p, 0.083, L_GROUND, dx, dy);
 
     var albedo = mix(vec3<f32>(0.385, 0.280, 0.212), vec3<f32>(0.250, 0.176, 0.132), worn);
     albedo *= (0.38 + 1.24 * trail.r) * (0.70 + 0.60 * grain.r) * (0.80 + 0.40 * fines.r) * (0.75 + 0.5 * broad.r);
@@ -334,7 +390,7 @@ fn fs_road(in: GroundOut) -> Lit {
     var out: Lit;
     let shoulder = smoothstep(3.1, 3.9, abs(in.lane) + chatter * 0.5);
     albedo = mix(albedo, albedo * vec3<f32>(1.06, 1.03, 1.0), shoulder);
-    out.color = vec4<f32>(mars_air(light_matte(p, N, albedo, in.clip.xy, open), p), 1.0);
+    out.color = vec4<f32>(mars_air(light_matte(p, N, albedo, in.clip.xy, open, relief.shadow), p), 1.0);
     out.velocity = motion(in.now, in.before);
     return out;
 }
@@ -396,7 +452,7 @@ fn fs_stone(in: StoneOut) -> Lit {
     N = normalize(N - vec3<f32>(rel.x, rel.y, (rel.x - rel.y) * 0.5));
     var out: Lit;
     let open = (0.42 + 0.58 * clamp(N.z + 0.45, 0.0, 1.0)) * sky_vis(p, vec3<f32>(0.0, 0.0, 1.0), 0.75);
-    out.color = vec4<f32>(mars_air(light_matte(p, N, albedo, in.clip.xy, open), p), 1.0);
+    out.color = vec4<f32>(mars_air(light_matte(p, N, albedo, in.clip.xy, open, 1.0), p), 1.0);
     out.velocity = motion(in.now, in.before);
     return out;
 }
@@ -438,6 +494,11 @@ fn shade_hero(in: MeshOut, s: Surface) -> vec3<f32> {
     if (vehicle) { c += (diff + f0 * 0.16) / PI * card_fill(in.world_pos, N) * mix(0.10, 1.0, open); }
     c += (diff + f0 * 0.5) * tail_spill(in.world_pos, N);
     c += diff * porch_light(in.world_pos, N);
+    // E04 looks into a closed helmet at night: only dim sky and the porch lamp reach the face.
+    if (abs(frame.cut_info.x - 35.0) < 0.5 && in.mat_class >= 13u) {
+        c *= vec3<f32>(0.13, 0.16, 0.26);
+        c += s.albedo * vec3<f32>(1.0, 0.5, 0.16) * pow(max(dot(N, normalize(vec3<f32>(1.39, -17.23, 2.78) - in.world_pos)), 0.0), 3.0) * 0.22;
+    }
     return c + s.glow;
 }
 
@@ -517,6 +578,13 @@ fn hero_surface(in: MeshOut) -> Surface {
         case 6u: { s.glow = vec3<f32>(1.0, 0.43, 0.11) * 2.6 * step(0.15, in.albedo.g) * select(1.0, 0.0, rover && lp.y > -17.0); }
         case 7u: { s.glow = vec3<f32>(1.0, 0.455, 0.118) * 3.0 * in.emit_hint; }
         case 9u: { s.glow = vec3<f32>(0.80, 0.91, 1.0) * select(5.0, 3.0, lp.y > -19.0); }
+        case 10u, 12u, 13u, 14u, 15u, 16u, 17u, 18u: {
+            let m = cast_material(in.mat_class, in.albedo, lp, in.local_nrm);
+            s.albedo = m.albedo;
+            s.rough = max(m.rough, 0.08);
+            s.metal = m.metal;
+            s.glow = m.glow;
+        }
         default: {
             s.albedo *= 0.72 + 0.45 * wear;
             let low = clamp(1.1 - lp.z, 0.0, 1.0) * grime * select(0.0, 0.35, rover);
@@ -545,7 +613,7 @@ fn fs_mars_hero(in: MeshOut) -> Lit { return hero_lit(in); }
 @fragment
 fn fs_mars_hero_windowed(in: MeshOut) -> Lit {
     let lit = hero_lit(in);
-    if (in.mat_class == 4u && in.local_pos.z > 1.40) { discard; }
+    if ((in.mat_class == 4u && in.local_pos.z > 1.40) || in.mat_class == 12u) { discard; }
     return lit;
 }
 
@@ -562,6 +630,74 @@ fn fs_mars_glass(in: MeshOut) -> Lit {
     var out: Lit;
     let c = env * fres * 1.1 + film;
     out.color = vec4<f32>(c, clamp(0.30 + fres, 0.0, 0.95));
+    out.velocity = motion(in.now, in.before);
+    return out;
+}
+
+// Helmet visor: a gold mirror outside, thinned to a dark tint when the solar filter clears for E04.
+@fragment
+fn fs_visor(in: MeshOut) -> Lit {
+    if (in.mat_class != 12u) { discard; }
+    let V = normalize(frame.cam_pos_focal.xyz - in.world_pos);
+    var N = normalize(in.world_nrm);
+    if (dot(N, V) < 0.0) { N = -N; }
+    let R = reflect(-V, N);
+    var env = mars_env(in.world_pos, R, 0.04);
+    var coverage = 1.0;
+    if (abs(frame.cut_info.x - 34.0) < 0.5) {
+        let q = frame.refl_vp * vec4<f32>(R, 0.0);
+        let uv = clamp(q.xy / max(q.w, 0.05) * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.002), vec2<f32>(0.998));
+        let raw = q.xy / max(q.w, 0.05);
+        let inside = smoothstep(1.0, 0.82, max(abs(raw.x), abs(raw.y)));
+        env = mix(env, textureSampleLevel(refl_tex, linear_samp, uv, 0.0).rgb, smoothstep(0.02, 0.2, q.w) * inside);
+    }
+    let fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
+    var c = env * mix(vec3<f32>(0.90, 0.62, 0.34), vec3<f32>(1.0), fres);
+    if (abs(frame.cut_info.x - 35.0) < 0.5) {
+        coverage = 0.10 + 0.6 * fres;
+        c = env * vec3<f32>(0.35, 0.45, 0.6) * coverage + porch_glint(in.world_pos, R);
+    }
+    var out: Lit;
+    out.color = vec4<f32>(c, coverage);
+    out.velocity = motion(in.now, in.before);
+    return out;
+}
+
+fn porch_glint(wp: vec3<f32>, R: vec3<f32>) -> vec3<f32> {
+    let to = normalize(vec3<f32>(1.39, -17.23, 2.78) - wp);
+    return vec3<f32>(1.0, 0.55, 0.18) * (pow(max(dot(R, to), 0.0), 3000.0) * 9.0 + pow(max(dot(R, to), 0.0), 200.0) * 0.25);
+}
+
+// ---------- Dash display ----------
+
+struct ScreenOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) now: vec4<f32>,
+    @location(2) before: vec4<f32>,
+};
+
+// Placed where src/relay_scene.py puts the instrument lamps, in vehicle coordinates.
+@vertex
+fn vs_screen(@builtin(vertex_index) vid: u32) -> ScreenOut {
+    var corner = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
+    let uv = corner[vid];
+    let up = vec3<f32>(0.0, -0.2214, 0.9752);
+    let local = vec3<f32>(10.454, -18.298, 1.676) + vec3<f32>(-1.0, 0.0, 0.0) * (uv.x - 0.5) * 0.52
+        + up * (uv.y - 0.5) * 0.1625 + vec3<f32>(0.0, 0.9752, 0.2214) * 0.014;
+    let o = objects[draw_idx.base];
+    var out: ScreenOut;
+    out.now = frame.view_proj * o.model * vec4<f32>(local, 1.0);
+    out.before = frame.prev_view_proj * o.prev_model * vec4<f32>(local, 1.0);
+    out.clip = out.now;
+    out.uv = vec2<f32>(uv.x, 1.0 - uv.y);
+    return out;
+}
+
+@fragment
+fn fs_screen(in: ScreenOut) -> Lit {
+    var out: Lit;
+    out.color = vec4<f32>(textureSample(screen_tex, linear_samp, in.uv).rgb * 2.6, 1.0);
     out.velocity = motion(in.now, in.before);
     return out;
 }

@@ -14,6 +14,7 @@ struct Frame {
  flow:vec4f,     // xy: flight vanishing point (uv), z: mission period, w: cloud bank start
  wake:array<vec4f,64>,
  gates:array<Gate,3>,
+ air:vec4f,      // x: moisture on the wings, y: cloud deck closure, z: recent hit
 }
 @group(0) @binding(0) var<uniform> u:Frame;
 const LOOP=6283.18531;

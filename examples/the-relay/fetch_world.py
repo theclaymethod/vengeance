@@ -8,7 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT.parents[1] / ".scratch/the-relay-src"
 HOST = "https://edge.flowith.io/hub/projects/the-relay/raw?"
-BLOBS = (3, 4, 6, 42, *range(48, 58), *range(85, 92), 118, 121, 122, *range(124, 131), 161)
+BLOBS = (3, 4, 6, *range(9, 14), 15, 16, 18, 19, 20, 21, 42, 43, 44, *range(48, 58), 82, 83, 84, *range(85, 94), 101, 114, 116, 117, 118, 121, 122,
+         *range(124, 131), 136, *range(138, 147), *range(152, 160), 161)
 STOCK = ("dry_ground_rocks", "rocky_trail", "cliff_side", "Scuffs", "Granules")
 PATHS = [f"Assets/Geometry/{i:03d}.xz" for i in BLOBS] + [f"Assets/stock/{n}.png" for n in STOCK]
 

@@ -2,6 +2,18 @@
 
 Change one thing per comparison. Save the seed, camera, simulation tick, light and reference image. Compare the output that reaches the viewer, then measure the GPU pass you changed. Report startup, steady frames and presentation separately. [Field performance](web/field-performance.md) shows why faster inference can leave frame time unchanged.
 
+## Materials under raking light
+
+Start with physically based rendering (PBR) in linear light. Separate base color from lighting. Set the specular color from the material, vary highlight width and reflection blur together with roughness, and conserve energy as Fresnel reflectance rises. Inspect highlights before bloom and tone mapping.
+
+Use self-shadowed parallax occlusion mapping (POM) where an oblique view resolves shallow relief. Set height in the same units as the surface. Trace the view ray to the first crossing, refine the bracket, then read color, roughness and normal at that hit. Trace toward each important light through the same field. A blocked light loses its direct contribution, leaving bounce and other lights intact.
+
+Compute the pixel footprint before divergent tracing. Bound grazing travel, filter the height field and fade to filtered normals and roughness as detail disappears. Keep silhouettes in geometry. Check seams, a moving highlight, light reversal, and the transition to distant detail at phone and desktop sizes. Compare paired frames at fixed exposure and record GPU cost with motion running.
+
+- Follow [Maverick](examples/maverick/world.wgsl) for projected cliff strata and [The Relay](examples/the-relay/mars.wgsl) for soil layers. Keep atmospheric scattering separate.
+- Follow [Slop City](examples/slop-city/drive.wgsl) for sun and streetlight visibility across masonry and [Pool](examples/pool/moss.wgsl) for stone lips that reveal water on a miss.
+- In [Origami](examples/origami/paper.wgsl), keep the folds in the mesh and resolve compression along the creases. In [Velvet and Silk](examples/velvet-silk/cloth.wgsl), check the highlight along and across the yarn. In [Cascade](examples/cascade/scene.wgsl), preserve the real bevels and inspect the paint as blocks turn. Avoid carving artificial grooves into smooth finishes.
+
 ## Fit the car before adjusting the light
 
 In [bodies.js](examples/asphalt/bodies.js), pin the axles and preserve circular tire clearance. Scale the floor and each overhang independently. Let the seed vary the beltline and roof rake. Transform normals with the inverse transpose of the deformation gradient so a change in silhouette also moves the highlight.
@@ -26,7 +38,7 @@ Follow the [camera recipe](web/weather.md). Keep linear HDR color and positive f
 
 | Problem | Keep explicit | Fit or cache |
 | --- | --- | --- |
-| Translucency | Density, optical paths and extinction | [Volume scattering](examples/tide/README.md), 3,936 INT8 weights |
+| Translucency | Density, optical paths and extinction | [Volume scattering](web/volume/README.md), 3,936 INT8 weights |
 | Indirect light | Receiver geometry and analytic base | [Penumbra and indirect residual](teachers/light.wgsl), 3,848 packed bytes in the local bake |
 | Surface normals | Tangent frame, normalization and relighting | [Tidal Glaze](examples/relief/README.md), 8,160 packed bytes for tilt, height and roughness |
 | Material edits | Spatial inputs and light direction | [Statue](examples/statue/README.md) folds FiLM scale and bias into weights once per edit |

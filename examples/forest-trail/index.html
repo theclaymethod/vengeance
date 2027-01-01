@@ -1,40 +1,47 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" href="data:,">
 <title>Relic × Aether — Forest Trail</title>
 <style>
 body{margin:0;background:#4a3d2f;color:white;font:14px system-ui;display:grid;place-items:center;height:100dvh;overflow:hidden}
 canvas{position:absolute;width:100%;height:100%;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
 canvas:active{cursor:grabbing}
-output,nav,small{position:fixed}
-output{text-shadow:0 1px 6px #0009;text-align:center;padding:0 24px;pointer-events:none}
-output.hint{bottom:calc(max(34px,env(safe-area-inset-bottom)) + 110px);transition:opacity .5s}
-output.hint.done{opacity:0}
-nav{bottom:max(34px,env(safe-area-inset-bottom));background:#17130fd9;border-radius:28px;padding:3px 18px}
-nav:not([hidden]),label,fieldset{display:flex;gap:14px;align-items:center;white-space:nowrap}
-nav:not([hidden]){flex-wrap:wrap;justify-content:center;width:max-content;max-width:calc(100vw - 48px)}
-fieldset{border:0;margin:0;padding:0;gap:2px;flex-wrap:wrap;justify-content:center}
+output,nav{position:fixed}
+output{text-shadow:0 1px 6px #0009;text-align:center;padding:0 24px;pointer-events:none;text-wrap:balance}
+output.hint{bottom:calc(max(18px,env(safe-area-inset-bottom)) + 66px);transition:opacity .5s}
+output.hint.done,body:has(details[open]) output.hint{opacity:0}
+nav{bottom:max(18px,env(safe-area-inset-bottom));background:#17130fd9;border-radius:28px;padding:4px;white-space:nowrap}
+nav:not([hidden]){display:flex;gap:2px}
+button,summary{display:grid;place-items:center;box-sizing:border-box;min-height:46px;min-width:94px;padding:0 14px;border:0;border-radius:24px;background:none;color:inherit;font:500 15px system-ui;cursor:pointer;touch-action:manipulation;list-style:none}
+summary::-webkit-details-marker{display:none}
+button:active{transform:scale(.96)}
+button{transition:transform .12s}
+button[aria-pressed=false]{color:#fffb}
+details[open] summary{background:#fff2}
+section{position:absolute;bottom:calc(100% + 10px);left:50%;translate:-50%;box-sizing:border-box;width:min(340px,100vw - 24px);max-height:calc(100dvh - 90px - env(safe-area-inset-bottom));overflow:auto;padding:12px;background:#17130fe6;border-radius:22px}
+fieldset{border:0;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:4px}
 legend{position:absolute;clip-path:inset(50%)}
-fieldset label{min-height:34px;padding:0 10px;border-radius:17px;cursor:pointer;color:#fffb;justify-content:center}
+label{display:flex;align-items:center;gap:14px;min-height:46px;padding:0 10px;cursor:pointer}
+fieldset label{justify-content:center;border-radius:17px;color:#fffb}
 fieldset input{position:absolute;opacity:0;width:1px;height:1px}
 label:has(:checked){background:#fff2;color:white}
-label:has(:focus-visible){outline:2px solid #ffcf82}
-input[type=range]{width:min(18vw,160px);accent-color:#ffcf82}
-button{color:inherit;background:none;border:none;font:inherit;min-height:44px;padding:0;cursor:pointer;transition:transform .12s}
-button:active{transform:scale(.96)}
-button[aria-pressed=false]{color:#fffb}
-small{bottom:9px;color:#fffC;text-shadow:0 1px 4px #000}
+label:has(:focus-visible),button:focus-visible,summary:focus-visible{outline:2px solid #ffcf82}
+input[type=range]{flex:1;min-width:0;height:44px;margin:0;accent-color:#ffcf82;touch-action:none}
+@media(min-width:700px){section{position:fixed;left:auto;right:max(18px,env(safe-area-inset-right));bottom:calc(max(18px,env(safe-area-inset-bottom)) + 64px);translate:none}}
+small{display:block;padding:4px 10px;color:#fffc;font-size:13px}
 </style>
 <canvas aria-label="A boxy 4WD wagon on a muddy autumn trail. Drive with WASD or arrow keys and drag to look. On a touchscreen, drag on the left to drive and on the right to look."></canvas>
 <output>Entering the forest…</output>
-<nav hidden><fieldset><legend>Light</legend>
+<nav hidden>
+<button id="cruise" aria-pressed="true">Cruise on</button>
+<button id="sound" aria-pressed="false">Sound off</button>
+<details><summary>Light</summary>
+<section><fieldset><legend>Light</legend>
 <label><input type="radio" name="light" value="mist" checked>Overcast Mist</label>
 <label><input type="radio" name="light" value="golden">Golden Hour</label>
 <label><input type="radio" name="light" value="dawn">Dawn</label>
 <label><input type="radio" name="light" value="dusk">Dusk</label></fieldset>
 <label>Sun <input type="range" min="-80" max="80" value="-38"></label>
-<button id="cruise" aria-pressed="true">Cruise on</button>
-<button id="sound" aria-pressed="false">Sound off</button></nav>
-<small>Inspired by foresttrail.pages.dev</small>
+<small>Inspired by foresttrail.pages.dev</small></section></details></nav>
 <script type="module" src="trail.js"></script>

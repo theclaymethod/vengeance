@@ -1,4 +1,5 @@
 """Train the avenue's seamless material codec and export its latent mip chains."""
+import argparse
 from pathlib import Path
 
 import mlx.core as mx
@@ -43,16 +44,17 @@ def masonry(cols, rows, stagger, tint):
     bloom = np.maximum(0, noise(12, 5) + .45*noise(45) - .83)
     dust = (dust + .29*bloom).clip(0, 1)
     tone = 1 + .057*strata + .09*bloom + .16*cell + .07*grain + .055*noise(14) - .2*pits
-    mat = surface(tint, tone, bevel*.68 + .075*chips + .052*grain - .19*pits,
+    height = bevel*.68 + .075*chips + .052*grain - .19*pits
+    mat = surface(tint, tone, height,
                   .76+.12*grain, .64+.36*bevel, dust)
     mat[:, :, :3] = mat[:, :, :3]*bevel[..., None] + (.54+.065*grain[..., None])*(1-bevel[..., None])
-    return mat
+    return mat, height
 
 
 def samples():
-    brick = masonry(8, 18, .5, [.58, .277, .159])
-    limestone = masonry(4, 7, 0, [.76, .694, .57])
-    paving = masonry(5, 5, .5, [.57, .56, .53])
+    brick, brick_h = masonry(8, 18, .5, [.58, .277, .159])
+    limestone, stone_h = masonry(4, 7, 0, [.76, .694, .57])
+    paving, _ = masonry(5, 5, .5, [.57, .56, .53])
     grit, aggregate, tar = noise(250), noise(120), noise(7)
     seam = np.abs((x+.012*noise(6, 15)+.003*noise(16, 58))%1-.5)
     repair = np.exp(-seam*205)
@@ -71,9 +73,12 @@ def samples():
     runoff = np.exp(-abs(u-.5+.012*noise(7, 11))*24) * (v<.5) * (2*v)**2
     pores = np.maximum(0, noise(445)-1.35)
     cement = 1+.071*noise(13)+.051*noise(97, 4)-.32*groove-.21*pores-.24*runoff
-    concrete = surface([.58,.605,.61], cement, .09*noise(383)-.28*pores-.65*groove,
+    concrete_h = .09*noise(383)-.28*pores-.65*groove
+    concrete = surface([.58,.605,.61], cement, concrete_h,
                        .72+.09*grit, 1-.32*groove, .31+.48*runoff+.11*noise(28, 3))
-    return np.stack([brick, limestone, paving, road, pane, concrete]).astype('float32')
+    # Depth below the outer face. Preserve the exact noise used for neural slopes.
+    depth = np.stack([.76-brick_h, .76-stone_h, .08-concrete_h]) / .84
+    return depth.clip(0, 1), np.stack([brick, limestone, paving, road, pane, concrete]).astype('float32')
 
 
 def fit(pixels):
@@ -107,10 +112,24 @@ def fit(pixels):
     return weights, latent
 
 
-def bake():
+def bake(heights_only):
+    path = Path(__file__).with_name('materials.bin')
+    depth, level = samples()
+    heights = bytearray()
+    while True:
+        heights.extend(np.rint(depth*255).astype('uint8').tobytes())
+        if depth.shape[1] == 1:
+            break
+        depth = depth.reshape(3, depth.shape[1]//2, 2, depth.shape[2]//2, 2).mean((2,4))
+    if heights_only:
+        size = 6 * (216*4 + 4*(4*N*N-1)//3)
+        data = path.read_bytes()
+        if len(data) not in (size, size + len(heights)):
+            raise ValueError('Unexpected material size. Run the full bake.')
+        path.write_bytes(data[:size] + heights)
+        return
     mx.random.seed(3107)
     levels = []
-    level = samples()
     while True:
         levels.append(level.reshape(len(level), -1, 8))
         if level.shape[1] == 1:
@@ -118,7 +137,7 @@ def bake():
         level = level.reshape(len(level), level.shape[1]//2, 2, level.shape[2]//2, 2, 8).mean((2,4))
     pixels = np.concatenate(levels, axis=1)
     params, codes = zip(*(fit(layer) for layer in pixels))
-    with Path(__file__).with_name('materials.bin').open('wb') as out:
+    with path.open('wb') as out:
         np.stack(params).astype('<f4').tofile(out)
         start = 0
         for mip in levels:
@@ -126,7 +145,10 @@ def bake():
             for layer in codes:
                 layer[start:end].tofile(out)
             start = end
+        out.write(heights)
 
 
 if __name__ == '__main__':
-    bake()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--heights-only', action='store_true', help='keep the existing neural codes and refresh wall depth')
+    bake(parser.parse_args().heights_only)

@@ -107,10 +107,14 @@ def add_coated(p, n, m, ao, f, role=0, classes=CLASS):
 RIG = [(b, c, 1, CLASS) for b, c in (("124.xz", .002), ("125.xz", .009), ("126.xz", .0007), ("127.xz", .003), ("128.xz", .0035), ("129.xz", .002), ("130.xz", .012), ("118.xz", .022), ("121.xz", .014), ("122.xz", .022))]
 RIG += [("161.xz", c, r, {9: 2, 24: 2, 25: 3}) for c, r in ((.005, 2), (.016, 4))]
 RIG += [(f"{i:03d}.xz", c, 3, {19: 1}) for i, c in ((85, .09), (86, .09), (87, .12), (88, .06), (89, .06), (90, .06), (91, .06), (42, .05))]
+SHIP_SECTIONS = {}
 for blob, cell, role, classes in RIG:
+    start = len(table)
+    if role == 3: SHIP_SECTIONS[blob] = range(start, start)
     p, d, f = decode(blob); m = np.round(d[6]).astype(int).clip(0, 59)
     p, n, m, ao, f = weld(p, np.stack([d[3], d[4], d[5]], 1), m, np.ones(len(p)) if blob in ("118.xz", "121.xz", "122.xz") else np.clip(d[7], .35, 1.3), f, cell, 1 if cell > .011 else 2)
     add_coated(p, n, m, ao, f, role, classes)
+    if role == 3: SHIP_SECTIONS[blob] = range(start, len(table))
 rig = len(table)
 
 # Road: the modelled southbound cutting plus the coarser lane either side of it. Lane offset rides in `ao`.
@@ -207,15 +211,55 @@ for k, blob in enumerate(f"{i:03d}.xz" for i in range(48, 57)):
     h = np.diff(h, axis=1, prepend=0); h = np.diff(h, axis=0, prepend=0).astype("<u2")
     table.append((3, put(np.stack([h & 255, h >> 8]).astype("u1").tobytes()), g, put(np.round(a * 255).astype("u1").tobytes()), 0, 0, half, zl, zr, 0, 0, 0))
 
+# Cast missing from relay_geo.bin: booster, tanker, docking latches, nav console, crew and the in-flight ships.
+# A mesh role carries its part bit in the upper bytes. Kind 4 is a pose track: a=frames, b=first frame, c and d=part mask,
+# 3x4 columns per frame. Ship parts already in the world only gain a bit.
+CELLS = {"booster": .07, "polish": .05, "prototype": .02, "pin": .02, "pin43": .02, "chop": .05, "rail": .05, "tanker": .06,
+         "couplers": .02, "socket": .004, "lock": .004, "console": .003, "stop": .014, "keepsake": .001,
+         "orbiter": .0, "walk": .014, "feet": .0, "crew": .04, "freight": .04, "orbitalbody": .04}
+FINE = {"143.xz": .0028, "145.xz": .0016, "157.xz": .006, "159.xz": .012}
+# Classes 10 and up: temper steel, gold visor, skin, sclera, iris, pupil, lashes, lamp.
+CAST = {19: 10, 22: 10, 44: 12, 53: 13, 54: 14, 56: 15, 55: 16, 57: 17, 11: 18, 10: 18, 36: 18, 38: 18, 39: 18, 47: 18}
+layout = json.loads(lzma.open(ROOT / "src_data/Assets/relay-layout.json.xz").read())
+NAMES = json.loads((ROOT / "src_data/Assets/parts.json").read_text())
+BITS = {name: i for i, name in enumerate(n for n in NAMES if n.split("/")[0] in CELLS)}
+assert len(BITS) <= 64
+for name, bit in BITS.items():
+    blob = NAMES[name]["blob"]
+    if blob in SHIP_SECTIONS:
+        for i in SHIP_SECTIONS[blob]:
+            table[i] = (*table[i][:5], 3 | (bit + 1) << 8, *table[i][6:])
+        continue
+    p, d, f = decode(blob); m = np.round(d.get(6, np.zeros(len(p)))).astype(int).clip(0, 59)
+    c = FINE.get(blob, CELLS[name.split("/")[0]])
+    n = np.stack([d[3], d[4], d[5]], 1) if 3 in d else smooth_normals(p, f)
+    p, n, m, ao, f = weld(p, n, m, np.clip(d[7], .35, 1.3) if 7 in d else np.ones(len(p)), f, c, 1 if c > .011 else 2)
+    add_coated(p, n, m, ao, f, 10 | (bit + 1) << 8, CAST)
+tracks, live = [], {}
+for shot in layout["shots"]:
+    for key in shot["keys"]:
+        frame = int(key["f"]) - 1
+        for label, (pos, basis, kits, tag) in key["rigs"].items():
+            # On Mars the player draws both ships itself.
+            if label in ("C01", "C02") and shot["slug"][0] not in "BC": continue
+            mask = sum(1 << BITS[n] for n in layout["pieces"][tag] if n in BITS)
+            if not mask: continue
+            t = live.get((label, mask))
+            if t is None or t[0] + len(t[1]) != frame:
+                t = live[(label, mask)] = (frame, [], mask); tracks.append(t)
+            t[1].append([basis[r][c] for c in range(3) for r in range(3)] + list(pos))
+for first, poses, mask in tracks:
+    table.append((4, put(np.array(poses, "<f4").tobytes()), len(poses), first, mask & 0xFFFFFFFF, mask >> 32, 0, 0, 0, 0, 0, 0))
+
 head = struct.pack("<4I", 0x57594C52, 1, len(table), rig) + b"".join(struct.pack("<6I6f", *map(int, t[:6]), *map(float, t[6:])) for t in table)
 out = gzip.compress(head + bytes(data), 9, mtime=0)
 (ROOT / "relay_world.bin.gz").write_bytes(out)
 kinds = [t[0] for t in table]
-print(f"relay_world.bin.gz {len(out):,} B ({len(head) + len(data):,} raw) rig={rig} meshes={kinds.count(1)} stone blocks={kinds.count(2)} stone tris={stones:,}")
+print(f"relay_world.bin.gz {len(out):,} B ({len(head) + len(data):,} raw) tracks={len(tracks)} rig={rig} meshes={kinds.count(1)} stone blocks={kinds.count(2)} stone tris={stones:,}")
 for t in table[:8]: print("  mesh", t[2], "v", t[4] // 3, "t", np.round(t[6:], 2).tolist())
 
 # Detail maps: reflectance on the left, relief on the right.
-for name in ("dry_ground_rocks", "rocky_trail", "cliff_side", "Scuffs", "Granules"):
+for name in () if "--geometry-only" in sys.argv else ("dry_ground_rocks", "rocky_trail", "cliff_side", "Scuffs", "Granules"):
     im = Image.open(SRC / f"{name}.png").convert("RGBA").resize((1024, 1024), Image.LANCZOS); ch = im.split()
     sheet = Image.new("L", (2048, 1024)); sheet.paste(ch[2], (0, 0)); sheet.paste(ch[3], (1024, 0))
     sheet.save(ROOT / f"detail_{name.lower()}.webp", quality=72, method=6)

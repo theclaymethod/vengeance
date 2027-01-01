@@ -6,6 +6,7 @@
 @group(0) @binding(6) var jetShadow:texture_depth_2d;
 @group(0) @binding(7) var shadowSampler:sampler_comparison;
 @group(0) @binding(8) var gravel:texture_2d<f32>;
+@group(0) @binding(9) var strata:texture_2d<f32>;
 
 @fragment fn heavens(i:Screen)->@location(0) vec4f{
  let d=ray(i.uv);
@@ -41,17 +42,27 @@ struct Ground{@builtin(position) clip:vec4f,@location(0) p:vec3f,@location(1) ma
  let push=vec2f(select(s.g,-s.g,fract((x+2048.)/8192.)>=.5),s.b)/max(tilt,.001)*ledge;
  let map=p.xz;
  p.x+=push.x;p.z+=push.y;
+ // Near walls break into broad buttresses. Vertices only move into the rock, so nothing gains
+ // contact. Everything comes from a blurred surface: per-vertex steps would sawtooth the beds.
+ let blur=textureSampleLevel(surfaceMap,terrainSampler,vec2f((x+2048.)/4096.,z/LOOP),3.5);
+ let slant=length(blur.gb);
+ let cliff=smoothstep(.4,.85,slant)*smoothstep(10.,60.,blur.r)*(1.-smoothstep(230.,330.,blur.r))
+  *(1.-smoothstep(150.,320.,distance(p,u.camPos.xyz)));
+ let block=textureSampleLevel(detail,repeatSampler,vec2f(z/131.,x/173.),3.).a;
+ let inward=vec2f(select(blur.g,-blur.g,fract((x+2048.)/8192.)>=.5),blur.b)/max(slant,.001);
+ let cut=inward*smoothstep(.62,.32,block)*3.*cliff;
+ p.x-=cut.x;p.z-=cut.y;
  return Ground(project(p),p,map);
 }
 
 // Branches around texture reads close only where the blend weight has already
 // reached zero, so the undefined derivatives on their borders never show.
 // Two projections of a wall texture, blended by facing. Returns height, tangent slope and tone.
-fn siding(p:vec3f,y:f32,weight:vec3f,scale:vec2f)->vec4f{
+fn siding(p:vec3f,dx:vec3f,dy:vec3f,y:f32,weight:vec3f,scale:vec2f)->vec4f{
  let across=weight.z/max(weight.x+weight.z,.001);
  var a=vec4f(.5);var b=vec4f(.5);
- if(across<.98){a=textureSample(detail,repeatSampler,vec2f(p.z,y)*scale);}
- if(across>.02){b=textureSample(detail,repeatSampler,vec2f(p.x,y)*scale+.43);}
+ if(across<.98){a=textureSampleGrad(detail,repeatSampler,vec2f(p.z,y)*scale,dx.zy*scale,dy.zy*scale);}
+ if(across>.02){b=textureSampleGrad(detail,repeatSampler,vec2f(p.x,y)*scale+.43,dx.xy*scale,dy.xy*scale);}
  return mix(a,b,across);
 }
 fn elevation(p:vec2f,level:f32)->f32{
@@ -76,6 +87,36 @@ fn layered(color:vec3f,p:vec3f)->vec3f{
  let pale=mix(vec3f(.3,.38,.52),mix(vec3f(.52,.57,.66),vec3f(.92,.75,.56),pow(max(dot(d,SUN),0.),3.)),.25+.75*open);
  return mix(pale,color*through+scatter*(1.-through),exp(-min(mist,1.3)));
 }
+// Ground fog settles in the lowest 30 metres of the channel. Its banks are marched
+// in world space, so near ones slide over far ones as the aircraft passes.
+const POOL=30.;
+fn pool(p:vec3f,t:f32)->f32{
+ let drift=vec2f(p.x+p.z*.13,p.z-t*3.);
+ let broad=textureSampleLevel(detail,repeatSampler,drift/vec2f(310.,470.),2.).a;
+ let fine=textureSampleLevel(detail,repeatSampler,drift/vec2f(83.,127.)+vec2f(p.y*.004,.31),1.).a;
+ let top=POOL*smoothstep(.4,.72,broad*.6+fine*.4);
+ return smoothstep(0.,9.,top-p.y)*smoothstep(-2.,5.,p.y+2.);
+}
+fn floorFog(color:vec3f,p:vec3f,sunlit:f32)->vec3f{
+ let eye=u.camPos.xyz;
+ if(p.y>=POOL){return color;}
+ let v=p-eye;let dist=length(v);
+ let start=select(0.,(POOL-eye.y)/v.y,eye.y>POOL);
+ if(dist*start>1500.){return color;}
+ let span=min(dist*(1.-start),420.);
+ var through=1.;
+ for(var k=0;k<7;k++){
+  // Even steps in the slab, back from the surface so contact stays stable.
+  let back=(f32(k)+.5)/7.;
+  let at=p-v/dist*span*back*back;
+  let width=span*(2.*back)/7.;
+  through*=exp(-pool(at,u.camPos.w)*width*.0095);
+ }
+ let d=v/dist;
+ let glow=pow(max(dot(d,SUN),0.),4.);
+ let tone=mix(vec3f(.3,.38,.5),vec3f(.74,.69,.64),sunlit)+vec3f(.5,.32,.15)*glow;
+ return mix(tone,color,max(through,.3));
+}
 // Rock colour and light where a reflected ray lands.
 fn farWall(hit:vec3f)->vec3f{
  let y=strataHeight(hit);
@@ -87,14 +128,74 @@ fn farWall(hit:vec3f)->vec3f{
 }
 
 struct Bumps{height:f32,normal:vec3f,mottle:f32}
-fn triplanar(p:vec3f,weight:vec3f,scale:f32,seed:f32)->Bumps{
+fn triplanar(p:vec3f,dx:vec3f,dy:vec3f,weight:vec3f,scale:f32,seed:f32)->Bumps{
  var a=vec4f(.5);var b=vec4f(.5);var c=vec4f(.5);
- if(weight.x>.015){a=textureSample(detail,repeatSampler,vec2f(p.z,p.y*1.9)*scale+seed);}
- if(weight.y>.015){b=textureSample(detail,repeatSampler,p.xz*scale+seed);}
- if(weight.z>.015){c=textureSample(detail,repeatSampler,vec2f(p.x,p.y*1.9)*scale+seed);}
+ let tall=vec2f(1.,1.9)*scale;
+ if(weight.x>.015){a=textureSampleGrad(detail,repeatSampler,p.zy*tall+seed,dx.zy*tall,dy.zy*tall);}
+ if(weight.y>.015){b=textureSampleGrad(detail,repeatSampler,p.xz*scale+seed,dx.xz*scale,dy.xz*scale);}
+ if(weight.z>.015){c=textureSampleGrad(detail,repeatSampler,p.xy*tall+seed,dx.xy*tall,dy.xy*tall);}
  let ga=a.gb*2.-1.;let gb=b.gb*2.-1.;let gc=c.gb*2.-1.;
  let n=vec3f(0.,ga.y,ga.x)*weight.x+vec3f(gb.x,0.,gb.y)*weight.y+vec3f(gc.x,gc.y,0.)*weight.z;
  return Bumps(dot(weight,vec3f(a.r,b.r,c.r)),-n,dot(weight,vec3f(a.a,b.a,c.a)));
+}
+
+// Parallax occlusion for the dominant wall axis. Height 1 is the existing surface
+// and relief only recesses below it, so nothing the aircraft touches moves.
+const RELIEF=.55;
+const TILE=vec2f(1./11.,1.9/11.);
+struct Relief{shift:vec3f,normal:vec3f,shade:f32,hard:f32,cavity:f32,amount:f32}
+fn recess(uv:vec2f,lod:f32)->f32{return (1.-textureSampleLevel(strata,repeatSampler,uv,lod).r)*RELIEF;}
+fn parallax(p:vec3f,dx:vec3f,dy:vec3f,weight:vec3f,macroN:vec3f,view:vec3f,dist:f32)->Relief{
+ var out=Relief(vec3f(0),vec3f(0),1.,.5,0.,0.);
+ let alongX=weight.x>=weight.z;
+ let dominance=select(weight.z,weight.x,alongX);
+ // Fade once the relief is under about a pixel, and where no single axis dominates.
+ let pixels=RELIEF/max(dist*u.camRight.w*2./u.size.y,1e-4);
+ let amount=smoothstep(.55,.85,dominance)*(1.-smoothstep(150.,250.,dist))*smoothstep(.8,1.8,pixels)
+  *smoothstep(.45,.75,length(macroN.xz))*(1.-smoothstep(250.,320.,p.y));
+ if(amount<=0.){return out;}
+ let side=sign(select(macroN.z,macroN.x,alongX));
+ let facing=max(select(view.z,view.x,alongX)*side,.22);
+ let plane=select(p.xy,p.zy,alongX);
+ let origin=plane*TILE+.37;
+ let gx=select(dx.xy,dx.zy,alongX)*TILE;let gy=select(dy.xy,dy.zy,alongX)*TILE;
+ let lod=max(0.,.5*log2(max(max(dot(gx,gx),dot(gy,gy))*1048576.,1.)));
+ // Plane metres travelled per metre of depth.
+ let slide=-select(view.xy,view.zy,alongX)/facing*amount;
+ let steps=i32(mix(24.,8.,smoothstep(.25,.9,facing)));
+ let stride=RELIEF/f32(steps);
+ var low=0.;var high=RELIEF;
+ for(var k=1;k<=steps;k++){
+  let depth=stride*f32(k);
+  if(depth>=recess(origin+slide*depth*TILE,lod)){high=depth;break;}
+  low=depth;
+ }
+ for(var k=0;k<3;k++){
+  let over=low-recess(origin+slide*low*TILE,lod);
+  let under=high-recess(origin+slide*high*TILE,lod);
+  let depth=clamp(mix(low,high,saturate(over/min(over-under,-1e-5))),low,high);
+  if(depth>=recess(origin+slide*depth*TILE,lod)){high=depth;}else{low=depth;}
+ }
+ let depth=high;
+ let offset=slide*depth;
+ let uv=origin+offset*TILE;
+ let s=textureSampleLevel(strata,repeatSampler,uv,lod);
+ out.shift=select(vec3f(offset.x,offset.y,0.),vec3f(0.,offset.y,offset.x),alongX);
+ let slope=(s.gb-.5)*50.*TILE*RELIEF*amount;
+ out.normal=-select(vec3f(slope.x,slope.y,0.),vec3f(0.,slope.y,slope.x),alongX);
+ out.hard=s.a;out.amount=amount;
+ out.cavity=depth/RELIEF;
+ let sunward=dot(select(vec3f(0,0,1),vec3f(1,0,0),alongX),SUN)*side;
+ if(sunward>.02){
+  let rise=select(SUN.xy,SUN.zy,alongX)/max(sunward,.15);
+  var shade=0.;
+  for(var k=1;k<=4;k++){
+   let at=depth*(1.-f32(k)/4.5);
+   shade=max(shade,saturate((at-recess(uv+rise*(depth-at)*TILE,lod))*14.));
+  }
+  out.shade=1.-shade*amount*.7;
+ }
+ return out;
 }
 fn jetShade(p:vec3f)->f32{
  let d=p-u.jetPos.xyz;
@@ -117,26 +218,29 @@ fn jetShade(p:vec3f)->f32{
  let baked=textureSample(lightMap,terrainSampler,uv);
  let macroN=normalize(vec3f(select(surface.g,-surface.g,fract(uv.x*.5)>=.5),sqrt(max(.02,1.-surface.g*surface.g-surface.b*surface.b)),surface.b));
  var weight=pow(abs(macroN),vec3f(5.));weight/=weight.x+weight.y+weight.z;
- let coarse=triplanar(q,weight,1./61.,0.);
- let fine=triplanar(q,weight,1./11.,.37);
+ let dx=dpdx(q);let dy=dpdy(q);
  let dist=distance(p,u.camPos.xyz);
+ let relief3=parallax(q,dx,dy,weight,macroN,normalize(u.camPos.xyz-p),dist);
+ let w=q+relief3.shift;
+ let coarse=triplanar(q,dx,dy,weight,1./61.,0.);
+ let fine=triplanar(w,dx,dy,weight,1./11.,.37);
  var micro=Bumps(.5,vec3f(0.),.5);
- if(dist<262.){micro=triplanar(q,weight,1./2.9,.71);}
+ if(dist<262.){micro=triplanar(w,dx,dy,weight,1./2.9,.71);}
  // True surface tilt. The heightfield normal alone smears flat cover up cliff edges.
  let level=smoothstep(.45,.72,abs(normalize(cross(dpdx(p),dpdy(p))).y));
  let close=1.-smoothstep(60.,260.,dist);
  var n=normalize(macroN+coarse.normal*.95+fine.normal*.5*(1.-smoothstep(300.,900.,dist))+micro.normal*.38*close);
  let steep=smoothstep(.25,.7,length(macroN.xz))*(1.-smoothstep(250.,330.,p.y));
  let warp=(coarse.mottle-.5)*9.+(fine.mottle-.5)*2.5;
- let y=strataHeight(p)+warp;
+ let y=strataHeight(p)+relief3.shift.y+warp;
  let lip=hardness(y-3.)-hardness(y+3.);
- n=normalize(n+vec3f(0.,lip*6.5*steep,0.));
+ n=normalize(n+vec3f(0.,lip*6.5*steep,0.)+relief3.normal*.55);
  // Bedding planes: metre-thick courses, then hand-sized laminae up close.
  var course=vec4f(.5);var lamina=vec4f(.5);var joint=vec4f(.5);
- if(steep>0.||p.y>200.){course=siding(q,y,weight,vec2f(1./118.,1./14.));}
+ if(steep>0.||p.y>200.){course=siding(w,dx,dy,y,weight,vec2f(1./72.,1./18.));}
  if(steep>0.&&dist<622.){
-  lamina=siding(q,strataHeight(p)+(coarse.mottle-.5)*2.6,weight,vec2f(1./33.,1./3.4));
-  joint=siding(q,p.y,weight,vec2f(1./21.,1./88.));
+  lamina=siding(w,dx,dy,strataHeight(p)+relief3.shift.y+(coarse.mottle-.5)*2.6,weight,vec2f(1./16.,1./5.));
+  joint=siding(w,dx,dy,w.y,weight,vec2f(1./21.,1./88.));
  }
  let nearWall=steep*(1.-smoothstep(220.,620.,dist));
  let fracture=smoothstep(.45,.3,joint.r)*nearWall;
@@ -156,6 +260,8 @@ fn jetShade(p:vec3f)->f32{
  rock=mix(rock,rock*vec3f(.5,.4,.4),smoothstep(.56,.74,joint.a)*nearWall*.6);
  rock=mix(rock,vec3f(.56,.45,.33),smoothstep(.66,.74,lamina.r)*smoothstep(.5,.62,course.a)*nearWall*.4);
  rock*=1.-fracture*.4;
+ // Soft beds weather darker and redder, and hollows see less sky.
+ rock*=mix(vec3f(1),mix(vec3f(.82,.72,.68),vec3f(1.14,1.12,1.08),relief3.hard)*(1.-relief3.cavity*.35),relief3.amount);
  let alpine=smoothstep(215.,330.,p.y+warp*2.);
  rock=mix(rock,vec3f(.12,.114,.115)*max(.25,coarse.height*1.9+fine.height*.9-.55),alpine);
 
@@ -188,21 +294,21 @@ fn jetShade(p:vec3f)->f32{
   *smoothstep(.46,.55,shrubs*.55+leaves*.45)*level;
  albedo=mix(albedo,vec3f(.021,.04,.027)*(.5+leaves),forest*.93);
 
- let snowLine=p.y+(coarse.mottle-.5)*120.+(coarse.height-.5)*50.;
-  // Vertically stretched noise lays snow down couloirs instead of in spots.
- let couloir=textureSample(detail,repeatSampler,vec2f((p.x+p.z*.7)/47.,p.y/310.)).r;
- let rill=textureSample(detail,repeatSampler,vec2f((p.x-p.z*.6)/21.,p.y/96.)).r;
- let cling=macroN.y+(fine.height-.5)*.42+(couloir-.5)*.3+(rill-.5)*.42+(micro.height-.5)*.2*close+(baked.g-.5)*-1.1
-  +(course.r-.5)*.34+(lamina.r-.5)*.16*nearWall+(small.r-.3)*.1*close;
- let pack=max(smoothstep(295.,395.,snowLine)*smoothstep(.5,.76,cling),
-  smoothstep(235.,330.,snowLine)*smoothstep(.78,1.,cling)*.7);
- // The pack ends in a crisp melt line close up and softens with distance.
- let melt=mix(.09,.3,smoothstep(150.,1100.,dist));
- let snow=smoothstep(.45-melt,.45+melt,pack);
+ let snowLine=p.y+(coarse.mottle-.5)*50.+(coarse.height-.5)*30.;
+  // Snow follows the terrain: deep in gullies, thin on steep faces, broken by rock grain.
+ let couloir=textureSample(detail,repeatSampler,vec2f((p.x+p.z*.7)/230.,p.y/640.)).r;
+ let rill=textureSample(detail,repeatSampler,vec2f((p.x-p.z*.6)/39.,p.y/260.)).r;
+ let cling=macroN.y+(fine.height-.5)*.5+(couloir-.5)*.22+(rill-.5)*.26+(micro.height-.5)*.22*close+(baked.g-.5)*-1.9;
+ let pack=smoothstep(260.,430.,snowLine)*smoothstep(.16,.94,cling);
+ // Crisp edges up close; distant slopes resolve to partial cover instead of blotches.
+ let melt=mix(.14,.46,smoothstep(100.,800.,dist));
+ let snow=smoothstep(.46-melt,.46+melt,pack);
  // Wet, dark scree fringe where the snowpack thins out.
  albedo=mix(albedo,vec3f(.2,.17,.145)*(.6+micro.height*.8),smoothstep(.06,.34,pack)*(1.-snow)*.72);
- albedo=mix(albedo,vec3f(.56,.62,.72)*(.84+fine.height*.2+(course.a-.5)*.3),snow);
- let rim=(pack-.45)/(melt+.05);
+ // Thin wind-blown cover between the packs keeps high slopes from reading as patches.
+ let dust=smoothstep(330.,460.,snowLine)*smoothstep(.35,.85,macroN.y+(rill-.5)*.9+(micro.height-.5)*.4*close)*.32;
+ albedo=mix(albedo,vec3f(.56,.62,.72)*(.84+fine.height*.2+(course.a-.5)*.3),max(snow,dust*(1.-snow)));
+ let rim=(pack-.46)/(melt+.05);
  let shadedNormal=normalize(mix(n,macroN,snow*.72)+vec3f(0.,snow*exp(-rim*rim)*-.22,0.)+fine.normal*snow*.16*close);
  // Silt darkens and takes a sheen where the river keeps it wet.
  let damp=(1.-smoothstep(.3,2.1,surface.r+(fine.height-.5)*.9))*level;
@@ -235,7 +341,7 @@ fn jetShade(p:vec3f)->f32{
  let bounce=vec3f(.42,.21,.095)*(1.-shadedNormal.y*.6);
  // Light thrown back off the sunlit wall across the canyon.
  let opposite=vec3f(.95,.46,.2)*saturate(shadedNormal.x*.8+.15)*steep*(.35+.65*smoothstep(0.,200.,p.y));
- var color=albedo*(SUN_LIGHT*sun*shadow+(skylight+bounce+opposite)*ao*relief*(.86+.2*(1.-shadow)));
+ var color=albedo*(SUN_LIGHT*sun*shadow*relief3.shade+(skylight+bounce+opposite)*ao*relief*(.86+.2*(1.-shadow)));
 
  let bed=surface.r;
  let water=1.-smoothstep(-.35,.35,bed);
@@ -285,5 +391,5 @@ fn jetShade(p:vec3f)->f32{
   color+=albedo*vec3f(1.,.46,.18)*u.jetPos.w*420./(40.+d2)*max(dot(shadedNormal,l*inverseSqrt(d2)),0.);
  }
  color+=sky(reflect(-view,shadedNormal))*damp*(1.-water)*(.01+.3*pow(1.-max(dot(view,shadedNormal),0.),5.))*.5;
- return vec4f(layered(color,p),1);
+ return vec4f(layered(floorFog(color,p,.3+.5*shadow),p),1);
 }

@@ -6,6 +6,108 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
     let r=neural(Patch((vec2f(id.xy)+.5)/256.));
     textureStore(atlas,id.xy,vec4f(r.tilt,r.height,r.roughness));
 }
+// One continuous world patch. At 16:9 the visible 6 m disc reaches x = ±3.99 m.
+// Store height in [-12,4] mm, reflectance, second height moment and grit.
+@group(0) @binding(14) var stones:texture_2d<f32>;
+@group(0) @binding(15) var crushed:texture_storage_2d<rgba8unorm,write>;
+@group(0) @binding(16) var stoneSampler:sampler;
+fn stoneUV(q:vec2f)->vec2f{return q/8.192+vec2f(.5,0.);}
+@compute @workgroup_size(8,8)
+fn crush(@builtin(global_invocation_id) id:vec3u){
+    let q=(vec2f(id.xy)+.5)*.002-vec2f(4.096,0.);
+    let reliefPatch=pavement(q);
+    // Jittered, tilted fragments. Distance to the runner-up cuts polygonal
+    // edges into the crowns and exposes bitumen between neighbouring chips.
+    let grit=hash(vec2f(id.xy));
+    let p=q*103.+.13*(grit-.5);
+    var first=4.;
+    var second=4.;
+    var key=0.;
+    var delta=vec2f(0.);
+    for(var j=-1;j<=1;j++){
+        for(var i=-1;i<=1;i++){
+            let cell=floor(p)+vec2f(f32(i),f32(j));
+            let v=p-cell-.12-.76*vec2f(hash(cell+7.),hash(cell+93.));
+            let d=dot(v,v);
+            if(d<first){
+                second=first;first=d;key=hash(cell+51.);delta=v;
+            }else{second=min(second,d);}
+        }
+    }
+    let chip=smoothstep(.015,.29,second-first)*(1.-smoothstep(.13,.37,first));
+    let tilt=dot(delta,vec2f(fract(17.*key),fract(31.*key))-.5);
+    let pore=smoothstep(.68,.91,noise(q*182.+19.))*(1.-chip);
+    let binder=.48+.46*grit+.5*(reliefPatch.z-.5)-1.85*pore;
+    let size=fract(13.*key);
+    // Keep the mean close to the original 1.1 mm puddle threshold.
+    // Only the tallest broken faces reach through deeper standing water.
+    let crown=1.02+.86*size+1.97*pow(size,14.)+tilt-.9*first+.38*(grit-.5);
+    // Fracture a warped contour only where the surface has weathered.
+    let warp=.044*noise(q*9.)+.012*noise(q*36.)+.003*grit;
+    let fracture=(q+vec2f(warp,-warp))*1.43+17.;
+    let field=noise(fracture);
+    let gradient=vec2f(noise(fracture+vec2f(.01,0.)),noise(fracture+vec2f(0.,.01)))-field;
+    let seam=.01*abs(field-.49)/max(.001,length(gradient));
+    let weather=smoothstep(.52,.72,noise(q*1.81+9.));
+    let crack=(1.-smoothstep(.0015,.008,seam))*weather;
+    let h=clamp(mix(mix(binder,crown,chip),-12.,crack),-12.,4.);
+    let tone=mix(.18+.15*grit,.32+.53*key+.12*grit,chip)*(1.-.84*pore)*(1.-.94*crack);
+    textureStore(crushed,id.xy,vec4f((h+12.)/16.,tone,sq(h/4.),grit));
+}
+@compute @workgroup_size(8,8)
+fn filterStone(@builtin(global_invocation_id) id:vec3u){
+    let p=vec2i(id.xy)*2;
+    textureStore(crushed,id.xy,.25*(textureLoad(stones,p,0)+textureLoad(stones,p+vec2i(1,0),0)
+        +textureLoad(stones,p+vec2i(0,1),0)+textureLoad(stones,p+1,0)));
+}
+fn fragmentAt(q:vec2f,lod:f32)->vec4f{
+    return textureSampleLevel(stones,stoneSampler,stoneUV(q),lod);
+}
+fn heightAt(q:vec2f,lod:f32)->f32{return fragmentAt(q,lod).x*16.-12.;}
+
+// Descend from the tallest crown to the first crossing. At shallow angles
+// even a millimetre moves the hit several texels. Refine the bracket once.
+fn traceStone(q:vec2f,ray:vec2f,lod:f32,waterline:f32)->vec2f{
+    if(waterline>=4.){return q-ray*waterline;}
+    var z=4.;
+    var gap=4.-max(waterline,heightAt(q-ray*z,lod));
+    for(var i=0;i<11;i++){
+        let dz=select(.8,2.,i>=5);
+        z-=dz;
+        let next=z-max(waterline,heightAt(q-ray*max(z,waterline),lod));
+        if(next<=0.){
+            z+=dz*(-next)/max(.0001,gap-next);
+            break;
+        }
+        gap=next;
+    }
+    return q-ray*max(z,waterline);
+}
+fn obstruction(q:vec2f,h:f32,L:vec3f,lod:f32)->f32{
+    var occlusion=0.;
+    for(var i=1;i<=4;i++){
+        let t=f32(i)*(.0017+.00085*f32(i));
+        let rise=heightAt(q+L.xz*t,lod)-h-1000.*L.y*t;
+        occlusion=max(occlusion,smoothstep(.14,1.25,rise));
+    }
+    return 1.-.88*occlusion;
+}
+
+// Dielectric GGX, with the unresolved height variance folded into alpha.
+fn directStone(n:vec3f,V:vec3f,light:vec3f,
+               intensity:vec3f,albedo:vec3f,alpha:f32)->vec3f{
+    let L=normalize(light);
+    let H=normalize(V+L);
+    let nl=max(0.,dot(n,L));
+    let nv=max(.02,dot(n,V));
+    let nh=max(0.,dot(n,H));
+    let a2=alpha*alpha;
+    let D=a2/(3.14159*sq(1.+(a2-1.)*nh*nh));
+    let F=.04+.96*pow(1.-clamp(dot(V,H),0.,1.),5.);
+    let G=.5/(nl*sqrt(a2+(1.-a2)*nv*nv)+nv*sqrt(a2+(1.-a2)*nl*nl));
+    return intensity*nl*((1.-F)*albedo/3.14159+D*F*G);
+}
+
 @group(0) @binding(9) var cars:texture_2d<f32>;
 @group(0) @binding(10) var mirrored:texture_2d<f32>;
 @group(0) @binding(11) var edgeSampler:sampler;
@@ -185,34 +287,45 @@ fn rainWaves(q:vec2f)->vec2f{
     var c=vec3f(0.);
     if(exposed&&p.y<.046){c=city(vec2f(p.x,min(0.,p.y)),aspect);}
     if(exposed&&p.y>0.){
-        let block=pavement(q);
-        let coarse=noise(q*vec2f(3.6,4.6));
-        let mid=noise(q*13.);
-        let grit=noise(q*66.);
-        let stone=noise(q*137.);
-        let sand=noise(q*302.);
-        // Millimetre grit fixed to the road. Where a pixel spans more than one
-        // grain, fade to the mean so the texture cannot crawl or alias.
+        let reach=vec2f(q.x,q.y-f.cameraZ);
+        let detail=(1.-smoothstep(3.,6.,length(reach)))*(1.-smoothstep(3.4,4.,abs(q.x)));
         let span=eye/(y*f.size.y)*max(1.,focal()/y);
-        let grain=mix(.5,.5*(noise(q*410.)+noise(q*730.+19.)),1.-smoothstep(.0012,.006,span));
-        let aggregate=.29*grit+.46*stone+.25*sand;
+        let lod=clamp(log2(span/.002),0.,6.);
         let coord=waterUV(q);
         let near=(1.-smoothstep(10.,12.7,q.y))*(1.-smoothstep(3.38,3.8,abs(q.x)));
         let state=textureSampleLevel(pool,edgeSampler,coord,0.);
         let depth=mix(f.rain*3.,state.x,near);
         let wet=mix(f.rain,state.z,near);
-        let h=depth-(1.28*aggregate+.36*mid+.55*grit);
-        let puddle=smoothstep(-.25,.45,h);
+        var hit=q;
+        var sampleRock=vec4f(.82,.42,.14,.5);
+        if(detail>0.){
+            let waterline=select(-12.,depth,depth>.001);
+            hit=traceStone(q,reach*(.001*detail/eye),lod,waterline);
+            sampleRock=fragmentAt(hit,lod);
+        }
+        let rockHeight=sampleRock.x*16.-12.;
+        let block=pavement(hit);
+        let coarse=noise(hit*vec2f(3.6,4.6));
+        let mid=noise(hit*13.);
+        let grit=noise(hit*66.);
+        let stone=noise(hit*137.);
+        let sand=noise(hit*302.);
+        let grain=mix(.5,sampleRock.w,detail*(1.-smoothstep(.7,2.8,depth)));
+        let aggregate=.29*grit+.46*stone+.25*sand;
+        let h=depth-mix(1.28*aggregate+.36*mid+.55*grit,rockHeight,detail);
+        let puddle=smoothstep(-.25,.45,h)*smoothstep(0.,.12,depth);
         let dry=1.-wet;
         let edge=abs(h)*.09;
         let water=wet*(.48+.52*puddle);
         let fleck=smoothstep(.37,.72,aggregate);
         let irregularity=(grit-.5)*.009+(stone-.5)*.005+(coarse-.5)*.016;
-        let paintX=q.x+.24+irregularity;
+        let paintX=hit.x+.24+irregularity;
         let stripe=abs(abs(paintX)-.046);
         let paint=(1.-smoothstep(.029,.032+.001/y,stripe))
                  *smoothstep(.22,.44,aggregate+.14*(mid-.5));
-        let road=vec3f(.062,.076,.094)*(.21+.95*fleck+.33*mid);
+        let mineral=sampleRock.y;
+        let road=vec3f(.062,.076,.094)*mix(.21+.95*fleck+.33*mid,
+            (.13+1.72*mineral)*(.55+.85*mid)*(.54+.46*fleck),detail);
         let yellow=vec3f(.98,.51,.095)*(.27+.84*aggregate);
         let diffuse=mix(road,yellow,paint)*(.78+.42*coarse);
         let tint=vec3f(.43,.56,.76)+amber*.26*(1.-uv.x);
@@ -224,8 +337,20 @@ fn rainWaves(q:vec2f)->vec2f{
         let e=textureSampleLevel(pool,edgeSampler,coord+vec2f(0.,step.y),0.);
         let ripple=clamp(vec2f(a.x+a.y-b.x-b.y,d.x+d.y-e.x-e.y)*near,vec2f(-1.),vec2f(1.));
         let normal=(block.xy-.5)*.098+(vec2f(mid,coarse)-.5)*.084;
+        let exposedStone=detail*(1.-puddle);
+        var micro=vec2f(0.);
+        var variance=0.;
+        if(exposedStone>0.){
+            let radius=.002*exp2(lod);
+            let u=vec2f(radius,0.);
+            micro=vec2f(heightAt(hit-u,lod)-heightAt(hit+u,lod),
+                        heightAt(hit-u.yx,lod)-heightAt(hit+u.yx,lod))*(.0005/radius);
+            // The moment clips deep cracks at 4 mm. Convert the residual
+            // to slope variance over a 2 mm texel before widening the lobe.
+            variance=clamp((16.*sampleRock.z-sq(rockHeight))*.25,0.,.3);
+        }
         let facets=vec2f(stone+grit-1.,sand+grain-1.);
-        var slope=normal*(1.-puddle*.88)+facets*mix(.121,.009,puddle)+ripple*puddle*.099;
+        var slope=normal*(1.-puddle*.88)+mix(facets*.121,micro*.22,detail)*(1.-puddle)+facets*.009*puddle+ripple*puddle*.099;
         var glint=0.;
         if(f.rain>0.&&puddle>.01&&q.y-f.cameraZ<5.){
             let fade=1.-smoothstep(1.6,5.,q.y-f.cameraZ);
@@ -233,7 +358,7 @@ fn rainWaves(q:vec2f)->vec2f{
             slope+=rings*.11;
             glint=rings.y*fade;
         }
-        let rough=mix(.041+.036*block.w,.005,puddle)+.085*dry;
+        let rough=mix(.041+.036*block.w,.005,puddle)+.085*dry+.09*variance*exposedStone;
         // Rings tilt the sky reflection, so they stay visible in dark water.
         // The 2 cm solver waves are too coarse here and read as grey smears.
         let facing=pow(1.-clamp(y+1.1*glint,0.,1.),3.);
@@ -242,8 +367,24 @@ fn rainWaves(q:vec2f)->vec2f{
         let breakup=mix(.57,mix(.031+1.65*sq(fleck)*grain,.84+.23*grain,puddle),focus);
         ground=mix(vec3f(.016,.019,.029)+paint*.016,ground,focus*.84+.16);
         let offset=slope*vec2f(.55/aspect,1.)*(.13+y);
-        let mirror=shutterLayer(mirrored,reflectedMotion,edgeSampler,uv+offset,f.blur>0.);
-        ground+=(mirror.rgb*.48-ground*mirror.a)*water*(.21+.68*puddle);
+        if(water>0.){
+            let mirror=shutterLayer(mirrored,reflectedMotion,edgeSampler,uv+offset,f.blur>0.);
+            ground+=(mirror.rgb*.48-ground*mirror.a)*water*(.21+.68*puddle);
+        }
+        // Reconstruct the amber street lamp at an assumed 2.4 m height.
+        let streetLamp=lamp(4,aspect);
+        let lampZ=(2.4-eye)*focal()/(-streetLamp.pos.y);
+        let point=vec3f(hit.x,rockHeight*.001-eye,hit.y-f.cameraZ);
+        var best=vec3f(streetLamp.pos.x*lampZ/focal(),2.4-eye,lampZ)-point;
+        let n=normalize(vec3f(micro.x,1.,micro.y));
+        let V=normalize(-point);
+        let alpha=clamp(.67-.32*mineral-.24*wet+variance,.16,.9);
+        let albedo=diffuse*(1.-.6*wet);
+        let radiance=streetLamp.c*9./(5.+dot(best,best));
+        var strength=radiance.x;
+        var runnerUp=0.;
+        var strongest=directStone(n,V,best,radiance,albedo,alpha);
+        var direct=strongest;
         for(var i=0;i<20;i++){
             let l=lamp(i,aspect);
             var power=1.;
@@ -254,6 +395,21 @@ fn rainWaves(q:vec2f)->vec2f{
                 let z=max(.25,light.z);
                 pos.y=-focal()*(2.*eye+light.y)/z;
                 if(f.blur>0.){travel=lampTravel(i,true);}
+                if(exposedStone>0.&&vehiclePose(carIndex(i)).z<0.){
+                    let toLight=light-point;
+                    let cone=smoothstep(.64,.97,normalize(toLight).z);
+                    let score=cone*l.c.z*4.8/(1.+dot(toLight,toLight));
+                    if(score>0.){
+                        let contribution=directStone(n,V,toLight,white*score,albedo,alpha);
+                        direct+=contribution;
+                        runnerUp=max(runnerUp,min(strength,score));
+                        if(score>strength){
+                            strength=score;
+                            best=toLight;
+                            strongest=contribution;
+                        }
+                    }
+                }
                 let path=distance(vec3f(q.x,-eye,q.y-f.cameraZ),light);
                 power=smoothstep(-.02,.05,y+focal()*(.04-eye)/z)*exp(-extinction()*path);
             }
@@ -267,15 +423,23 @@ fn rainWaves(q:vec2f)->vec2f{
             let shift=slope.x*(.54+1.69*y)*mix(.05,1.,focus);
             // Both lobes are below e^-7 here, under one 8-bit step.
             if(abs(dx)-abs(shift)>19.6*w){continue;}
+            let halo=exp(-abs(dx+shift*.41)/(w*2.8)-y*5.);
+            ground+=power*l.c*halo*(.055*water+(.009+.012*grain*focus)*dry);
+            if(water<=0.||abs(dx+shift)>3.5*w){continue;}
             let along=dy+slope.y*(.38+2.*y)*mix(.05,1.,focus);
             let spread=exp(-sq((dx+shift)/w));
             let shine=exp(-sq(along/footprint.y))*height/footprint.y;
             let trail=exp(-abs(along)*mix(4.9,7.8,puddle));
             let beam=spread*width/w*(shine*1.6+trail*(.34+.55*grain));
-            let halo=exp(-abs(dx+shift*.41)/(w*2.8)-y*5.);
-            ground+=power*l.c*((beam*breakup+.055*halo)*water+(.009+.012*grain*focus)*halo*dry);
+            ground+=power*l.c*beam*breakup*water;
         }
-        ground+=vec3f(.095,.136,.186)*wet*exp(-edge*175.)*grain*.3;
+        if(exposedStone>0.){
+            // Fade the single shadow at ties so switching lamps cannot draw a seam.
+            let weight=1.-smoothstep(.78,1.,runnerUp/strength);
+            let visibility=obstruction(hit,rockHeight,normalize(best),lod);
+            ground+=exposedStone*(direct-weight*(1.-visibility)*strongest);
+        }
+        ground+=vec3f(.095,.136,.186)*wet*smoothstep(0.,.12,depth)*exp(-edge*175.)*grain*.3;
         for(var i=0;i<4;i++){
             let delta=abs(q-vehiclePose(i).xy);
             ground*=1.-.91*(1.-smoothstep(.71,1.22,max(delta.x/profile(i).y,delta.y/profile(i).z)));

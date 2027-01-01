@@ -300,14 +300,10 @@ fn scene(o:vec3f,v:vec3f)->vec3f{
         return water(o,v,hit,col);
     }
     if(v.y>=0.){return sky(v);}
-    if(!inside){
-        let edge=max(abs(p.x),abs(p.z))-3.;
-        let uv=p.xz*1.43;
-        let seam=max(abs(fract(uv.x)-.5),abs(fract(uv.y)-.5));
-        var stone=vec3f(.58,.545,.455)*(.66+.22*noise(uv*6.)+.14*noise(uv*1.1+5.)+.07*hash(floor(uv*380.)))*(.86+.20*hash(floor(uv)));
-        stone*=1.-.38*smoothstep(.493,.5,seam);
-        if(edge<.19){stone=vec3f(.70,.66,.56)*(.85+.13*noise(p.xz*63.));}
-        return paving(p.xz,v,stone*(.74+.26*smoothstep(0.,.038,edge)));
+    // The coping rises above the mean plane. A foreground lip can cover water.
+    if(!inside || edgeOf(p.xz)> -STONE_TOP/(-v.y)){
+        let deck=deckHit(p.xz,v,hit);
+        if(deck.y>=0.){return paving(deck,v);}
     }
     let n=normal(p.xz);
     let r=reflect(v,n);

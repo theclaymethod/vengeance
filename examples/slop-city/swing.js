@@ -62,7 +62,7 @@ export class Swing {
     this.side = 0
     this.roll = 1
     this.bank = this.pitch = this.load = this.time = this.cooldown = 0
-    this.tension = 0
+    this.tension = this.steer = 0
     this.follow = [0, 0, 0, 0]
     this.rates = [0, 0, 0, 0]
     this.reach = [0, 1, 0]
@@ -117,14 +117,22 @@ export class Swing {
       const a = this.anchor
       const p = this.p,
         v = this.v
+      this.steer += (steer - this.steer) * (1 - Math.exp(-11 * h))
       v[0] +=
-        (steer * 16 -
-          v[0] * 0.68 -
-          p[0] * 1.24 -
-          Math.sign(p[0]) * Math.max(0, Math.abs(p[0]) - 4) ** 2 * 2.5) *
+        (this.steer * 17 -
+          v[0] * 2.1 -
+          p[0] * 3.2 -
+          Math.sign(p[0]) * Math.max(0, Math.abs(p[0]) - 5) ** 2 * 6) *
         h
-      v[1] -= (dive ? 34 : 16) * h
-      v[2] += ((a ? 6 : 0) + (keys.has('ArrowUp') ? 7 : 0) + (dive ? 5 : 0) - v[2] * 0.1) * h
+      // A released rise hangs a little, then falls at full weight.
+      const coasting = !a && !dive
+      v[1] -= (dive ? 34 : coasting && v[1] > 0 ? 13 : 16) * h
+      v[2] +=
+        ((a ? 6 : 0) +
+          (keys.has('ArrowUp') ? 7 : 0) +
+          (dive ? 5 : 0) -
+          v[2] * (coasting ? 0.04 : 0.1)) *
+        h
       let force = 0
       if (a) {
         this.age += h
@@ -137,7 +145,9 @@ export class Swing {
         this.length = Math.max(6, Math.min(range, this.length) - reel * h)
         const extension = range - this.length
         force = clamp(extension * 210 + 22 * (reel - dot(v, dir)), 0, 95)
-        this.v = add(v, dir, force * h)
+        // Walls sit far to the side. Ease their sideways pull so the line lifts
+        // and carries the flight while steering keeps its authority.
+        this.v = add(v, [dir[0] * 0.35, dir[1], dir[2]], force * h)
       }
       this.tension += (Math.min(1, force / 48) - this.tension) * h * 14
       this.v[2] = clamp(this.v[2], 6, 36)
@@ -177,12 +187,14 @@ export class Swing {
       }
       if (this.p[1] < floor) {
         this.p[1] = floor
+        // A hard landing rolls through, turning part of the fall into pace.
+        this.v[2] += clamp((-this.v[1] - 6) * 0.3, 0, 6)
         this.v[1] = 0
-        this.v[2] = Math.min(10, this.v[2])
+        this.v[2] += Math.min(0, 10 - this.v[2]) * (1 - Math.exp(-4 * h))
         if (hold) this.v[1] = 10
       }
       this.load += (+!!this.anchor - this.load) * h * 12
-      this.bank += (clamp(this.v[0] * 0.045 + steer * 0.25, -0.65, 0.65) - this.bank) * h * 7
+      this.bank += (clamp(this.v[0] * 0.045 + this.steer * 0.25, -0.65, 0.65) - this.bank) * h * 7
       this.pitch +=
         (clamp(0.32 - this.v[1] * 0.043 + (dive ? 0.66 : 0), -0.45, 1.36) - this.pitch) * h * 7
       // Spring the camera offsets, not the world position. A fast turn or

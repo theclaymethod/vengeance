@@ -71,8 +71,8 @@ fn stoneMoss(p:vec3f,n:vec3f)->f32 {
 }
 fn edgeOf(p:vec2f)->f32 {return max(abs(p.x),abs(p.y))-3.;}
 fn seamOf(p:vec2f)->f32 {
-    let t=.5-abs(fract(p*1.43)-.5);
-    return min(t.x,t.y)/1.43;
+    let t=.5-abs(fract(p*SLABS)-.5);
+    return min(t.x,t.y)/SLABS;
 }
 fn footprint(p:vec2f)->f32 {
     var d=9.;
@@ -156,7 +156,7 @@ struct Draw {vertices:u32,instances:atomic<u32>,first:u32,base:u32,start:u32,x:a
         let g=vec2f(textureSampleLevel(bed,linear,planted(p+vec2f(h,0)),0.).b-textureSampleLevel(bed,linear,planted(p-vec2f(h,0)),0.).b,
                     textureSampleLevel(bed,linear,planted(p+vec2f(0,h)),0.).b-textureSampleLevel(bed,linear,planted(p-vec2f(0,h)),0.).b)/(2.*h);
         t.normal=normalize(vec3f(-g.x*.075,1.,-g.y*.075));
-        t.at=vec3f(p.x,c.b*.062,p.y);
+        t.at=vec3f(p.x,c.b*.062+stoneField(p,0.).x,p.y);
         t.height=.013+.013*c.r;
         t.ao=c.a*c.g*mix(.5,1.,smoothstep(.1,.6,c.r));
         t.wet=1.-smoothstep(-.02,.20,edgeOf(p));
@@ -393,22 +393,148 @@ fn beyond(o:vec3f,v:vec3f)->vec3f {
     let soft=pigment(tint,.2)*(vec3f(1.5,1.4,1.2)*pow(clamp((dot(n,f.sun.xyz)+.28)/1.28,0.,1.),2.)+vec3f(.16,.23,.24));
     return mix(stone,soft,moss);
 }
-// Paving under and beside the moss: dark humus below, damp stone around it.
-fn paving(p:vec2f,v:vec3f,stone:vec3f)->vec3f {
-    let inside=max(abs(p.x),abs(p.y))<SPAN;
-    if(!inside){return stone;}
-    let b=textureSampleLevel(bed,linear,planted(p),0.);
+// Metres. Height, two surface slopes and mineral colour share one filtered tap.
+const SLABS=1.43;
+const STONE_TOP=.012;
+const TEXEL=1./(512.*SLABS);
+@group(0) @binding(22) var stoneOut:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(23) var stoneIn:texture_2d<f32>;
+@group(0) @binding(24) var relief:texture_2d<f32>;
+@group(0) @binding(25) var stoneFilter:sampler;
+
+@compute @workgroup_size(8,8) fn cutStone(@builtin(global_invocation_id) id:vec3u){
+    let p=(vec2f(id.xy)+.5)*TEXEL;
+    let grain=noise(p*353.);
+    let grit=noise(p*153.+27.);
+    let vein=noise(p*vec2f(37.,61.)+noise(p*14.)*2.);
+    let flake=noise(p*18.+vein*.35);
+    let pit=smoothstep(.67,.91,.55*grit+.45*grain);
+    let chip=smoothstep(.53,.85,.55*vein+.45*grit);
+    let d=seamOf(p)-.005-.008*chip*chip-.0015*(grain-.5);
+    let lip=sqrt(max(0.,1.-pow(clamp(1.-d/.010,0.,1.),2.)));
+    let face=.009+.002*(flake-.5)+.0018*(vein-.5)+.001*(grit-.5)+.0006*(grain-.5)-.002*pit;
+    let h=mix(.0006*grain,face,lip);
+    let mineral=.67+.20*flake+.22*vein+.17*grit+.18*grain-.33*pit;
+    textureStore(stoneOut,id.xy,vec4f(h,0,0,mineral));
+}
+fn cutHeight(i:vec2i)->f32{return textureLoad(stoneIn,i&vec2i(1023),0).x;}
+@compute @workgroup_size(8,8) fn finishStone(@builtin(global_invocation_id) id:vec3u){
+    let i=vec2i(id.xy);
+    let s=textureLoad(stoneIn,i,0);
+    let x=vec2i(1,0);
+    let slope=vec2f(cutHeight(i+x)-cutHeight(i-x),cutHeight(i+x.yx)-cutHeight(i-x.yx))/(2.*TEXEL);
+    textureStore(stoneOut,i,vec4f(s.x,slope,s.w));
+}
+@compute @workgroup_size(8,8) fn reduceStone(@builtin(global_invocation_id) id:vec3u){
+    if(any(id.xy>=textureDimensions(stoneOut))){return;}
+    let i=vec2i(id.xy)*2;
+    textureStore(stoneOut,id.xy,.25*(textureLoad(stoneIn,i,0)+textureLoad(stoneIn,i+vec2i(1,0),0)
+        +textureLoad(stoneIn,i+vec2i(0,1),0)+textureLoad(stoneIn,i+1,0)));
+}
+
+fn stoneField(p:vec2f,lod:f32)->vec4f {
     let e=edgeOf(p);
-    let near=clamp((1.-b.g)/.72,0.,1.);
-    let soak=clamp(.16+exp(-max(e-.02,0.)*1.7)*(.38+.55*noise(p*2.9))+smoothstep(.0,.22,b.r)*.6+near*.7+smoothstep(.40,.70,noise(p*.83+11.))*.40,0.,1.);
-    let seamed=exp(-seamOf(p)*22.)*.22;
-    let wet=smoothstep(.20,.86,soak+seamed+.34*(noise(p*9.)-.5)+.14*(noise(p*27.)-.5))*(1.-smoothstep(SPAN-1.4,SPAN,max(abs(p.x),abs(p.y))));
-    var c=stone*mix(vec3f(1),vec3f(.40,.43,.41),wet*.9);
+    if(e<0.){return vec4f(0);}
+    var s=textureSampleLevel(relief,stoneFilter,p*(SLABS*.5),lod);
+    // Round the water-facing edge and cut the continuous coping joint.
+    let d=min(e,abs(e-.19)-.005);
+    if(d<.009){
+        let u=clamp(d/.009,0.,1.);
+        let lip=u*(2.-u);
+        let axis=select(vec2f(0,1),vec2f(1,0),abs(p.x)>abs(p.y))*sign(p);
+        let dir=select(sign(e-.19),1.,e<.09);
+        let g=s.yz*lip+axis*(dir*s.x*2.*(1.-u)/.009)*step(0.,d);
+        s=vec4f(s.x*lip,g,s.w);
+    }
+    return s;
+}
+
+// Start at the upper envelope, stop at the first crossing, then interpolate
+// between the two bracketing samples. A miss through the rim reveals water.
+fn deckHit(base:vec2f,v:vec3f,dist:f32)->vec3f {
+    let slope=v.xz/(-v.y);
+    let pixel=dist*(2.*f.eye.w/f.up.w);
+    let lod=max(0.,log2(pixel/(TEXEL*sqrt(-v.y))));
+    let weight=(1.-smoothstep(.005,.014,pixel))*(1.-smoothstep(3.,4.,lod));
+    if(weight<=0.){return vec3f(base.x,select(-1.,lod,edgeOf(base)>=0.),base.y);}
+    // On flat interiors the entire ray footprint misses both lips. Correct
+    // the mean surface once, reserving the full march for potential occluders.
+    let reach=STONE_TOP*length(slope)*weight+.024;
+    let edge=edgeOf(base);
+    if(min(min(edge,abs(edge-.19)),seamOf(base))>reach){
+        let h=textureSampleLevel(relief,stoneFilter,(base-slope*(.009*weight))*(SLABS*.5),lod).x;
+        let at=base-slope*(h*weight);
+        return vec3f(at.x,lod,at.y);
+    }
+    let steps=ceil(mix(13.,5.,-v.y));
+    let dy=STONE_TOP/steps;
+    var prev=STONE_TOP;
+    for(var i=1.;i<=steps;i+=1.){
+        let y=dy*(steps-i);
+        let q=base-slope*y*weight;
+        let gap=y-stoneField(q,lod).x;
+        if(gap<=0. && edgeOf(q)>=0.){
+            let h=y+dy*clamp(-gap/max(.000001,prev-gap),0.,1.);
+            let at=base-slope*h*weight;
+            if(edgeOf(at)<0.){return vec3f(q.x,lod,q.y);}
+            return vec3f(at.x,lod,at.y);
+        }
+        prev=gap;
+    }
+    return vec3f(base.x,select(-1.,lod,edgeOf(base)>=0.),base.y);
+}
+fn stoneSun(p:vec2f,h:f32,lod:f32)->f32 {
+    if(lod>=3.5 || h+.002*f.sun.y+.00045>=STONE_TOP){return 1.;}
+    var vis=1.;
+    for(var i=1.;i<=6.;i+=1.){
+        let t=.002*i*i;
+        let y=h+.00045+t*f.sun.y;
+        if(y>=STONE_TOP){break;}
+        let blocker=stoneField(p+t*f.sun.xz,lod).x;
+        vis=min(vis,1.-smoothstep(0.,.0007+.045*t,blocker-y));
+    }
+    return mix(vis,1.,smoothstep(2.5,3.5,lod));
+}
+fn paving(deck:vec3f,v:vec3f)->vec3f {
+    let p=deck.xz;
+    let lod=deck.y;
+    let e=edgeOf(p);
+    // At a grazing horizon even the slab grid is subpixel.
+    if(lod>=9.){return vec3f(.56,.51,.43)*(.34+.87*f.sun.y);}
+    let s=stoneField(p,lod);
+    let face=smoothstep(.0004,.008,s.x);
+    let variation=mix(hash(floor(p*SLABS)),.5,smoothstep(4.,8.,lod));
+    let limestone=mix(vec3f(.49,.46,.40),vec3f(.65,.59,.48),variation);
+    let tint=mix(limestone,vec3f(.69,.65,.55),1.-step(.19,e));
+    let mottling=.30*(noise(p*2.)-.5)+.13*(noise(p*8.)-.5);
+    let stone=tint*s.w*(1.+mottling*(1.-smoothstep(4.,8.,lod)));
+    var b=vec4f(0,1,0,1);
+    var wet=0.;
+    var light=1.;
+    if(e<SPAN-3.){
+        b=textureSampleLevel(bed,linear,planted(p),0.);
+        let near=clamp((1.-b.g)/.72,0.,1.);
+        let soak=clamp(.16+exp(-max(e-.02,0.)*1.7)*(.38+.55*noise(p*2.9))+smoothstep(.0,.22,b.r)*.6+near*.7+smoothstep(.40,.70,noise(p*.83+11.))*.40,0.,1.);
+        let seamed=exp(-seamOf(p)*22.)*.22;
+        wet=smoothstep(.20,.86,soak+seamed+.34*(noise(p*9.)-.5)+.14*(noise(p*27.)-.5))*(1.-smoothstep(SPAN-1.4,SPAN,e+3.));
+        light=past(p);
+    }
+    let n=normalize(vec3f(-s.y,1.,-s.z));
     let half=normalize(f.sun.xyz-v);
-    let puddle=vec3f(0.,1.,0.)+.05*vec3f(noise(p*34.)-.5,0.,noise(p*34.+9.)-.5);
-    c+=wet*(1.-smoothstep(.04,.3,b.r))*(vec3f(1.3,1.2,1.)*pow(max(0.,dot(normalize(puddle),half)),160.)+
-        vec3f(.5,.7,.8)*.55*pow(1.-max(0.,-v.y),4.));
-    let shaded=mix(vec3f(.30,.36,.42),vec3f(1),past(p));
-    c=mix(c,pigment(.34,.3)*.55*b.a,smoothstep(.12,.42,b.r));
-    return c*shaded*b.g;
+    let nl=max(0.,dot(n,f.sun.xyz));
+    let nv=max(.001,-dot(n,v));
+    let nh=clamp(dot(n,half),0.,1.);
+    let rough=clamp(.81-.54*wet+.35*(1.-s.w)+.15*(1.-face)+.035*lod,.25,.93);
+    let a2=pow(rough,4.);
+    let den=1.+nh*nh*(a2-1.);
+    let D=a2/(3.14159*den*den);
+    let V=.5/max(.001,nl*sqrt(a2+(1.-a2)*nv*nv)+nv*sqrt(a2+(1.-a2)*nl*nl));
+    let F=.035+.965*pow(1.-clamp(dot(half,-v),0.,1.),5.);
+    let albedo=stone*mix(.37,1.,face)*mix(vec3f(1),vec3f(.39,.43,.42),wet);
+    let cavity=mix(.48,1.,face);
+    let skyFill=vec3f(.30,.36,.42)*albedo*cavity+wet*vec3f(.23,.32,.39)*pow(1.-min(nv,1.),4.)*face;
+    let direct=(albedo*(1.-F)+vec3f(D*V*F))*nl*vec3f(.94,.87,.76);
+    let c=skyFill+direct*light*stoneSun(p,s.x,lod);
+    let humus=pigment(.34,.3)*.55*b.a*mix(vec3f(.30,.36,.42),vec3f(1),light);
+    return mix(c,humus,smoothstep(.12,.42,b.r))*b.g;
 }

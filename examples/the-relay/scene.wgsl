@@ -34,6 +34,7 @@ struct FrameUniforms {
     sky_vp: mat4x4<f32>,        // top-down depth map used for sky occlusion
     tail_l: vec4<f32>,          // xyz = world position, w = lamps on
     tail_r: vec4<f32>,
+    refl_vp: mat4x4<f32>,       // wide camera at the helmet visor
 };
 
 // Contiguous per-object storage entry written in a single writeBuffer call per frame.
@@ -56,6 +57,8 @@ struct ObjectData {
 @group(0) @binding(7) var sky_tex: texture_depth_2d;
 @group(0) @binding(8) var detail_tex: texture_2d_array<f32>;
 @group(0) @binding(9) var aniso_samp: sampler;
+@group(0) @binding(10) var refl_tex: texture_2d<f32>;
+@group(0) @binding(11) var screen_tex: texture_2d<f32>;
 
 // Push/uniform draw index selecting into the contiguous `objects` storage buffer.
 struct DrawIndex {
@@ -114,6 +117,39 @@ fn oct_decode(f: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
+fn orbit_sky(d: vec3<f32>, sun: vec3<f32>, mu: f32) -> vec3<f32> {
+    let mars = frame.cut_info.x >= 16.0;
+    let air = select(vec3<f32>(0.16, 0.42, 0.95), vec3<f32>(0.85, 0.36, 0.16), mars);
+    let above = d.z + 0.035;
+    let day = clamp(0.55 + 0.45 * dot(sun.xy, d.xy), 0.25, 1.0);
+    var col = vec3<f32>(0.003, 0.004, 0.008);
+    if (above > 0.0) {
+        let sp = floor(d * 380.0);
+        let sh = hash21(sp.xy + sp.z * 73.1);
+        col += vec3<f32>(0.86, 0.90, 1.0) * smoothstep(0.9972, 0.9999, sh) * smoothstep(0.012, 0.07, above);
+        col += air * (exp(-above * 130.0) * 1.15 + exp(-above * 24.0) * 0.16) * day;
+        col += vec3<f32>(1.0, 0.94, 0.86) * pow(mu, 900.0) * 9.0;
+        col += vec3<f32>(0.45, 0.65, 1.0) * pow(mu, 40.0) * 0.18;
+    } else {
+        // Flat-projected surface, faded to its mean toward the limb so it does not alias.
+        let uv = d.xy / (0.07 - above) * 1.7;
+        let far = smoothstep(0.0, -0.11, above);
+        let broad = mix(0.5, fbm(uv * 0.9 + 3.1), far);
+        let fine = mix(0.5, fbm(uv * 4.3 - 7.7 + broad * 2.0), far);
+        var ground: vec3<f32>;
+        if (mars) {
+            ground = mix(vec3<f32>(0.075, 0.022, 0.010), vec3<f32>(0.34, 0.125, 0.052), smoothstep(0.3, 0.7, broad));
+            ground *= 0.62 + 0.76 * fine;
+        } else {
+            let cloud = smoothstep(0.46, 0.78, broad * 0.5 + fine * 0.55);
+            ground = mix(vec3<f32>(0.006, 0.024, 0.070), vec3<f32>(0.34, 0.39, 0.47), cloud * 0.85);
+        }
+        col = ground * day;
+        col = mix(col, air * 0.75 * day, exp(above * 55.0) * 0.85);
+    }
+    return col;
+}
+
 // Orbit and Earth skies. Mars lives in mars.wgsl.
 fn sample_sky(dir: vec3<f32>) -> vec3<f32> {
     let d = normalize(dir);
@@ -122,20 +158,9 @@ fn sample_sky(dir: vec3<f32>) -> vec3<f32> {
     let mode = frame.scene_flags.x;
     let mu = max(dot(d, sun), 0.0);
 
-    // Orbit / deep space (B / C shots)
+    // Orbit / deep space (B / C shots): the planet hides the stars behind it.
     if (mode > 1.5) {
-        var col = vec3<f32>(0.005, 0.007, 0.012);
-        let limb = smoothstep(-0.35, -0.02, d.z) * (1.0 - smoothstep(-0.02, 0.14, d.z));
-        let cut = frame.cut_info.x;
-        let limb_col = select(vec3<f32>(0.18, 0.45, 0.90), vec3<f32>(0.85, 0.36, 0.16), cut >= 16.0);
-        col += limb_col * limb * 0.85;
-        let sp = floor(d * 380.0);
-        let sh = hash21(sp.xy + sp.z * 73.1);
-        let star = smoothstep(0.9965, 0.9999, sh);
-        col += vec3<f32>(0.86, 0.90, 1.0) * star * (0.4 + 1.2 * smoothstep(-0.02, 0.25, d.z));
-        col += vec3<f32>(1.0, 0.94, 0.86) * pow(mu, 180.0) * 6.5;
-        col += vec3<f32>(0.45, 0.65, 1.0) * pow(mu, 16.0) * 0.35;
-        return col;
+        return orbit_sky(d, sun, mu);
     }
 
     // Earth Starbase twilight (A shots)
@@ -334,6 +359,64 @@ fn smith_g(ndv: f32, ndl: f32, rough: f32) -> f32 {
     return gv * gl;
 }
 
+struct CastMaterial {
+    albedo: vec3<f32>,
+    rough: f32,
+    metal: f32,
+    glow: vec3<f32>,
+    bead: f32,
+};
+
+// Classes 10 and up come from the film's coats: temper steel, gold visor, crew and lamps.
+fn cast_material(class_id: u32, base: vec3<f32>, lp: vec3<f32>, ln: vec3<f32>) -> CastMaterial {
+    var m = CastMaterial(base, 0.5, 0.0, vec3<f32>(0.0), 0.0);
+    switch class_id {
+        case 10u: {
+            let angle = atan2(lp.y, lp.x);
+            let panel = noise2(vec2<f32>(angle * 7.0, lp.z * 0.6));
+            let hair = noise2(vec2<f32>(angle * 420.0, lp.z * 3.0));
+            let wave = lp.z + 0.20 * noise2(vec2<f32>(angle * 9.0, lp.z * 0.7));
+            // Temper colours sit either side of each weld ring.
+            let seam = abs(fract(wave / 1.83 - 0.06) - 0.5) * 1.83;
+            let tint = 0.5 + 0.5 * cos(6.2831853 * (vec3<f32>(0.0, 0.33, 0.67) + seam * 3.1 + panel * 0.35));
+            let heat = exp(-seam * 2.6);
+            m.albedo = mix(vec3<f32>(0.42, 0.44, 0.47), mix(vec3<f32>(0.30, 0.25, 0.46), tint * vec3<f32>(0.62, 0.50, 0.66), 0.45), heat * 0.8) * (0.82 + 0.3 * panel) * (0.92 + 0.16 * hair);
+            m.rough = 0.22 + 0.14 * panel + 0.06 * hair;
+            m.metal = 0.92;
+            // Braided weld bead on the seam.
+            let bead = 1.0 - smoothstep(0.012, 0.022, seam);
+            let braid = sin(angle * 520.0 + sin(seam * 900.0) * 1.4);
+            m.albedo = mix(m.albedo, vec3<f32>(0.46, 0.38, 0.27) * (0.75 + 0.35 * braid), bead);
+            m.rough = mix(m.rough, 0.42, bead);
+            m.bead = bead * braid * 0.22 + (hair - 0.5) * 0.02;
+        }
+        case 12u: { m.albedo = vec3<f32>(0.9, 0.56, 0.23); m.rough = 0.06; m.metal = 1.0; }
+        case 13u: { m.rough = 0.52; m.albedo = base * (0.88 + 0.24 * noise2(lp.xz * 900.0)); }
+        case 14u: { m.rough = 0.16; }
+        case 15u: {
+            m.albedo = base * (0.5 + 1.8 * noise2(vec2<f32>(atan2(lp.z, lp.x) * 60.0, length(lp.xz) * 300.0)));
+            m.rough = 0.08;
+        }
+        case 16u: { m.rough = 0.05; }
+        case 17u: { m.rough = 0.65; }
+        case 18u: { m.glow = base * 2.4; }
+        default: {}
+    }
+    return m;
+}
+
+// Twilight band and the pad's lamps, stretched into the vertical streaks polished steel shows.
+fn floodlit_env(R: vec3<f32>) -> vec3<f32> {
+    let az = atan2(R.y, R.x);
+    let up = R.z;
+    var col = mix(vec3<f32>(0.40, 0.22, 0.16), vec3<f32>(0.08, 0.14, 0.30), smoothstep(-0.05, 0.45, up));
+    col = mix(vec3<f32>(0.035, 0.028, 0.028), col, smoothstep(-0.35, -0.02, up));
+    let low = exp(-(up + 0.12) * (up + 0.12) * 7.0);
+    col += vec3<f32>(1.0, 0.46, 0.14) * pow(noise2(vec2<f32>(az * 17.0, up * 1.2)), 6.0) * low * 5.0;
+    col += vec3<f32>(0.62, 0.78, 1.0) * pow(noise2(vec2<f32>(az * 29.0 + 13.0, up * 2.0)), 9.0) * low * 7.0;
+    return col;
+}
+
 // Sample crisp procedural vector decals on rover doors (SPACEX / KESTREL 04), rear quarters (R 04), and tailgate
 fn sample_rover_decal(lp: vec3<f32>, ln: vec3<f32>) -> vec4<f32> {
     var out = vec4<f32>(0.0);
@@ -458,6 +541,15 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         emissive = vec3<f32>(2.8, 1.35, 0.42) * in.emit_hint;
     }
 
+    if (in.mat_class >= 10u) {
+        let cast_s = cast_material(in.mat_class, in.albedo, in.local_pos, in.local_nrm);
+        albedo = cast_s.albedo;
+        rough = cast_s.rough;
+        metal = cast_s.metal;
+        emissive = cast_s.glow;
+        N = normalize(N + vec3<f32>(0.0, 0.0, cast_s.bead));
+    }
+
     // ---------- Crisp Rover Vector Decals (SPACEX / KESTREL 04 / R 04) ----------
     if (is_rover && in.mat_class == 1u) {
         let dec = sample_rover_decal(in.local_pos, in.local_nrm);
@@ -501,6 +593,17 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
 
     var col = (kd * albedo / 3.14159265 + spec) * sun_col * ndl;
 
+    if (in.mat_class == 10u) {
+        // The booster's polished skin mirrors the floodlit pad around it.
+        let W = normalize(N + vec3<f32>(noise2(in.local_pos.yz * 1.7) - 0.5, noise2(in.local_pos.xz * 1.7) - 0.5, 0.0) * 0.07);
+        col += floodlit_env(reflect(-V, W)) * mix(vec3<f32>(0.04), albedo, metal) * 0.42;
+    }
+    if (mode > 1.5) {
+        // Planet-shine: a broad soft key from below the camera, so hulls read against space.
+        let key = normalize(V + vec3<f32>(0.0, 0.0, -0.7));
+        col += (albedo * (1.0 - metal) * 0.55 + mix(vec3<f32>(0.04), albedo, metal) * 0.42) * vec3<f32>(0.62, 0.74, 1.0) * pow(max(dot(N, key), 0.0), 1.5) * ao;
+    }
+
     // Neutralized sky reflection for stainless steel, glass, and machined rims
     let R = reflect(-V, N);
     let env_refl = sample_env_refl(R, rough);
@@ -524,6 +627,7 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
         }
     }
 
+    if (abs(frame.cut_info.x - 35.0) < 0.5 && !is_rover) { col *= 0.2; }
     col += emissive;
 
     // Atmospheric aerial perspective on Mars/Earth (clamps fog haze so backlit Starship keeps metallic shading!)

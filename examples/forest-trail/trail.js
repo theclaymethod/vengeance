@@ -82,7 +82,14 @@ addEventListener('keydown',e=>{
 addEventListener('keyup',e=>keys.delete(e.code))
 addEventListener('blur',()=>{keys.clear();stickX=stickZ=0})
 slider.onpointerup=()=>slider.blur()
+const lightPanel=document.querySelector('details')
+lightPanel.onkeydown=e=>{
+  if(e.key!=='Escape')return
+  lightPanel.open=false
+  lightPanel.querySelector('summary').focus()
+}
 canvas.onpointerdown=e=>{
+  lightPanel.open=false
   canvas.setPointerCapture(e.pointerId)
   const move=e.pointerType==='touch'&&e.clientX<innerWidth/2
   pointers.set(e.pointerId,{x:e.clientX,y:e.clientY,move})

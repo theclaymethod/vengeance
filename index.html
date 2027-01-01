@@ -60,23 +60,24 @@ h1{font-size:clamp(64px,18.6vw,320px);line-height:.8;letter-spacing:-.045em;marg
 #gallery{padding-top:clamp(72px,10vw,160px)}
 #gallery h2,#make h2{font-size:clamp(40px,6.4vw,104px);line-height:.95;letter-spacing:-.05em}
 #gallery h2{padding:0 var(--gutter);margin-bottom:clamp(32px,4.5vw,72px)}
-#wall{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:clamp(44px,5vw,84px) clamp(14px,1.7vw,28px);padding:0 var(--gutter) clamp(88px,11vw,180px)}
-#wall li{grid-column:span 4;--h:25vw}
+.wall{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:clamp(44px,5vw,84px) clamp(14px,1.7vw,28px);padding:0 var(--gutter) clamp(88px,11vw,180px)}
+.wall li{grid-column:span 4;--h:25vw}
 #wall li:is(:nth-child(1),:nth-child(6)){grid-column:1/-1;--h:44vw;margin-inline:calc(-1*var(--gutter))}
 #wall li:is(:nth-child(1),:nth-child(6)) figcaption{padding-inline:var(--gutter)}
 #wall li:is(:nth-child(3),:nth-child(7),:nth-child(10),:nth-child(11),:nth-child(14)){grid-column:span 7;--h:36vw}
 #wall li:is(:nth-child(2),:nth-child(8),:nth-child(9),:nth-child(12),:nth-child(13)){grid-column:span 5;--h:36vw}
 #wall li:nth-child(4){grid-column:span 8;--h:34vw}
 #wall li:nth-child(5){--h:34vw}
-#wall a.frame{display:block;height:var(--h);overflow:hidden;background:#000}
-#wall img{width:100%;height:100%;object-fit:cover;transition:transform .7s var(--ease)}
-#wall h3{font-size:clamp(18px,1.5vw,23px);line-height:1.2;letter-spacing:-.022em}
-#wall h3 a{text-decoration:none}
+#wall li:nth-child(15){grid-column:1/-1;--h:38vw}
+.wall a.frame{display:block;height:var(--h);overflow:hidden;background:#000}
+.wall img{width:100%;height:100%;object-fit:cover;transition:transform .7s var(--ease)}
+.wall h3{font-size:clamp(18px,1.5vw,23px);line-height:1.2;letter-spacing:-.022em}
+.wall h3 a{text-decoration:none}
 figcaption{margin-top:14px;display:grid;gap:3px}
 .credit{color:var(--muted);font-size:15px;text-wrap:pretty}
 @media(hover:hover){
-  #wall figure:hover img{transform:scale(1.025)}
-  #wall figure:hover h3 a{color:var(--accent)}
+  .wall figure:hover img{transform:scale(1.025)}
+  .wall figure:hover h3 a{color:var(--accent)}
 }
 
 #make{background:var(--blood);padding:clamp(56px,8vw,128px) var(--gutter);display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:40px clamp(32px,6vw,96px);align-items:end}
@@ -119,9 +120,9 @@ figcaption{margin-top:14px;display:grid;gap:3px}
   #hint{display:none}
 }
 @media(max-width:860px){
-  #wall{grid-template-columns:minmax(0,1fr);row-gap:44px}
-  #wall li:nth-child(n){grid-column:1;--h:62vw;margin-inline:calc(-1*var(--gutter))}
-  #wall li:nth-child(n) figcaption{padding-inline:var(--gutter)}
+  .wall{grid-template-columns:minmax(0,1fr);row-gap:44px}
+  :is(#wall,#primitives) li:nth-child(n){grid-column:1;--h:62vw;margin-inline:calc(-1*var(--gutter))}
+  :is(#wall,#primitives) li:nth-child(n) figcaption{padding-inline:var(--gutter)}
   #wall li:is(:nth-child(1),:nth-child(6)){--h:96vw}
   #make{grid-template-columns:minmax(0,1fr)}
   #hint{display:none}
@@ -159,8 +160,10 @@ figcaption{margin-top:14px;display:grid;gap:3px}
   </section>
 
   <section id="gallery" aria-labelledby="gallery-title">
-    <h2 id="gallery-title">Gallery</h2>
-    <ul id="wall"></ul>
+    <h2 id="gallery-title">Flagship Showcases</h2>
+    <ul id="wall" class="wall" aria-labelledby="gallery-title"></ul>
+    <h2 id="primitive-title">Educational Primitives</h2>
+    <ul id="primitives" class="wall" aria-labelledby="primitive-title"></ul>
   </section>
 
   <section id="make" aria-labelledby="make-title">
@@ -318,7 +321,10 @@ function mount(art,piece,css,setup) {
   return frame
 }
 
-async function gallery({pieces,hero:picks}) {
+async function gallery({pieces:catalog,hero:picks}) {
+  const showcases = catalog.filter(piece => piece.tier !== 'primitive')
+  const primitives = catalog.filter(piece => piece.tier === 'primitive')
+  const pieces = [...showcases,...primitives]
   const gpu = Boolean(await navigator.gpu?.requestAdapter())
   const byId = new Map(pieces.map(piece => [piece.id,piece]))
 
@@ -365,15 +371,16 @@ async function gallery({pieces,hero:picks}) {
   new IntersectionObserver(([entry]) => { onscreen = entry.isIntersecting; settle() },{threshold:.05}).observe(hero)
 
   const frames = new Map()
-  $('#wall').append(...pieces.map((piece,i) => {
+  pieces.forEach((piece,i) => {
     const image = el('img',{src:piece.thumb,alt:piece.alt,width:1600,height:1000,loading:i<3?'eager':'lazy',decoding:'async'})
     const frame = el('a',{href:'#'+piece.id,className:'frame',tabIndex:-1},image)
     const title = el('a',{href:'#'+piece.id,textContent:piece.title})
     frames.set(piece.id,{image,title})
     const caption = el('figcaption',{},el('h3',{},title))
     if (piece.credits) caption.append(el('p',{className:'credit'},...credits(piece)))
-    return el('li',{},el('figure',{},frame,caption))
-  }))
+    const wall = piece.tier === 'primitive' ? $('#primitives') : $('#wall')
+    wall.append(el('li',{},el('figure',{},frame,caption)))
+  })
 
   const stage = $('#stage'), art = $('#stage .art')
   let current = null, entered = false, pending = 0
@@ -481,7 +488,7 @@ async function gallery({pieces,hero:picks}) {
   $('#shut').onclick = leave
   $('#full').hidden = !document.fullscreenEnabled
   $('#full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('.room').requestFullscreen()
-  $('#wall').addEventListener('click',e => { if (e.target.closest('a[href^="#"]')) arrivedHere = true })
+  $('#gallery').addEventListener('click',e => { if (e.target.closest('a[href^="#"]')) arrivedHere = true })
   addEventListener('hashchange',visit)
 
   $('main').hidden = false

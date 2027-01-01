@@ -63,8 +63,13 @@ export function shutterControls() {
     cinema_post.dof(mode === 'follow' ? 'follow' : mode === 'far' ? 90 : 25, mode === 'off' ? 0 : 5)
     if (mode === 'rack') cinema_post.rack_focus(6, 90, 0.2, 0.8)
   }
-  document.querySelector('#bloom').oninput = ({ target }) =>
-    cinema_post.bloom(0.72, target.valueAsNumber)
+  document.querySelector('#bloom').oninput = ({ target }) => {
+    const amount = target.valueAsNumber
+    const text = amount ? Math.round(amount * 100) + '%' : 'Off'
+    document.querySelector('#bloom-value').textContent = text
+    target.setAttribute('aria-valuetext', text)
+    cinema_post.bloom(0.72, amount)
+  }
   const menu = document.querySelector('#shutter')
   const custom = document.querySelector('#degrees')
   const query = new URLSearchParams(location.search).get('shutter')

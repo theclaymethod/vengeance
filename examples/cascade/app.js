@@ -15,6 +15,7 @@ async function start(){
   const {net, module, bind, compute} = await loadScene(device, 'model/relic.json', 'scene.wgsl')
   const U=GPUBufferUsage,N=393216,stride=32,samples=4
   const grid=[120,60,40],shadowSize=2048,drawn=7
+  const blockLimit=8192,buckets=4096,contactStride=128,relaxations=4
   const buffer=(size,usage,data)=>{
     const b=device.createBuffer({size,usage:usage|U.COPY_DST})
     if(data)device.queue.writeBuffer(b,0,data)
@@ -28,6 +29,13 @@ async function start(){
   const args=new Uint32Array(ranges.flat())
   const commands=buffer(args.byteLength,U.STORAGE|U.INDIRECT|U.COPY_SRC)
   const cells=buffer(grid[0]*grid[1]*grid[2]*4,U.STORAGE)
+  const blocks=buffer(blockLimit*48,U.STORAGE)
+  const census=buffer(4,U.STORAGE)
+  const heads=buffer(buckets*4,U.STORAGE)
+  const links=buffer(blockLimit*4,U.STORAGE)
+  const contacts=buffer(blockLimit*contactStride*4,U.STORAGE)
+  const centres=[0,1].map(()=>buffer(blockLimit*16,U.STORAGE))
+  const drift=buffer(N*16,U.STORAGE)
   const field=device.createTexture({size:grid,dimension:'3d',format:'rgba16float',
     usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING}).createView()
   const sampler=device.createSampler({minFilter:'linear',magFilter:'linear'})
@@ -39,7 +47,8 @@ async function start(){
     {arrayStride:stride,stepMode:'instance',attributes:[[0,'float32x4'],[16,'snorm16x4'],[24,'unorm8x4'],[28,'float32']]
       .map(([offset,format],i)=>({shaderLocation:i+2,offset,format}))}
   ]
-  const [pour,transport,cast,render,backdrop]=await Promise.all([compute('pour'),compute('transport'),
+  const [survey,link,gather,relax,settle,pour,transport,cast,render,backdrop]=await Promise.all([
+    ...['survey','link','gather','relax','settle','pour','transport'].map(compute),
     device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'occlude',buffers},primitive:{cullMode:'front'},
       depthStencil:{format:'depth32float',depthWriteEnabled:true,depthCompare:'less'}}),
     device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'project',buffers},
@@ -48,12 +57,33 @@ async function start(){
     device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'backdrop'},
       fragment:{module,entryPoint:'studio',targets:[{format}]},multisample:{count:samples},
       depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}})])
-  const sim=bind(pour,{1:uniform,2:bodies,3:commands,4:cells})
+  const sim=bind(pour,{1:uniform,2:bodies,3:commands,4:cells,17:drift})
+  const surveying=bind(survey,{1:uniform,10:blocks,11:census,15:centres[0],17:drift})
+  const linking=bind(link,{11:census,12:heads,13:links,15:centres[0]})
+  const gathering=bind(gather,{10:blocks,11:census,12:heads,13:links,14:contacts,15:centres[0]})
+  const relaxing=centres.map((from,i)=>bind(relax,{10:blocks,11:census,14:contacts,15:from,16:centres[1-i]}))
+  const settling=bind(settle,{1:uniform,10:blocks,11:census,15:centres[0],17:drift})
   const lighting=bind(transport,{0:net.uniform,1:uniform,4:cells,5:field})
   const casting=bind(cast,{1:uniform})
   const studio=bind(backdrop,{1:uniform})
   const surface=bind(render,{1:uniform,6:field,7:sampler,8:shadow,9:comparison})
-  let depth,color,yaw=0,pitch=0,zoom=1,elapsed=0,last
+  let depth,color,yaw=0,pitch=0,zoom=1,elapsed=0,last,simulated
+  function separate(encoder,rounds){
+    const run=(pass,pipeline,group,count)=>{
+      pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(count)
+    }
+    encoder.clearBuffer(census)
+    for(let round=0;round<rounds;round++){
+      encoder.clearBuffer(heads)
+      const pass=encoder.beginComputePass()
+      if(!round)run(pass,survey,surveying,N/128)
+      run(pass,link,linking,blockLimit/64)
+      run(pass,gather,gathering,blockLimit/64)
+      for(let i=0;i<relaxations;i++)run(pass,relax,relaxing[i%2],blockLimit/64)
+      if(round===rounds-1)run(pass,settle,settling,blockLimit/64)
+      pass.end()
+    }
+  }
   function draw(t){
     if(stopped)return
     const scale=Math.min(devicePixelRatio,1920/innerWidth,1920/innerHeight)
@@ -77,12 +107,16 @@ async function start(){
     const sunRight=[cos(key),0,-sin(key)]
     const sunUp=[-sin(key)*.785,.62,-cos(key)*.785]
     const extent=Math.min(15,Math.max(4,distance*Math.max(.95,.5*w/h)))
+    const step=t-simulated
+    const continuing=step>=0&&step<.25
+    simulated=t
     device.queue.writeBuffer(uniform,0,new Float32Array([...eye,t,
       cos(angle),0,-sin(angle),.41*w/h,-sin(angle)*sin(tilt),cos(tilt),-cos(angle)*sin(tilt),.41,
-      ...back.map(x=>-x),h/.82,...sun,(t+2)/5,...sunRight,extent,...sunUp,0,...focus,0]))
+      ...back.map(x=>-x),h/.82,...sun,(t+2)/5,...sunRight,extent,...sunUp,continuing?step:-1,...focus,0]))
     device.queue.writeBuffer(commands,0,args)
     const encoder=device.createCommandEncoder()
     encoder.clearBuffer(cells)
+    separate(encoder,continuing?1:8)
     const pre=encoder.beginComputePass()
     pre.setPipeline(pour);pre.setBindGroup(0,sim);pre.dispatchWorkgroups(N/128)
     pre.setPipeline(transport);pre.setBindGroup(0,lighting);pre.dispatchWorkgroups(...grid.map(n=>n/4))

@@ -1,16 +1,18 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" href="data:,">
 <title>Relic · Mech impact</title>
 <style>
 body{margin:0;background:#101114;color:white;font:18px system-ui;display:grid;place-items:center;height:100dvh}
 canvas{width:100%;height:100%;position:absolute;touch-action:none}
-output{z-index:1}
-nav{position:fixed;bottom:max(20px,env(safe-area-inset-bottom));padding:9px 14px;background:#111b;border-radius:24px;color:white}
-nav:not([hidden]){display:flex;gap:10px;align-items:center}
-button{font:500 14px system-ui;color:inherit;border:none;background:none;cursor:pointer;min-width:54px;padding:5px 0}
-input{width:min(45vw,320px);accent-color:white;cursor:ew-resize}
+output{z-index:1;padding:24px;text-align:center}
+nav{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));box-sizing:border-box;max-width:calc(100% - 32px);padding:0 18px 0 6px;background:#111b;border-radius:24px;color:white}
+nav:not([hidden]){display:flex;gap:2px;align-items:center}
+button{font:500 14px system-ui;color:inherit;border:none;background:none;cursor:pointer;min-width:64px;height:44px;padding:0;touch-action:manipulation}
+input{width:320px;min-width:0;height:44px;margin:0 0 0 6px;accent-color:white;cursor:ew-resize}
+:focus-visible{outline:2px solid white;outline-offset:-4px;border-radius:24px}
 </style>
 <canvas aria-label="Armored mech striking a glass and concrete tower"></canvas><output></output>
 <nav aria-label="Playback"><button id="replay">Replay</button><button id="play">Pause</button><input type="range" min="0" max="5" step="0.001" value="0" aria-label="Time in seconds"></nav>

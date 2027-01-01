@@ -43,40 +43,177 @@ fn hash(p:vec2f)->f32 {
  let c=mix(vec3f(.17,.29,.31),vec3f(.035,.081,.112),smoothstep(.0,1.65,r));
  return vec4f(c*(.41+.59*light)+.018*(hash(s.clip.xy)-.5),1.);
 }
+// Value noise in [-.5,.5] with its analytic gradient in yz.
+fn pulp(p:vec2f)->vec3f {
+ let cell=floor(p);
+ let f=p-cell;
+ let u=f*f*(3.-2.*f);
+ let du=6.*f*(1.-f);
+ let a=hash(cell);
+ let b=hash(cell+vec2f(1.,0.))-a;
+ let c=hash(cell+vec2f(0.,1.))-a;
+ let d=hash(cell+1.)-a-b-c;
+ return vec3f(a+b*u.x+c*u.y+d*u.x*u.y-.5,du*(vec2f(b,c)+d*u.yx));
+}
+// Sheet position and its screen derivatives, in the units of the folded mesh.
+struct Footprint { at:vec2f, dx:vec2f, dy:vec2f }
+// One layer of fibers. Each layer fades before its cells shrink below a pixel.
+// Returns the value and a slope normalized to the steep direction.
+fn fibers(q:Footprint,along:vec2f,rate:vec2f)->vec3f {
+ let turn=mat2x2f(along.x,-along.y,along.y,along.x);
+ let dx=turn*q.dx;
+ let dy=turn*q.dy;
+ let span=rate*sqrt(dx*dx+dy*dy);
+ let keep=1.-smoothstep(vec2f(.35),vec2f(1.),span);
+ let n=pulp(turn*q.at*rate);
+ return vec3f(n.x,(n.yz*rate/rate.y)*turn)*keep.x*keep.y;
+}
+// Slope in xy and worn fiber in z, at signed distance d from a fold line.
+// Widening to the pixel footprint while dimming conserves the line's weight.
+fn crease(q:Footprint,d:f32,across:vec2f,strength:f32)->vec3f {
+ let pixel=vec2f(dot(across,q.dx),dot(across,q.dy));
+ let core=.0045*.0045;
+ let width2=core+.5*dot(pixel,pixel);
+ let x=d/sqrt(width2);
+ let bell=exp(-x*x)*strength*core/width2;
+ return vec3f(across*2.33*x*bell,bell);
+}
+fn creases(q:Footprint)->vec3f {
+ let p=q.at;
+ if(view.classic>.5){
+   let side=select(vec2f(-1.),vec2f(1.),p>=vec2f(0.));
+   let m=abs(p);
+   let keel=normalize(vec2f(1.,.158384));
+   let wing=normalize(vec2f(1.,.531709));
+   let ear=normalize(vec2f(1.,-1.52));
+   return crease(q,p.x,vec2f(1.,0.),1.)
+     +crease(q,p.y,vec2f(0.,1.),.5)
+     +crease(q,dot(vec2f(m.x,p.y-1.),keel),keel*vec2f(side.x,1.),.45)
+     +crease(q,dot(vec2f(m.x,p.y-1.),wing),wing*vec2f(side.x,1.),.45)
+     +crease(q,dot(m-vec2f(.105,0.),ear),ear*side,.35)
+     +crease(q,m.y-.51,vec2f(0.,side.y),.35);
+ }
+ // Butterfly folds lie every 22.5 degrees. Lotus pleats split each of them.
+ let sector=.19634954;
+ let k=round(atan2(p.y,p.x)/sector);
+ let across=vec2f(-sin(k*sector),cos(k*sector));
+ let odd=abs(k)%2.;
+ let spine=abs(abs(k)-8.)<.5;
+ let strength=select(mix(.5,.25,odd),1.,spine);
+ return crease(q,dot(p,across),across,strength)*smoothstep(.05,.15,length(p));
+}
+// Compression in sheet units. The reverse face sees a raised rib.
+fn dent(q:Footprint,front:bool)->f32 {
+ let h=saturate(creases(q).z);
+ return select(1.-h,h,front);
+}
+fn paperHit(q:Footprint,v:vec3f,l:vec3f,front:bool)->vec3f {
+ let depth=.00147;
+ let weight=smoothstep(.22,.8,depth*view.zoom)*smoothstep(.08,.22,v.z);
+ let slide=-v.xy*depth/max(v.z,.22);
+ var probe=q;
+ var lo=0.;
+ var hi=1.;
+ for(var i=1;i<=8;i++){
+  let t=f32(i)/8.;
+  probe.at=q.at+t*slide;
+  if(t>=dent(probe,front)){hi=t;break;}
+  lo=t;
+ }
+ for(var i=0;i<3;i++){
+  let mid=.5*(lo+hi);
+  probe.at=q.at+mid*slide;
+  if(mid>=dent(probe,front)){hi=mid;}else{lo=mid;}
+ }
+ let hit=q.at+slide*hi;
+ var block=0.;
+ if(l.z>0.){
+  for(var i=1;i<=5;i++){
+   let rise=hi*f32(i)/5.;
+   probe.at=hit+l.xy*depth*rise/max(l.z,.08);
+   block=max(block,hi-rise-dent(probe,front));
+  }
+ }
+ let blend=weight*smoothstep(.0001,.015,creases(q).z);
+ return vec3f(mix(q.at,hit,blend),1.-blend*smoothstep(.025,.16,block));
+}
 @fragment fn paper(s:Surface,@builtin(front_facing) front:bool)->@location(0) vec4f {
- var n=normalize(cross(dpdy(s.world),dpdx(s.world)));
+ let wx=dpdx(s.world);
+ let wy=dpdy(s.world);
+ let ux=dpdx(s.uv);
+ let uy=dpdy(s.uv);
+ var n=normalize(cross(wy,wx));
  if(n.z<0.){ n= -n; }
+ let coord=vec2f(s.uv.x+s.uv.y-1.,s.uv.y-s.uv.x);
+ var q=Footprint(coord,vec2f(ux.x+ux.y,ux.y-ux.x),vec2f(uy.x+uy.y,uy.y-uy.x));
+ let area=q.dx.x*q.dy.y-q.dx.y*q.dy.x;
+ let tx=(wx*q.dy.y-wy*q.dx.y)/area;
+ let ty=(wy*q.dx.x-wx*q.dy.x)/area;
+ let lightDir=normalize(sun);
+ var visibility=1.;
+ // Skip flat paper and fade before the crease becomes subpixel.
+ if(view.zoom*.00147>.22 && n.z>.08 && creases(q).z>.0001){
+  let local=transpose(mat3x3f(tx,ty,n));
+  let hit=paperHit(q,local[2],local*lightDir,front);
+  q.at=hit.xy;
+  visibility=hit.z;
+ }
+ let laid=fibers(q,vec2f(.956,.292),vec2f(20.,230.));
+ let crossed=fibers(q,vec2f(.559,-.829),vec2f(34.,310.));
+ let grain=fibers(q,vec2f(.788,.616),vec2f(430.));
+ let cloud=fibers(q,vec2f(1.,0.),vec2f(24.));
+ let fold=creases(q);
+ // Folding is rigid, so sheet axes map to unit tangents. A bump raised on the
+ // front reads as a dent from the back.
+ let slope=.075*laid.yz+.055*crossed.yz+.05*grain.yz+.28*fold.xy;
+ let tilt=tx*slope.x+ty*slope.y;
+ n=normalize(n-select(-tilt,tilt,front));
  let sunDot=dot(n,normalize(sun));
- let lit=shadow(s.world,.0013,.00065);
- let grain=hash(floor(s.uv*1200.))-.5;
- let fiber=hash(floor(vec2f(s.uv.x+s.uv.y*.24,s.uv.y)*vec2f(140.,1900.)))-.5;
+ let lit=shadow(s.world,.0013,.00065)*visibility;
  let edge=min(s.uv,1.-s.uv);
- let rim=1.-smoothstep(.0004,.002,min(edge.x,edge.y));
+ let inset=min(edge.x,edge.y);
+ let pixel=.5*sqrt(max(dot(ux,ux),dot(uy,uy)));
+ let rim=1.-smoothstep(.0012-max(.0008,pixel),.0012+max(.0008,pixel),inset);
  var base=select(vec3f(1.,.88,.66),vec3f(.99,.425,.18),front);
  // Ink is printed on the front of the sheet. The tip folds up to form the face.
- let coord=vec2f(s.uv.x+s.uv.y-1.,s.uv.y-s.uv.x);
  let corners=vec2f(min(abs(coord.x),abs(coord.y)),.61-max(abs(coord.x),abs(coord.y)));
  let xy=select(corners,vec2f(abs(coord.x),coord.y+.61),view.classic>0.5);
  let eye=xy-vec2f(.174,-.058);
  let line=abs(eye.y-.021+9.*eye.x*eye.x)-.007;
  let smile=max(line,abs(eye.x)-.052);
  let nose=max(abs(xy.y+.174)-.017,xy.x-.019-(xy.y+.174)*.82);
- let ink=1.-smoothstep(-.002,.002,min(nose,smile));
+ let blur=max(.002,1.4142*pixel);
+ let ink=1.-smoothstep(-blur,blur,min(nose,smile));
  if(front && view.classic>0.5){base=mix(base,vec3f(.16,.068,.055),ink);}
+ var foil=0.;
  if(front && view.classic<0.5){
    let uv=s.uv-.5;
    let r=length(uv)*1.4142;
    let dye=mix(vec3f(.53,.085,.17),vec3f(1.,.35,.16),smoothstep(.08,.76,r));
    base=mix(dye,vec3f(1.,.76,.34),smoothstep(.65,1.,r));
-   let inset=min(edge.x,edge.y);
-   let foil=1.-smoothstep(.0012,.003,abs(inset-.037));
+   let soft=max(.0009,pixel);
+   foil=1.-smoothstep(.0021-soft,.0021+soft,abs(inset-.037));
    base=mix(base,vec3f(1.,.866,.54),foil*.86);
    base=mix(base,vec3f(1.,.875,.55),ink*.92);
  }
- let light=.52+.58*max(0.,sunDot)*(.15+.85*lit)+.10*n.y;
- // A faint compressed ridge remains visible when the plane opens flat.
- let spine=s.uv.x+s.uv.y-1.;
- let ridge=clamp(spine*240.,-1.,1.)*(1.-smoothstep(.001,.009,abs(spine)));
- let color=.048*ridge+base*light*(.98+.11*s.world.y-.065*s.world.x)+(.065*grain+.038*fiber+.14*rim)+vec3f(.01,.026,.05)*(1.-lit);
+ // Orthographic eye. Rough pulp scatters broadly, metallic trim reflects a tinted key.
+ let halfDir=normalize(lightDir+vec3f(0.,0.,1.));
+ let nl=saturate(sunDot);
+ let nv=max(.001,n.z);
+ let nh=saturate(dot(n,halfDir));
+ let rough=mix(clamp(.72+.1*laid.x+.08*fold.z,.6,.9),.34,foil);
+ let a2=rough*rough*rough*rough;
+ let den=nh*nh*(a2-1.)+1.;
+ let ggx=a2/(3.141593*den*den);
+ let smith=.5/max(.001,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
+ let f0=mix(vec3f(.04),vec3f(.94,.69,.29),foil);
+ let fresnel=f0+(1.-f0)*pow(1.-halfDir.z,5.);
+ let key=lit*nl;
+ let light=(.52+.10*n.y+.58*key*(1.-fresnel))*(1.-foil);
+ let reflected=reflect(vec3f(0.,0.,-1.),n);
+ let fill=foil*f0*(.63+.36*reflected.y+.15*reflected.z)*(.55+.45*lit);
+ let diffuse=base*light*(.98+.11*s.world.y-.065*s.world.x);
+ let detail=.05*grain.x+.034*laid.x+.026*crossed.x+.022*cloud.x+.022*fold.z+.14*rim;
+ let color=diffuse+fill+1.82*key*ggx*smith*fresnel+detail+vec3f(.01,.026,.05)*(1.-lit);
  return vec4f(color,1.);
 }

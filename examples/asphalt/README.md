@@ -9,7 +9,7 @@ The example includes the models, shader and fleet. Playback needs no build.
 1. Switch to ¼× and watch the approaching car displace two streams of water.
    Drag near the headlights to steer within the lane. On the focused road
    the left and right arrow keys steer too. Touch the foreground to stir it.
-2. Pause and use the car menu to compare the
+2. Pause and choose a **Car** in Controls to compare the
    first approaching car at the same instant. The other cars rotate through
    the remaining body styles. Use `?car=saloon&seed=221` to repeat a setup.
 3. Switch between Street, Water depth, Flow and Road relief.
@@ -24,7 +24,7 @@ The example includes the models, shader and fleet. Playback needs no build.
 ## Inspect the five new bodies
 
 Open the [turntable](http://127.0.0.1:17907/examples/asphalt/?car=aero&view=turntable&seed=221)
-or select **Turntable** in the view menu. Drag to rotate. With the canvas
+or select **Turntable** under **View** in Controls. Drag to rotate. With the canvas
 focused, nine right-arrow presses turn the initial 45° view to the side.
 Changing cars keeps the angle and scale fixed. Switch back to Street to
 see the same geometry in traffic. The default is Aero sedan. Fastback,
@@ -58,7 +58,7 @@ lights belong to traffic. The city stays on. Switch to **Numerical** for
 the slower fog reference. Fog changes the air immediately. Rain changes
 both the streaks and the amount of water on the street.
 
-For a moving shot, choose **Cinematic 180°**, open **Camera & effects**,
+For a moving shot, choose **Cinematic 180°**, open **Controls**,
 enable **Camera dolly**, choose **Rack car to puddle**, set Bloom to 0.23
 and press Replay. The camera travels 1.35 m. Focus follows the headlamp,
 moves to the road where its reflection lands, then returns to the next car.
@@ -77,6 +77,13 @@ height contributes to the roadbed, and its slope and roughness break up
 the reflections. `pavement()` blends three randomly shifted copies so the
 2.13 m patch does not repeat down the road. The learned surface is synthetic. It is shared with Glaze
 and has not been fitted to a road scan.
+
+At startup, a compute pass adds angular stones, pores and cracks to a
+4096 × 4096 patch fixed in world space. Its seven mip levels use about
+85 MiB of GPU memory. Near the camera, the shader traces through that
+height field until it meets stone or the local water level. It checks
+the strongest nearby light for shadows cast by the stones. The extra
+relief fades between 3 and 6 metres from the camera.
 
 Water runs in two WebGPU compute passes per 1/90 second tick. Each of the
 384 × 640 cells spans two centimetres. The first pass updates four outgoing
@@ -133,7 +140,7 @@ reflection slides on the road. For that, compare the mirrored camera,
 surface slopes and tire contact at matching simulation ticks.
 
 The [WebGPU measurements](../../web/field-performance.md) cover a
-separate cost. The road relief is evaluated once during startup.
+separate cost. They exclude the per-frame parallax and shadow traces.
 
 ## Rebuild the assets
 

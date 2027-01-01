@@ -281,6 +281,13 @@ async function start(){
   const plane=width=>gpu.createTexture({size:[width,width],format:'rgba16float',
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING}).createView()
   const bed=plane(1024),canopy=plane(256)
+  // One repeating 2 × 2 slab atlas. Only the final material needs mip levels.
+  const stoneMap=gpu.createTexture({size:[1024,1024],format:'rgba16float',mipLevelCount:11,
+    usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING})
+  const level=baseMipLevel=>stoneMap.createView({baseMipLevel,mipLevelCount:1})
+  const relief=stoneMap.createView()
+  const stoneFilter=gpu.createSampler({minFilter:'linear',magFilter:'linear',mipmapFilter:'linear',
+    addressModeU:'repeat',addressModeV:'repeat'})
   const limit=160000,candidates=768*768+49152*4
   const tufts=buf(limit*48),lit=buf(limit*48)
   const draws=buf(36,storage|GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_SRC)
@@ -296,8 +303,16 @@ async function start(){
   queue.writeBuffer(draws.buffer,0,new Uint32Array([leaves.length,0,0,0,0,0,1,1,0]))
   {
     const enc=gpu.createCommandEncoder()
-    for(const [pipe,group,x,y] of [[plant,bindOnly(plant,{12:bed}),128,128],
-      [sow,bindOnly(sow,{9:linear,13:bed,16:tufts,17:draws}),64,candidates/4096]]){
+    const heights=plane(1024)
+    const cut=compute('cutStone'),finish=compute('finishStone'),reduce=compute('reduceStone')
+    const bake=[[cut,bindOnly(cut,{22:heights}),128,128],
+      [finish,bindOnly(finish,{22:level(0),23:heights}),128,128]]
+    for(let i=1;i<stoneMap.mipLevelCount;i++){
+      const groups=Math.ceil((stoneMap.width>>i)/8)
+      bake.push([reduce,bindOnly(reduce,{22:level(i),23:level(i-1)}),groups,groups])
+    }
+    for(const [pipe,group,x,y] of [...bake,[plant,bindOnly(plant,{12:bed}),128,128],
+      [sow,bindOnly(sow,{9:linear,13:bed,16:tufts,17:draws,24:relief,25:stoneFilter}),64,candidates/4096]]){
       const pass=enc.beginComputePass()
       pass.setPipeline(pipe);pass.setBindGroup(0,group);pass.dispatchWorkgroups(x,y);pass.end()
     }
@@ -305,7 +320,7 @@ async function start(){
     enc.copyBufferToBuffer(draws.buffer,20,sown.buffer,4,12)
     queue.submit([enc.finish()])
   }
-  const sceneGroups=waves.map(src=>bind(screen,{1:src,7:light,8:lut,9:linear,10:periodic,13:bed,15:canopy}))
+  const sceneGroups=waves.map(src=>bind(screen,{1:src,7:light,8:lut,9:linear,10:periodic,13:bed,15:canopy,24:relief,25:stoneFilter}))
   let msaa,depth
   const ids=[]
   for(let y=0;y<196;y++)for(let x=0;x<196;x++){

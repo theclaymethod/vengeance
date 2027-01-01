@@ -39,7 +39,7 @@ export function sign(name, field, ink, finish, asleep = false) {
 }
 export const tube = (ink, field = 'cream', mode = 0, asleep = false) =>
   (index(fieldNames, field) | (index(inkNames, ink) << 4) | (mode << 7) | (+asleep << 30)) >>> 0
-export const lantern = (red) => (3 << 4) | index(fieldNames, red ? 'brick' : 'butter')
+export const lantern = (paper) => (3 << 4) | index(fieldNames, paper)
 const BULBS = 1, PAINT = 2
 
 // The shader draws a different room for each trade.
@@ -104,7 +104,7 @@ export function dress({ out, box, stand }) {
       box(x + side * 0.3, 3.2, z, 0.62, 0.12, span, TIMBER, 40)
       box(x + side * 0.24, 2.76, z, 0.05, 0.78, span * 0.62, CANVAS, seed)
       for (const k of [-1.5, -0.5, 0.5, 1.5]) {
-        box(x + side * 0.56, 2.84, z + k * span * 0.2, 0.3, 0.46, 0.3, TUBE, tube('amber', 'brick'))
+        box(x + side * 0.56, 2.84, z + k * span * 0.2, 0.3, 0.46, 0.3, CANVAS, lantern('brick'))
       }
       return
     }

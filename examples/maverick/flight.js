@@ -1,4 +1,5 @@
-import { fight, patrol, trigger, geometry } from './combat.js'
+import { alarm, fight, patrol, relocate, trigger, geometry } from './combat.js'
+import { createCover } from './cover.js'
 import { sight } from './hud.js'
 import { createEngine } from './audio.js'
 import { hornet } from './hornet.js'
@@ -8,6 +9,7 @@ const canvas = document.querySelector('canvas'),
   hud = document.querySelector('output')
 const LOOP = 2000 * Math.PI,
   MISSION = LOOP / 3,
+  BANK_START = 980,
   ROWS = 431,
   COLUMNS = 481,
   MAP = [2048, 3072],
@@ -49,6 +51,7 @@ const heading = (yaw, pitch) => [
 ]
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
+const keyboard = matchMedia('(hover: hover) and (pointer: fine)')
 let yoke = null
 const keys = new Set(),
   pointers = new Map()
@@ -64,6 +67,7 @@ const wake = new Float32Array(64 * 4)
 const S = {}
 let stick = [0, 0],
   ground = () => 0,
+  cover,
   engine,
   muted = false
 
@@ -109,6 +113,11 @@ function reset(at = 40) {
     recovering: false,
     warning: false,
     impact: false,
+    downed: false,
+    deck: 0,
+    wet: 0,
+    dew: 0,
+    gust: [0, 0],
     surf: [0, 0, 0, 0],
     trails: emitters.map(() => []),
     boom: null,
@@ -205,7 +214,7 @@ function fly(dt, axis, ease) {
   // angle limits or horizon reference is needed to go over the top.
   const turn = (-r[1] * 9.81) / (S.speed * Math.max(0.32, u[1]))
   let delta = add(
-    u.map((v) => v * S.pitchRate),
+    u.map((v) => v * (S.pitchRate + S.gust[1])),
     r,
     S.yawRate,
   )
@@ -218,7 +227,7 @@ function fly(dt, axis, ease) {
     (rescue * 102) / S.speed,
   )
   S.direction = unit(add(f, delta, dt))
-  S.right = reject(rotate(r, u, -S.rollRate * dt), S.direction)
+  S.right = reject(rotate(r, u, -(S.rollRate + S.gust[0]) * dt), S.direction)
   const load = u[1] + (dot(delta, u) * S.speed) / 9.81
   S.g += (load - S.g) * ease(6)
   S.aoa +=
@@ -251,6 +260,16 @@ function step(dt) {
     (S.tour && leg > 700 && leg < 1570)
   S.boost += (Number(burn) - S.boost) * ease(burn ? 10 : 5)
   const start = [S.x, S.y, S.z]
+  S.still = calm.matches
+  // The deck closes over the lane once the player has control.
+  S.deck += (Number(!S.tour) - S.deck) * ease(0.45)
+  S.wet += (cover.immersion(start, S.time, S.deck) - S.wet) * ease(7)
+  S.dew += (S.wet - S.dew) * ease(S.wet > S.dew ? 5 : 0.45)
+  const rough = S.still || S.tour ? 0 : S.wet
+  S.gust = [
+    rough * (Math.sin(S.time * 5.3) * 0.13 + Math.sin(S.time * 8.9 + 1) * 0.08),
+    rough * (Math.sin(S.time * 6.7 + 2) * 0.011 + Math.sin(S.time * 11.3) * 0.006),
+  ]
   if (S.tour) {
     S.speed += (125 + 186 * S.throttle + S.boost * 95 - S.speed) * ease(1.8)
     S.z += S.speed * S.direction[2] * dt
@@ -291,14 +310,18 @@ function step(dt) {
     let p = [S.x, S.y, S.z]
     p = add(add(add(p, right, e.at[0]), up, e.at[1]), forward, e.at[2])
     const strength = e.lex
-      ? clamp((S.g - 3) * 0.045, 0, 0.2)
-      : clamp(0.08 + (S.g - 1) * 0.055 + Math.abs(S.roll) * 0.1, 0, 0.46)
+      ? clamp((S.g - 3 + S.dew * 2.2) * (0.045 + S.dew * 0.07), 0, 0.2 + S.dew * 0.25)
+      : clamp(
+          0.08 + (S.g - 1) * 0.055 + Math.abs(S.roll) * 0.1 + S.dew * 0.34,
+          0,
+          0.46 + S.dew * 0.3,
+        )
     S.trails[i].unshift({ p, strength })
     S.trails[i].length = Math.min(S.trails[i].length, TRAIL)
   })
 
   const still = calm.matches
-  spring(S.pull, S.boost, 60, still ? 15.5 : 8.4, dt)
+  spring(S.pull, S.boost + (still ? 0 : (S.combat?.punched ?? 0) * 0.5), 60, still ? 15.5 : 8.4, dt)
   spring(S.kick, S.boost, 80, still ? 18 : 9.6, dt)
   // Transport the camera frame through vertical flight. A weak horizon
   // spring levels it afterwards, without flipping at the poles.
@@ -318,16 +341,8 @@ function step(dt) {
   S.cameraRight = rotate(side, top, levelRate * dt)
   if (S.combat) {
     const base = Math.floor(S.z / MISSION) * MISSION
-    if (base !== S.combat.base) {
-      const next = patrol(base, path)
-      Object.assign(S.combat, {
-        base,
-        targets: next.targets,
-        target: null,
-        lock: 0,
-      })
-    }
-    fight(S, dt, keys.has('Space'), ground)
+    if (base !== S.combat.base) relocate(S, base, path)
+    fight(S, dt, keys.has('Space'), { ground, cover, path, period: MISSION })
   }
   engine?.set(S.impact ? { throttle: 0, speed: 0, boost: 0 } : S)
 }
@@ -353,8 +368,13 @@ function view(aspect) {
   } else {
     right = S.cameraRight
     up = cross(S.boom, right)
-    position = add(jet, S.boom, -(20 + 4.8 * S.pull[0]))
-    position = add(add(position, up, 4.5), right, -2.4)
+    const narrow = clamp(0.7 / aspect, 1, 1.6)
+    position = add(jet, S.boom, -(20 + 4.8 * S.pull[0]) * narrow)
+    position = add(
+      add(position, up, 4.5 * narrow),
+      right,
+      aspect < 1 ? 0 : -2.4,
+    )
     position[1] = Math.max(position[1], ground(position[0], position[2]) + 4, 5)
     const lead = add(S.direction, S.boom, -1)
     const aim = add(add(jet, lead, 5), up, 3)
@@ -426,7 +446,11 @@ function ribbons(out, eye) {
     }
   })
   // Condensation over the wings under load.
-  const load = clamp((S.g - 3) * 0.07, 0, 0.25)
+  const load = clamp(
+    (S.g - 3 + S.dew * 1.9) * (0.07 + S.dew * 0.05),
+    0,
+    0.25 + S.dew * 0.12,
+  )
   if (load > 0 && !S.impact) {
     const [right, up, forward] = basis()
     const jet = [S.x, S.y, S.z]
@@ -473,6 +497,13 @@ launch.onclick = () => {
   trigger(S, 'KeyM')
   launch.blur()
 }
+const flares = document.querySelector('#flares')
+if (flares)
+  flares.onclick = () => {
+    sound()
+    trigger(S, 'KeyX')
+    flares.blur()
+  }
 const pilot = document.querySelector('#pilot')
 const safety = document.querySelector('#safety')
 const warning = document.querySelector('strong')
@@ -618,6 +649,7 @@ async function start() {
     device.createTexture({ size, format, usage, ...extra })
   const SAMPLED = GPUTextureUsage.TEXTURE_BINDING
   const TARGET = GPUTextureUsage.RENDER_ATTACHMENT
+  const TRANSIENT = TARGET | (GPUTextureUsage.TRANSIENT_ATTACHMENT ?? 0)
   const BAKED = SAMPLED | GPUTextureUsage.STORAGE_BINDING
   const surfaceMap = texture(MAP, 'rgba16float', BAKED, { mipLevelCount: 6 })
   const lightMap = texture(MAP, 'rgba8unorm', BAKED, { mipLevelCount: 6 })
@@ -625,6 +657,9 @@ async function start() {
     mipLevelCount: 9,
   })
   const gravel = texture([1024, 1024], 'rgba8unorm', BAKED, {
+    mipLevelCount: 9,
+  })
+  const strata = texture([1024, 1024], 'rgba8unorm', BAKED, {
     mipLevelCount: 9,
   })
   const heights = device.createBuffer({
@@ -671,11 +706,13 @@ async function start() {
     )
     run('grain', { 3: level(detail, 0) }, [1024, 1024])
     run('talus', { 3: level(gravel, 0) }, [1024, 1024])
+    run('strata', { 3: level(strata, 0) }, [1024, 1024])
     for (const [t, entry, binding] of [
       [surfaceMap, 'halveFloat', 5],
       [lightMap, 'halveByte', 6],
       [detail, 'halveByte', 6],
       [gravel, 'halveByte', 6],
+      [strata, 'halveByte', 6],
     ])
       for (let i = 1; i < t.mipLevelCount; i++)
         run(entry, { 4: level(t, i - 1), [binding]: level(t, i) }, [
@@ -704,12 +741,14 @@ async function start() {
     { dimension: '3d' },
   )
   let seed = 187
+  const vapourNoise = Uint8Array.from(
+    { length: 128 ** 3 },
+    () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24,
+  )
+  cover = createCover(vapourNoise, { period: MISSION, start: BANK_START, path })
   device.queue.writeTexture(
     { texture: noise },
-    Uint8Array.from(
-      { length: 128 ** 3 },
-      () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24,
-    ),
+    vapourNoise,
     { bytesPerRow: 128, rowsPerImage: 128 },
     [128, 128, 128],
   )
@@ -732,7 +771,7 @@ async function start() {
   const edge = device.createSampler(linear)
   const compare = device.createSampler({ ...linear, compare: 'less-equal' })
 
-  const params = new Float32Array(44 + 64 * 4 + 36)
+  const params = new Float32Array(44 + 64 * 4 + 36 + 4)
   const uniform = buffer(params, GPUBufferUsage.UNIFORM)
   const particles = new Float32Array(4096 * 6 * 9)
   const contacts = buffer(particles, GPUBufferUsage.VERTEX)
@@ -979,10 +1018,10 @@ async function start() {
       return t.createView()
     }
     T = {
-      worldColor: make(HDR, 1, 4, TARGET),
+      worldColor: make(HDR, 1, 4, TRANSIENT),
       worldDepth: make('depth32float', 1, 4),
       world: make(HDR),
-      jetColor: make(HDR, 1, 4, TARGET),
+      jetColor: make(HDR, 1, 4, TRANSIENT),
       jetDepth: make('depth32float', 1, 4),
       jet: make(HDR),
       total: make(HDR, 3),
@@ -1017,6 +1056,7 @@ async function start() {
         6: T.shadow,
         7: compare,
         8: gravel.createView(),
+        9: strata.createView(),
       }),
       jet: group(P.jet, {
         0: frame,
@@ -1043,6 +1083,7 @@ async function start() {
         4: T.near,
         5: T.jet,
         6: T.jetDepth,
+        10: T.worldDepth,
         8: maps[3],
         9: repeat,
       }),
@@ -1097,7 +1138,7 @@ async function start() {
       ...S.surf,
       ...V.vanishing,
       MISSION,
-      980,
+      BANK_START,
     ])
     params.set(wake, 44)
     for (const [i, offset] of [825, 1090, 1400].entries()) {
@@ -1106,12 +1147,15 @@ async function start() {
         r = unit(cross(vertical, f))
       params.set([path(z), profile(z), z, i, ...f, 0, ...r, 0], 300 + i * 12)
     }
+    params.set([S.dew, S.deck, S.combat.struck ?? 0, 0], 336)
     const [hulls, plumes] = geometry(S.combat, V, particles)
     device.queue.writeBuffer(contacts, 0, particles, 0, (hulls + plumes) * 9)
     const bandits = formation(S.combat.targets, poses)
     device.queue.writeBuffer(poseBuffer, 0, poses)
     sight(S, V, canvas.width, canvas.height, path, profile, ground)
     launch.disabled = S.combat.lock < 1 || S.combat.cooldown > 0 || S.impact
+    if (flares)
+      flares.disabled = S.combat.flare > 0 || S.combat.flares < 1 || S.impact
     device.queue.writeBuffer(uniform, 0, params)
     const count = ribbons(vapour, V.position)
     device.queue.writeBuffer(vapourBuffer, 0, vapour)
@@ -1234,25 +1278,29 @@ async function start() {
     hud.value =
       Math.round(S.speed * 1.944) +
       ' KT     ' +
-      Math.round(S.y * 3.281) +
-      ' FT     ' +
       S.g.toFixed(1) +
       ' G   ' +
-      (S.boost > 0.5 ? 'AB' : Math.round(S.throttle * 100) + '%')
+      (S.boost > 0.5 ? 'AB' : Math.round(S.throttle * 100) + '%') +
+      (S.combat.hull < 1 ? '   HULL ' + Math.round(S.combat.hull * 100) + '%' : '')
+    const key = (name) => (keyboard.matches ? ` [${name}]` : '')
     label(
       pilot,
-      S.impact ? 'Restart [R]' : S.auto ? 'Autopilot [P]' : 'Free flight [P]',
+      S.impact
+        ? 'Restart' + key('R')
+        : (S.auto ? 'Autopilot' : 'Free flight') + key('P'),
     )
-    label(safety, 'GCAS ' + (S.gcas ? 'on' : 'off') + ' [G]')
+    label(safety, 'GCAS ' + (S.gcas ? 'on' : 'off') + key('G'))
+    label(launch, 'Missile' + key('M'))
+    if (flares) label(flares, 'Flares ' + S.combat.flares + key('X'))
     label(
       warning,
       S.impact
-        ? 'Impact · Restart [R]'
+        ? (S.downed ? 'Shot down' : 'Impact') + ' · Restart' + key('R')
         : S.recovery > 0.08
           ? 'GCAS · Pull up'
           : S.warning
             ? 'Terrain · Pull up'
-            : '',
+            : alarm(S, key('X')),
     )
   }
 

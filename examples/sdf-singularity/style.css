@@ -1,5 +1,8 @@
 :root {
   --edge: clamp(16px, 2vw, 28px);
+  --top: max(var(--edge), env(safe-area-inset-top));
+  --left: max(var(--edge), env(safe-area-inset-left));
+  --right: max(var(--edge), env(safe-area-inset-right));
   --accent: #ffdaab;
   color-scheme: dark;
   font: 500 14px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -19,13 +22,13 @@ header, .camera, .times, .speed, footer, nav, aside {
 }
 header {
   inset: 0 0 auto;
-  padding: var(--edge) var(--edge) 90px;
+  padding: var(--top) var(--right) 90px var(--left);
   justify-content: end; gap: 6px; align-items: start;
   background: linear-gradient(#070b1085, transparent);
   pointer-events: none;
 }
 .camera {
-  top: var(--edge);
+  top: var(--top);
   gap: 8px;
   max-width: calc(100% - 2 * var(--edge));
   left: 50%;
@@ -57,7 +60,7 @@ header {
 #shutter { min-width: 106px }
 #shutter::after { content: ""; border: 4px solid transparent; border-top-color: currentColor; margin-top: 5px }
 #exposure {
-  inset: calc(var(--edge) + 54px) 0 auto;
+  inset: calc(var(--top) + 54px) 0 auto;
   margin: 0 auto;
   width: min(328px, calc(100% - 24px));
   background: #101722f5;
@@ -79,8 +82,8 @@ header {
 #exposure input[type=range] { margin: 0; width: 100%; min-width: 0; height: 44px; accent-color: var(--accent); touch-action: none }
 #exposure p { grid-column: 1 / -1; margin: 0; font-size: 13px }
 @media (max-width: 1220px) {
-  .camera { top: calc(var(--edge) + 70px) }
-  #exposure { top: calc(var(--edge) + 124px) }
+  .camera { top: calc(var(--top) + 70px) }
+  #exposure { top: calc(var(--top) + 124px) }
 }
 @media (max-width: 440px) {
   .sun, #shutter { padding: 0 10px; gap: 7px; font-size: 12px }
@@ -88,10 +91,9 @@ header {
   #sun { width: max(48px, 100vw - 262px) }
 }
 #bloomValue { color: var(--accent); font-variant-numeric: tabular-nums }
-#fps { font-weight: 450 }
-.times { top: calc(var(--edge) + 41px); left: var(--edge); gap: 16px; flex-wrap: wrap; max-width: 42vw; font-size: 13px }
+.times { top: calc(var(--top) + 41px); left: var(--left); gap: 16px; flex-wrap: wrap; max-width: 42vw; font-size: 13px }
 #split { color: var(--accent) }
-.speed { bottom: 26px; left: var(--edge); gap: 7px; align-items: baseline; font-size: 12px }
+.speed { bottom: 26px; left: var(--left); gap: 7px; align-items: baseline; font-size: 12px }
 #speed { font-size: 30px; letter-spacing: -.03em; font-weight: 600 }
 nav {
   left: 50%;
@@ -129,7 +131,7 @@ label input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%
 }
 button[aria-pressed=true], label:has(:checked), button.held { background: var(--accent); color: #23190f }
 button:focus-visible, label:has(:focus-visible) { outline: 2px solid white; outline-offset: 2px }
-footer { bottom: 36px; right: var(--edge); font-size: 13px }
+footer { bottom: 36px; right: var(--right); font-size: 13px }
 main:has(#pilot:checked) #keys,
 main:has(#drive:checked) #takeover,
 aside, #steer { display: none }
@@ -239,7 +241,7 @@ main:not(.open) :is(nav,.camera), main.open footer, main.finished #recenter { di
 header button { pointer-events: auto; background: #080e18a6 }
 #place { margin-right: auto; font-size: 26px; letter-spacing: -.03em }
 #power:not([hidden]) {
-  width: 154px; left: var(--edge); right: auto; top: auto; bottom: 76px;
+  width: 154px; left: var(--left); right: auto; top: auto; bottom: 76px;
   transform: none; font-size: 14px; padding-bottom: 6px;
   background: linear-gradient(#ff7146,#ff7146) left bottom / calc(100% * var(--heat)) 3px no-repeat,
     linear-gradient(#ffffff42,#ffffff42) left calc(100% - 6px) / 100% 4px no-repeat;
@@ -247,19 +249,22 @@ header button { pointer-events: auto; background: #080e18a6 }
 #drift { font: 600 15px system-ui; width: 68px }
 #boost { font: 600 16px system-ui; width: 82px }
 @media (max-width: 900px), (pointer: coarse) {
-  .speed { top: calc(var(--edge) + 44px); left: auto; right: var(--edge); bottom: auto }
+  .speed { top: calc(var(--top) + 48px); left: auto; right: var(--right); bottom: auto }
   #speed { font-size: 20px }
   .times { display: grid; grid-template-columns: auto auto; max-width: 66vw; gap: 3px 8px }
-  #world, #fps { display: none }
-  .camera { top: 120px }
-  #exposure { top: 170px }
+  #world { display: none }
+  .camera { top: calc(var(--top) + 100px) }
+  #exposure { top: calc(var(--top) + 150px) }
   #power:not([hidden]) { bottom: 82px; width: 112px }
   main.open :is(aside,#power,#steer) { display: none }
 }
 @media (pointer: coarse), (max-width: 680px) {
   aside { bottom: max(16px, env(safe-area-inset-bottom)) }
   #power:not([hidden]) { bottom: calc(62px + max(16px, env(safe-area-inset-bottom))) }
-  header button { padding: 0 10px; font-size: 13px }
+  header button, nav button, nav label { min-height: 44px }
+  header button { padding: 0 12px; font-size: 14px }
+  #exposure select, .angle, #shutterDegrees { min-height: 44px }
+  #exposure select, #shutterDegrees { font-size: 16px }
 }
 @media (orientation: landscape) and (max-height: 520px) {
   .camera { top: 6px }

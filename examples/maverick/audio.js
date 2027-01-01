@@ -1,3 +1,4 @@
+import { inbound } from './combat.js'
 // Turbine whine, core roar, afterburner thunder and airframe wind, all synthesized.
 export function createEngine(context) {
   const seconds = 3
@@ -47,6 +48,7 @@ export function createEngine(context) {
     return { source, out }
   }
   const seeker = tone('sine', 0)
+  const threat = tone('square', 0)
   const whine = [
     { ...tone('sine', 0), ratio: 1 },
     { ...tone('sine', 0), ratio: 1.507 },
@@ -62,13 +64,23 @@ export function createEngine(context) {
   let kills = 0
   return {
     master,
-    set({ speed, boost, throttle, combat }, at = context.currentTime) {
+    set(
+      { speed, boost, throttle, combat, wet = 0 },
+      at = context.currentTime,
+    ) {
       const to = (param, value) => param.setTargetAtTime(value, at, 0.07)
       const lock = combat?.lock ?? 0
       to(seeker.source.frequency, lock === 1 ? 1080 : 460 + lock * 290)
       to(
         seeker.out.gain,
         lock === 1 ? 0.065 : lock && Math.sin(at * 34) > 0 ? 0.05 : 0,
+      )
+      const missile = combat && inbound(combat)
+      const track = combat?.threat?.track ?? 0
+      to(threat.source.frequency, missile ? 820 + 240 * Math.sign(Math.sin(at * 38)) : 620)
+      to(
+        threat.out.gain,
+        missile ? 0.035 : track > 0.12 && Math.sin(at * (9 + track * 16)) > 0.2 ? 0.022 : 0,
       )
       to(
         weapons.out.gain,
@@ -90,7 +102,7 @@ export function createEngine(context) {
       to(burner.out.gain, boost * 0.95)
       to(crackle.out.gain, boost * 0.1)
       to(wind.filter.frequency, 450 + speed * 2.6)
-      to(wind.out.gain, (speed / 400) ** 2 * 0.22)
+      to(wind.out.gain, (speed / 400) ** 2 * 0.22 + wet * 0.12)
     },
   }
 }

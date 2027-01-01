@@ -113,11 +113,6 @@
         padding: 9px 15px;
         font-size: 14px;
       }
-      aside div {
-        margin-top: 7px;
-        font-size: 13px;
-        font-variant-numeric: tabular-nums;
-      }
       #lamp svg,
       #forward svg {
         vertical-align: -4px;
@@ -133,25 +128,18 @@
       }
       @media (pointer: coarse), (max-width: 680px) {
         main {
-          padding: max(22px, env(safe-area-inset-top)) 18px 0;
+          padding: max(22px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left));
           background: linear-gradient(#020815b8, transparent 28%, transparent 72%, #020815b8);
         }
         h1 {
           font-size: clamp(21px, 6.3vw, 30px);
           margin-bottom: 4px;
+          max-width: calc(100% - 138px);
+          text-wrap: balance;
         }
         aside {
-          position: static;
-          margin-top: 12px;
-          text-align: left;
-          display: flex;
-          align-items: center;
-          gap: 12px;
-          width: fit-content;
-        }
-        aside div {
-          margin: 0;
-          font-size: 12px;
+          top: max(18px, env(safe-area-inset-top));
+          right: max(14px, env(safe-area-inset-right));
         }
         aside button {
           padding: 8px 13px;
@@ -204,16 +192,13 @@
           padding-top: 10px;
         }
         aside {
-          position: absolute;
           top: 10px;
-          right: 16px;
-          margin: 0;
         }
         nav {
-          bottom: 10px;
+          bottom: max(10px, env(safe-area-inset-bottom));
         }
         output {
-          bottom: 66px;
+          bottom: max(66px, calc(env(safe-area-inset-bottom) + 56px));
         }
       }
       #error {
@@ -243,7 +228,6 @@
         <ui-button
           ><button id="path" title="Switch rendering path">Neural Portal</button></ui-button
         >
-        <div id="stats"></div>
       </aside>
       <output></output>
       <nav>

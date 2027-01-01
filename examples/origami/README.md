@@ -10,6 +10,12 @@ Import `fold` from `web/origami.js`. Pass a normalized position from 0 to 1, for
 
 The same vertices feed the depth map and two-sided paper pass. Ink and fibers use sheet coordinates. The simulation models ideal thin panels with small gaps at folded layers. It uses prescribed hinge angles and has no collision solver. Very narrow overlaps can soften in the shadow filter.
 
+## Paper and foil
+
+The folds set the silhouette. Near a crease, [the paper shader](paper.wgsl) traces the eye ray into a compressed strip, refines the first crossing and checks that point against the light. The reverse face sees the raised side of the strip. The depth of 0.00147 sheet units matches the peak slope of the existing Gaussian crease profile. Relief fades as the footprint grows. Fiber normals stay attached to the sheet.
+
+Scrub Butterfly toward Lotus under the fixed light. The gold border should catch a narrower highlight than the rough paper and reflect the studio when it turns away. Check both faces as the tips fold. The studio fill is an approximation.
+
 ## Local verification
 
 Across 1,001 positions per shape, shared vertices coincided and UVs stayed fixed. Maximum edge drift was below 9.3e-8 world units. Reversing the path reproduced the same positions within 1e-6. This checks seams and rigidity, not collision clearance.

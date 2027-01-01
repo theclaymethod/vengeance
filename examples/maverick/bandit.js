@@ -396,7 +396,7 @@ export function formation(targets, out) {
     const forward = unit(b.v),
       level = unit(cross([0, 1, 0], forward)),
       above = cross(forward, level),
-      bank = b.v[0] * 0.012
+      bank = b.hunting ? b.bank : b.v[0] * 0.012
     const right = unit(add(level, above, bank)),
       up = cross(forward, right)
     const turn = sub(forward, previous.get(b) ?? forward)

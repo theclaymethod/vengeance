@@ -2,9 +2,9 @@
 
 The visual inspiration for this autumn drive is [foresttrail.pages.dev](https://foresttrail.pages.dev/). This implementation generates its own 4WD wagon, terrain, trees, leaves, rocks, lighting and sound locally. It loads no assets from the reference site.
 
-Serve the repository root with `python3 -m http.server 18432 --bind 127.0.0.1` and open [Forest Trail](http://127.0.0.1:18432/examples/forest-trail/) in Chrome with WebGPU. The wagon cruises on its own. Use WASD or the arrow keys to take over, and drag to look around it. On a touchscreen, drag on the left to drive and on the right to look. Cruise hands the wheel back. Sun changes the azimuth. Sound starts muted and adds wind, birds, the engine and wet tires.
+Serve the repository root with `python3 -m http.server 18432 --bind 127.0.0.1` and open [Forest Trail](http://127.0.0.1:18432/examples/forest-trail/) in Chrome with WebGPU. The wagon cruises on its own. Use WASD or the arrow keys to take over, and drag to look around it. On a touchscreen, drag on the left to drive and on the right to look. Cruise hands the wheel back. Open **Light** to change the weather or the sun’s azimuth. Sound starts muted and adds wind, birds, the engine and wet tires.
 
-Pick Overcast Mist, Golden Hour, Dawn or Dusk, or open the page with `?light=mist`, `golden`, `dawn` or `dusk`. Overcast Mist is the default. The headlights burn at dusk and run as low beams at dawn. The taillights glow only at dusk.
+Under **Light**, pick Overcast Mist, Golden Hour, Dawn or Dusk, or open the page with `?light=mist`, `golden`, `dawn` or `dusk`. Overcast Mist is the default. The headlights burn at dusk and run as low beams at dawn. The taillights glow only at dusk.
 
 ## Mud and wagon
 

@@ -350,8 +350,6 @@ async function run() {
   watchDensity()
   if (host !== window && host.document.activeElement === host.document.body) canvas.focus({ preventScroll: true })
   let last = 0,
-    count = 0,
-    start = 0,
     world = -1
   // Studio focus uses track units and a normalized clip timeline, independent
   // of the race clock. A static focus change cancels the last rack.
@@ -394,14 +392,7 @@ async function run() {
     if (last && t - last > 100) gpu.resetHistory()
     if (last && !state.finished) advance(Math.min(0.06, (t - last) * 0.001))
     last = t
-    if (!start) start = t
-    if (t - start >= 500) {
-      $('#fps').textContent = Math.round((1000 * count) / (t - start)) + ' fps'
-      start = t
-      count = 0
-    }
     render()
-    count++
     requestAnimationFrame(frame)
   }
   $('#message').hidden = true
@@ -411,7 +402,7 @@ async function run() {
     window.race = { gpu, state, render, advance, dof, rack_focus }
   }
   document.addEventListener('visibilitychange', () => {
-    last = count = start = 0
+    last = 0
     gpu.resetHistory()
   })
   if (!studio) requestAnimationFrame(frame)

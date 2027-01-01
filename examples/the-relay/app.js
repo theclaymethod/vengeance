@@ -21,7 +21,9 @@ const RIG_L3 = 3;
 const RIG_R1 = 4;
 const RLYW_MAGIC = 0x57594C52;
 const OBJ_STRIDE_FLOATS = 48; // mat4 (16) + bmin (4) + bsize (4) + tint_emit (4) + extra (4) + prev mat4 (16)
-const DYNAMIC_OBJECTS = 96;
+const DYNAMIC_OBJECTS = 320;
+const MAX_RENDER_WIDTH = 1920;
+const FILM_ASPECT = 804 / 1920;
 const DETAIL_MAPS = ["dry_ground_rocks", "rocky_trail", "cliff_side", "scuffs", "granules"];
 const DETAIL_SIZE = 1024;
 
@@ -62,26 +64,27 @@ const QUICK_CUTS = ["A01", "A03", "B02", "C01", "D04", "D05", "D06", "D07", "D09
 
 const params = new URLSearchParams(location.search);
 const captureMode = params.get("capture") === "1";
+const debugMode = params.has("debug");
 
 const canvas = document.getElementById("gpu");
-const elShot = document.getElementById("hud-shot");
-const elFrame = document.getElementById("hud-frame");
-const elLens = document.getElementById("hud-lens");
-const elOdo = document.getElementById("hud-odo");
-const elPerf = document.getElementById("hud-perf");
-const elWasm = document.getElementById("hud-wasm");
+const elShot = document.getElementById("shot");
+const elMessage = document.getElementById("message");
+const elDebug = document.getElementById("debug");
 const elTitleOverlay = document.getElementById("title-overlay");
 const elEndOverlay = document.getElementById("end-overlay");
 const elScrub = document.getElementById("scrub");
 const elPlay = document.getElementById("btn-play");
 const elMode = document.getElementById("btn-mode");
-const elCuts = document.getElementById("cut-chips");
-const elTreads = Array.from(document.querySelectorAll(".tread-pip"));
+const elCuts = document.getElementById("cuts");
+const CUT_E03 = 34;
+const CUT_D09 = 30;
 
 let state = {
   ready: false,
   deviceLost: false,
   playing: !params.has("frame"),
+  dirty: true,
+  rendered: 0,
   mode: params.get("mode") === "full" ? "full" : "showcase",
   showcasePos: 0,
   frameT: params.has("frame") ? Number(params.get("frame")) : 1680,
@@ -466,6 +469,79 @@ function createDustNoise(device) {
   return tex;
 }
 
+// Column-major model matrix from a 3x4 pose track, interpolated inside one cut.
+function trackMatrix(track, t, lastInCut) {
+  const end = track.first + track.count - 1;
+  const at = Math.min(Math.max(t, track.first), end, lastInCut);
+  const i = Math.floor(at), j = Math.min(i + 1, end, lastInCut), f = at - i;
+  const m = new Float32Array(16);
+  for (let k = 0; k < 12; k++) {
+    const a = track.poses[(i - track.first) * 12 + k];
+    m[k + Math.floor(k / 3)] = a + (track.poses[(j - track.first) * 12 + k] - a) * f;
+  }
+  m[15] = 1;
+  return m;
+}
+
+// Wide level camera at the visor, looking back past the viewer, for its gold reflection.
+function reflectionCamera(eye, [tx, ty]) {
+  const l = Math.hypot(tx, ty) || 1, fx = tx / l, fy = ty / l;
+  const right = [fy, -fx, 0], back = [-fx, -fy, 0];
+  const sx = 1 / Math.tan((65 * Math.PI) / 180), sy = sx * 2, near = 0.4, far = 18000, k = far / (near - far);
+  const proj = new Float32Array([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, k, -1, 0, 0, near * k, 0]);
+  const dot = (v) => v[0] * eye[0] + v[1] * eye[1] + v[2] * eye[2];
+  const view = [right[0], 0, back[0], 0, right[1], 0, back[1], 0, 0, 1, 0, 0, -dot(right), -eye[2], -dot(back), 1];
+  const viewProj = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    for (let i = 0; i < 4; i++) viewProj[c * 4 + r] += proj[i * 4 + r] * view[c * 4 + i];
+  }
+  return { proj, viewProj, right, back };
+}
+
+// The dash display, which the film draws in its own renderer.
+function createNavScreen(device) {
+  const W = 1024, H = 320;
+  const canvas = new OffscreenCanvas(W, H), c = canvas.getContext("2d");
+  const texture = device.createTexture({ size: [W, H], format: "rgba8unorm-srgb", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+  let shown = "";
+  const text = (value, x, y, size, color) => {
+    c.fillStyle = color;
+    c.font = `600 ${size}px "Helvetica Neue", Arial, sans-serif`;
+    c.fillText(value, x, y);
+  };
+  return {
+    view: texture.createView(),
+    update(speed, metres) {
+      const key = `${Math.round(speed)} ${Math.round(metres)}`;
+      if (key === shown) return;
+      shown = key;
+      c.fillStyle = "#020304";
+      c.fillRect(0, 0, W, H);
+      text("Ground speed", 44, 62, 34, "#cfd6dc");
+      text(String(Math.round(speed)), 44, 210, 150, "#eef4f8");
+      text("km/h", 232, 210, 38, "#eef4f8");
+      text("HAB 01", 372, 128, 62, "#f2f4f5");
+      text(String(Math.round(metres)).padStart(3, "0"), 372, 258, 124, "#ffb45a");
+      text("m", 596, 258, 48, "#ffb45a");
+      c.fillStyle = "#33414a";
+      c.fillRect(336, 40, 3, 240);
+      c.fillRect(664, 40, 3, 240);
+      c.strokeStyle = "#dfe8ee";
+      c.lineWidth = 11;
+      c.beginPath();
+      c.moveTo(800, 292);
+      c.lineTo(860, 110);
+      c.lineTo(760, 84);
+      c.stroke();
+      c.strokeStyle = "#48e0a0";
+      c.beginPath();
+      c.arc(742, 80, 20, 0, Math.PI * 2);
+      c.stroke();
+      device.queue.copyExternalImageToTexture({ source: canvas }, { texture }, [W, H]);
+    },
+  };
+}
+
 async function fetchChecked(url) {
   const res = await fetch(url);
   if (!res.ok && url.endsWith("relay_world.bin.gz")) throw new Error("Scenery is missing. Run examples/the-relay/fetch_world.py, then reload.");
@@ -549,15 +625,16 @@ async function loadRelicINT8(device) {
 }
 
 async function main() {
+  elDebug.hidden = !debugMode;
   if (!navigator.gpu) {
-    elShot.textContent = "WebGPU required (unavailable in this browser)";
+    elMessage.textContent = "WebGPU required";
     return;
   }
 
   // Strictly pure WebGPU — zero WebGL contexts created anywhere
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) {
-    elShot.textContent = "WebGPU required (no compatible adapter found)";
+    elMessage.textContent = "WebGPU required";
     return;
   }
   state.webgpuAdapter = adapter.info?.description || adapter.info?.architecture || "WebGPU GPU";
@@ -568,7 +645,7 @@ async function main() {
   });
   device.lost.then((info) => {
     state.deviceLost = true;
-    elShot.textContent = `WebGPU device lost: ${info.message || info.reason}`;
+    elMessage.textContent = `The graphics device stopped: ${info.message || info.reason}. Reload the page.`;
   });
   device.addEventListener("uncapturederror", (ev) => {
     console.error("WebGPU uncaptured error:", ev.error.message);
@@ -577,10 +654,7 @@ async function main() {
   const ctx = canvas.getContext("webgpu");
   const format = navigator.gpu.getPreferredCanvasFormat();
 
-  const W = 1920;
-  const H = 804;
-  canvas.width = W;
-  canvas.height = H;
+  let W = 0, H = 0;
   ctx.configure({ device, format, alphaMode: "opaque" });
 
   // Fetch local assets in parallel (0 external network requests at runtime)
@@ -630,37 +704,37 @@ async function main() {
   if (!animPtr || !outPtr) throw new Error("Blood WASM allocation failed");
   new Uint8Array(wasm.memory.buffer, animPtr, animBytes.length).set(animBytes);
 
-  elWasm.textContent =
-    `Blood 0.0.30 WASM · ${(state.wasmBytes / 1024).toFixed(1)} KB · ${importCount} imports · ` +
-    `geo ${(state.geoBytes / 1e6).toFixed(2)} MB (20B/u16) · Relic ${(state.relicBytes / 1024).toFixed(1)} KB · WebGPU`;
-
   // Populate quick-jump cut buttons
   for (const slug of QUICK_CUTS) {
     const cut = meta.cuts.find((c) => c.slug === slug);
     if (!cut) continue;
     const btn = document.createElement("button");
-    btn.className = "cut-chip";
-    btn.textContent = slug;
-    btn.title = cut.label;
+    btn.type = "button";
+    btn.textContent = cut.label;
     btn.dataset.slug = slug;
     btn.addEventListener("click", () => {
       state.mode = "full";
-      state.frameT = cut.start;
+      state.frameT = cut.start + Math.floor(cut.frames / 2);
       updateModeBtn();
+      state.dirty = true;
     });
     elCuts.appendChild(btn);
   }
   function updateModeBtn() {
-    elMode.textContent = state.mode === "showcase" ? "Showcase 6s" : "Full 105s";
+    elMode.textContent = state.mode === "showcase" ? "Play full film" : "Play highlights";
+    state.dirty = true;
   }
   updateModeBtn();
 
   elPlay.addEventListener("click", () => {
     state.playing = !state.playing;
+    state.dirty = true;
     elPlay.textContent = state.playing ? "Pause" : "Play";
   });
   elPlay.textContent = state.playing ? "Pause" : "Play";
   elMode.addEventListener("click", () => {
+    state.playing = true;
+    elPlay.textContent = "Pause";
     if (state.mode === "showcase") {
       state.mode = "full";
     } else {
@@ -673,6 +747,7 @@ async function main() {
   elScrub.addEventListener("input", () => {
     state.mode = "full";
     state.frameT = Number(elScrub.value);
+    state.dirty = true;
     updateModeBtn();
   });
 
@@ -730,11 +805,16 @@ async function main() {
   if (wView.getUint32(0, true) !== RLYW_MAGIC || wView.getUint32(4, true) !== 1) throw new Error("Expected RLYW v1 world file");
   const sectionCount = wView.getUint32(8, true);
   const worldBase = 16 + sectionCount * 48;
-  const bodyMeshes = [], wheelMeshes = [], shipMeshes = [], farWheelMeshes = [], roadMeshes = [], markerMeshes = [], stoneTiles = [], valley = [];
+  const castParts = [], tracks = [], bodyMeshes = [], wheelMeshes = [], shipMeshes = [], farWheelMeshes = [], roadMeshes = [], markerMeshes = [], stoneTiles = [], valley = [];
   for (let i = 0; i < sectionCount; i++) {
     const o = 16 + i * 48;
     const u = (k) => wView.getUint32(o + k * 4, true), fl = (k) => wView.getFloat32(o + 24 + k * 4, true);
-    const [kind, off, a, b, c, role] = [u(0), u(1), u(2), u(3), u(4), u(5)];
+    const [kind, off, a, b, c] = [u(0), u(1), u(2), u(3), u(4)];
+    const role = kind === 1 ? u(5) & 255 : u(5), bit = kind === 1 ? (u(5) >>> 8) - 1 : -1;
+    if (kind === 4) {
+      tracks.push({ count: a, first: b, lo: c, hi: role, poses: new Float32Array(worldBuf, worldBase + off, a * 12) });
+      continue;
+    }
     if (kind === 3) {
       const level = decodeHeightLevel(new Uint8Array(worldBuf, worldBase + off, a * a * 2), new Uint8Array(worldBuf, worldBase + b, a * a), a, fl(0), fl(1), fl(2), i === sectionCount - 1);
       valley.push({ n: a, half: fl(0), z: level.z, vbuf: makeBuffer(level.verts, GPUBufferUsage.VERTEX) });
@@ -748,11 +828,17 @@ async function main() {
     };
     if (kind === 1) {
       const verts = new Uint8Array(worldBuf, worldBase + off, a * 20);
-      for (let v = 17; v < verts.length && !part.hasGlass; v += 20) part.hasGlass = role === 1 && verts[v] === 4;
+      for (let v = 17; v < verts.length; v += 20) {
+        if (role === 1 && verts[v] === 4) part.hasGlass = true;
+        if (verts[v] === 12) part.hasVisor = true;
+      }
     }
     const isRoad = kind === 1 && new Uint8Array(worldBuf, worldBase + off, 20)[17] === 10;
-    (kind === 2 ? stoneTiles : [isRoad ? roadMeshes : markerMeshes, bodyMeshes, wheelMeshes, shipMeshes, farWheelMeshes][role]).push(part);
+    if (bit >= 0) (castParts[bit] ??= []).push(part);
+    if (role < 10) (kind === 2 ? stoneTiles : [isRoad ? roadMeshes : markerMeshes, bodyMeshes, wheelMeshes, shipMeshes, farWheelMeshes][role]).push(part);
   }
+
+  if (!tracks.length) throw new Error("Scenery is out of date. Run examples/the-relay/fetch_world.py, then reload.");
 
   const tileIndex = new Map();
   const valleyTiles = [];
@@ -809,35 +895,6 @@ async function main() {
   });
   const relicLutView = relicLutTex.createView();
 
-  const hdrTex = device.createTexture({
-    size: [W, H],
-    format: "rgba16float",
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-  });
-  const hdrView = hdrTex.createView();
-
-  const makeTarget = (format, sampleCount, extra = 0) => device.createTexture({
-    size: [W, H], format, sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT | extra,
-  }).createView();
-  const hdrMsView = makeTarget("rgba16float", SAMPLES);
-  const velMsView = makeTarget("rg16float", SAMPLES);
-  const velView = makeTarget("rg16float", 1, GPUTextureUsage.TEXTURE_BINDING);
-  const airView = makeTarget("rgba16float", 1, GPUTextureUsage.TEXTURE_BINDING);
-  const depthView = makeTarget("depth32float", SAMPLES, GPUTextureUsage.TEXTURE_BINDING);
-
-  const BW = Math.floor(W / 2), BH = Math.floor(H / 2);
-  const QW = Math.floor(W / 4), QH = Math.floor(H / 4);
-  const makeRT = (w, h) => device.createTexture({
-    size: [w, h],
-    format: "rgba16float",
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-  });
-  const brightTex = makeRT(BW, BH);
-  const bloomATex = makeRT(QW, QH);
-  const bloomBTex = makeRT(QW, QH);
-  const streakATex = makeRT(BW, BH);
-  const streakBTex = makeRT(BW, BH);
-
   // GPU timestamp queries
   let tsQuerySet = null, tsResolve = null, tsRead = null, tsPending = false;
   if (hasTimestamps) {
@@ -851,7 +908,7 @@ async function main() {
   const postMod = device.createShaderModule({ code: postWgsl });
 
   // ---------- Buffers ----------
-  const frameData = new Float32Array(176); // 44 vec4s = 704 bytes (matches FrameUniforms)
+  const frameData = new Float32Array(192); // matches FrameUniforms
   const frameBuf = device.createBuffer({ size: frameData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
   // World parts never move, so their object slots are written once after the dynamic ones.
@@ -898,12 +955,22 @@ async function main() {
       { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth" } },
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d-array" } },
       { binding: 9, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 10, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
     ],
   });
-  const sceneBG = device.createBindGroup({
+  const REFL_W = 1024, REFL_H = 512;
+  const attachment = (format, sampleCount, usage = 0) => device.createTexture({ size: [REFL_W, REFL_H], format, sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT | usage }).createView();
+  const reflView = attachment("rgba16float", 1, GPUTextureUsage.TEXTURE_BINDING);
+  const reflMs = attachment("rgba16float", SAMPLES), reflVelMs = attachment("rg16float", SAMPLES), reflDepth = attachment("depth32float", SAMPLES);
+  const noRefl = device.createTexture({ size: [1, 1], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+  const reflFrameBuf = device.createBuffer({ size: frameData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const screen = createNavScreen(device);
+  let mirrored = null;
+  const sceneGroup = (uniform, refl) => device.createBindGroup({
     layout: sceneBGL,
     entries: [
-      { binding: 0, resource: { buffer: frameBuf } },
+      { binding: 0, resource: { buffer: uniform } },
       { binding: 1, resource: { buffer: objBuf } },
       { binding: 2, resource: shadowView },
       { binding: 3, resource: shadowSamp },
@@ -913,8 +980,11 @@ async function main() {
       { binding: 7, resource: skyView },
       { binding: 8, resource: detailTex.createView({ dimension: "2d-array" }) },
       { binding: 9, resource: anisoSamp },
+      { binding: 10, resource: refl },
+      { binding: 11, resource: screen.view },
     ],
   });
+  const sceneBG = sceneGroup(frameBuf, reflView), reflBG = sceneGroup(reflFrameBuf, noRefl);
 
   // Shadow pass layout (needs only frame uniform + contiguous storage buffer)
   const shadowBGL = device.createBindGroupLayout({
@@ -981,6 +1051,9 @@ async function main() {
   const windowedPipe = scenePipe({ vs: "vs_mesh", fs: "fs_mars_hero_windowed", buffers: [meshVertexLayout], perDraw: true, mars: true });
   const glassPipe = scenePipe({ vs: "vs_mesh", fs: "fs_mars_glass", buffers: [meshVertexLayout], perDraw: true, mars: true, blend: { color: over, alpha: over } });
 
+  const visorPipe = scenePipe({ vs: "vs_mesh", fs: "fs_visor", buffers: [meshVertexLayout], perDraw: true, mars: true, blend: { color: over, alpha: over } });
+  const screenPipe = scenePipe({ vs: "vs_screen", fs: "fs_screen", perDraw: true, mars: true });
+
   // Full-screen dust and shutter passes share one layout
   const airBGL = device.createBindGroupLayout({
     entries: [
@@ -1005,7 +1078,6 @@ async function main() {
     ],
   });
   const dustPipe = airPass("fs_air"), shutterPipe = airPass("fs_shutter");
-  const dustBG = airBind(hdrView), shutterBG = airBind(airView);
 
   // Relic INT8 compute LUT bake pipeline
   const relicParamBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -1035,14 +1107,6 @@ async function main() {
     fragment: { module: postMod, entryPoint: "fs_bright", targets: [{ format: "rgba16float" }] },
     primitive: { topology: "triangle-list" },
   });
-  const brightBG = device.createBindGroup({
-    layout: brightBGL,
-    entries: [
-      { binding: 0, resource: hdrView },
-      { binding: 1, resource: linearSamp },
-    ],
-  });
-
   const blurBGL = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
@@ -1058,6 +1122,7 @@ async function main() {
   });
   function makeBlurStep(srcView, dx, dy, spread) {
     const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    blurUniforms.push(b);
     device.queue.writeBuffer(b, 0, new Float32Array([dx, dy, spread, 0]));
     return device.createBindGroup({
       layout: blurBGL,
@@ -1068,15 +1133,6 @@ async function main() {
       ],
     });
   }
-  const blurBloomH1 = makeBlurStep(brightTex.createView(), 1 / QW, 0, 1.8);
-  const blurBloomV1 = makeBlurStep(bloomATex.createView(), 0, 1 / QH, 1.8);
-  const blurBloomH2 = makeBlurStep(bloomBTex.createView(), 1 / QW, 0, 3.4);
-  const blurBloomV2 = makeBlurStep(bloomATex.createView(), 0, 1 / QH, 3.4);
-  const streakSteps = [1.5, 4, 10, 24].map((spread, i) => ({
-    target: i % 2 ? streakBTex : streakATex,
-    bind: makeBlurStep((i === 0 ? brightTex : i % 2 ? streakATex : streakBTex).createView(), 1 / BW, 0, spread),
-  }));
-
   // Final AgX + AnamorphicHero composite pipeline
   const postData = new Float32Array(24);
   const postBuf = device.createBuffer({ size: postData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -1095,16 +1151,58 @@ async function main() {
     fragment: { module: postMod, entryPoint: "fs_composite", targets: [{ format }] },
     primitive: { topology: "triangle-list" },
   });
-  const compBG = device.createBindGroup({
-    layout: compBGL,
-    entries: [
-      { binding: 0, resource: hdrView },
-      { binding: 1, resource: bloomBTex.createView() },
-      { binding: 2, resource: streakBTex.createView() },
-      { binding: 3, resource: linearSamp },
-      { binding: 4, resource: { buffer: postBuf } },
-    ],
-  });
+  let T = null;
+  const blurUniforms = [];
+  function buildTargets() {
+    const width = captureMode ? MAX_RENDER_WIDTH
+      : Math.round(Math.min(MAX_RENDER_WIDTH, Math.max(640, canvas.clientWidth * devicePixelRatio)));
+    if (width === W) return;
+    T?.textures.forEach((t) => t.destroy());
+    blurUniforms.splice(0).forEach((b) => b.destroy());
+    W = width;
+    H = Math.round(width * FILM_ASPECT);
+    canvas.width = W;
+    canvas.height = H;
+    const textures = [];
+    const tex = (format, w = W, h = H, sampleCount = 1, usage = GPUTextureUsage.TEXTURE_BINDING) => {
+      const t = device.createTexture({ size: [w, h], format, sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT | usage });
+      textures.push(t);
+      return t.createView();
+    };
+    const hdrView = tex("rgba16float"), hdrMsView = tex("rgba16float", W, H, SAMPLES, 0);
+    const velMsView = tex("rg16float", W, H, SAMPLES, 0), velView = tex("rg16float"), airView = tex("rgba16float");
+    const depthView = tex("depth32float", W, H, SAMPLES);
+    const BW = W >> 1, BH = H >> 1, QW = W >> 2, QH = H >> 2;
+    const bright = tex("rgba16float", BW, BH), bloomA = tex("rgba16float", QW, QH), bloomB = tex("rgba16float", QW, QH);
+    const streakA = tex("rgba16float", BW, BH), streakB = tex("rgba16float", BW, BH);
+    const airBind = (src) => device.createBindGroup({
+      layout: airBGL,
+      entries: [
+        { binding: 1, resource: src }, { binding: 2, resource: depthView }, { binding: 3, resource: velView },
+        { binding: 4, resource: noiseView }, { binding: 5, resource: wrapSamp },
+      ],
+    });
+    const brightBG = device.createBindGroup({ layout: brightBGL, entries: [{ binding: 0, resource: hdrView }, { binding: 1, resource: linearSamp }] });
+    const compBG = device.createBindGroup({
+      layout: compBGL,
+      entries: [
+        { binding: 0, resource: hdrView }, { binding: 1, resource: bloomB }, { binding: 2, resource: streakB },
+        { binding: 3, resource: linearSamp }, { binding: 4, resource: { buffer: postBuf } },
+      ],
+    });
+    T = {
+      textures, hdrView, hdrMsView, velMsView, velView, airView, depthView, compBG, dustBG: airBind(hdrView), shutterBG: airBind(airView),
+      post: [
+        [bright, brightPipe, brightBG],
+        [bloomA, blurPipe, makeBlurStep(bright, 1 / QW, 0, 1.8)], [bloomB, blurPipe, makeBlurStep(bloomA, 0, 1 / QH, 1.8)],
+        [bloomA, blurPipe, makeBlurStep(bloomB, 1 / QW, 0, 3.4)], [bloomB, blurPipe, makeBlurStep(bloomA, 0, 1 / QH, 3.4)],
+        ...[1.5, 4, 10, 24].map((spread, i) => [i % 2 ? streakB : streakA, blurPipe,
+          makeBlurStep(i === 0 ? bright : i % 2 ? streakA : streakB, 1 / BW, 0, spread)]),
+      ],
+    };
+  }
+  buildTargets();
+  new ResizeObserver(() => { state.dirty = true; }).observe(canvas);
 
   const identityMat = makeMat4Identity();
 
@@ -1112,7 +1210,7 @@ async function main() {
     const rc = wasm.relay_eval(t, animPtr, animBytes.length, outPtr, outFloats);
     if (rc !== 0) {
       const msg = WASM_ERR_MSG[rc] || `Unknown WASM error code ${rc}`;
-      elShot.textContent = `WASM Error (${rc}): ${msg}`;
+      elMessage.textContent = `The animation failed to load: ${msg}`;
       throw new Error(`relay_eval failed: rc=${rc} (${msg})`);
     }
   }
@@ -1125,12 +1223,15 @@ async function main() {
 
   function renderFrame(ft, dtSec) {
     if (state.deviceLost) return;
+    buildTargets();
+    state.rendered++;
 
     // The second pose sits one shutter interval away, on the same side of the cut, and drives motion blur.
     const active = meta.cuts.find((c) => ft < c.end) ?? meta.cuts[meta.cuts.length - 1];
     const shutter = active.shutter / 360;
     const tWasm0 = performance.now();
-    evalPose(ft - shutter >= active.start ? ft - shutter : Math.min(ft + shutter, active.end - 0.001));
+    const otherT = ft - shutter >= active.start ? ft - shutter : Math.min(ft + shutter, active.end - 0.001);
+    evalPose(otherT);
     otherPose.set(new Float32Array(wasm.memory.buffer, outPtr, outFloats));
     evalPose(ft);
     const tWasm1 = performance.now();
@@ -1197,16 +1298,16 @@ async function main() {
     const lamps = r04Vis > 0.5 ? 1 : 0;
     frameData.set([...transformPoint(out, r04Off, 8.75, -13.70, 1.60), lamps], 168);
     frameData.set([...transformPoint(out, r04Off, 11.25, -13.70, 1.60), lamps], 172);
-    device.queue.writeBuffer(frameBuf, 0, frameData);
-
-    // Pack ALL drawable objects into ONE contiguous storage buffer (single writeBuffer per frame!)
+        // Pack ALL drawable objects into ONE contiguous storage buffer (single writeBuffer per frame!)
     let objCursor = 0;
     const drawList = [];
     function pushObj(mesh, matOffset, tint, emit, isRover, isHab, isWheel, mirrorX = false) {
       const idx = objCursor++;
       const f = idx * OBJ_STRIDE_FLOATS;
-      objData.set(matOffset >= 0 ? out.subarray(matOffset, matOffset + 16) : identityMat, f);
-      objData.set(matOffset >= 0 ? otherPose.subarray(matOffset, matOffset + 16) : identityMat, f + 32);
+      if (idx >= DYNAMIC_OBJECTS) throw new Error("Too many moving parts in one frame");
+      const own = typeof matOffset !== "number";
+      objData.set(own ? matOffset[0] : matOffset >= 0 ? out.subarray(matOffset, matOffset + 16) : identityMat, f);
+      objData.set(own ? matOffset[1] : matOffset >= 0 ? otherPose.subarray(matOffset, matOffset + 16) : identityMat, f + 32);
       if (mirrorX) for (const c of [0, 1, 2, 32, 33, 34]) objData[f + c] *= -1;
       objData[f + 16] = mesh.bmin[0]; objData[f + 17] = mesh.bmin[1]; objData[f + 18] = mesh.bmin[2]; objData[f + 19] = 0;
       objData[f + 20] = mesh.bsize[0]; objData[f + 21] = mesh.bsize[1]; objData[f + 22] = mesh.bsize[2]; objData[f + 23] = 0;
@@ -1243,14 +1344,14 @@ async function main() {
     } else {
       addWheels([mWheel], wheels, { castShadow: true });
     }
-    if (out[68 + RIG_C01] > 0.5) {
-      for (const part of worldMode < 0.5 ? shipMeshes : [mStarship]) {
+    if (out[68 + RIG_C01] > 0.5 && worldMode < 0.5) {
+      for (const part of shipMeshes) {
         const idx = pushObj(part, 128 + RIG_C01 * 16, [1, 1, 1], 0, false, false, false);
         drawList.push({ mesh: part, base: idx, instances: 1, castShadow: false });
       }
     }
-    if (out[68 + RIG_C02] > 0.5) {
-      for (const part of worldMode < 0.5 ? shipMeshes : [mStarship]) {
+    if (out[68 + RIG_C02] > 0.5 && worldMode < 0.5) {
+      for (const part of shipMeshes) {
         const idx = pushObj(part, 128 + RIG_C02 * 16, [0.99, 0.99, 1], 0, false, false, false);
         drawList.push({ mesh: part, base: idx, instances: 1, castShadow: false });
       }
@@ -1263,9 +1364,51 @@ async function main() {
       const idx = pushObj(mTower, 128 + RIG_TOWER * 16, [0.96, 0.96, 0.98], 0, false, false, false);
       drawList.push({ mesh: mTower, base: idx, instances: 1, castShadow: false });
     }
+    let visorAt = null;
+    const frame0 = Math.floor(ft), lastInCut = active.end - 1;
+    for (const track of tracks) {
+      if (frame0 < track.first || frame0 >= track.first + track.count) continue;
+      const matrices = [ft, otherT].map((t) => trackMatrix(track, t, lastInCut));
+      for (let word = 0; word < 2; word++) {
+        for (let bits = word ? track.hi : track.lo; bits; bits &= bits - 1) {
+          for (const part of castParts[word * 32 + 31 - Math.clz32(bits & -bits)] ?? []) {
+            const idx = pushObj(part, matrices, [1, 1, 1], 0, false, false, false);
+            drawList.push({ mesh: part, base: idx, instances: 1, castShadow: false });
+            if (part.hasVisor) visorAt = matrices[0];
+          }
+        }
+      }
+    }
+    let screenSlot = -1;
+    if (cutId === CUT_D09 && r04Vis > 0.5) {
+      screen.update(out[103], Math.max(0, out[58]));
+      screenSlot = pushObj(mRover, 128 + RIG_R04 * 16, [1, 1, 1], 0, true, false, false);
+    }
+
     if (objCursor > 0) {
       device.queue.writeBuffer(objBuf, 0, objData, 0, objCursor * OBJ_STRIDE_FLOATS);
     }
+
+    // The valley and ships are still during E03, so the mirror view is redrawn only when the viewer moves around it.
+    let reflect = false;
+    if (cutId === CUT_E03 && visorAt !== null) {
+      const eye = transformPoint(visorAt, 0, 0, 0, 1.72);
+      const refl = reflectionCamera(eye, [frameData[64] - eye[0], frameData[65] - eye[1]]);
+      reflect = !mirrored || mirrored.some((v, i) => Math.abs(v - refl.viewProj[i]) > 0.004);
+      if (reflect) mirrored = refl.viewProj;
+      frameData.set(mirrored, 176);
+      if (reflect) {
+        const other = frameData.slice();
+        other.set(refl.viewProj, 32);
+        other.set(refl.proj, 16);
+        other.set([...eye, frameData[67]], 64);
+        other.set([...refl.right, 0, 0, 0, 1, 0, ...refl.back, 0], 116);
+        other.set(refl.viewProj, 136);
+        other[128] = 0;
+        device.queue.writeBuffer(reflFrameBuf, 0, other);
+      }
+    }
+    device.queue.writeBuffer(frameBuf, 0, frameData);
 
     // Update AnamorphicHero post-process params (from shot_profiles.blood)
     postData[0] = W; postData[1] = H;
@@ -1338,13 +1481,43 @@ async function main() {
       op.end();
     }
 
+    if (reflect) {
+      const seenBy = frustumPlanes(frameData.subarray(176, 192));
+      const seen = (part) => boxVisible(seenBy, part.bmin, part.bsize);
+      const rp = enc.beginRenderPass({
+        colorAttachments: [
+          { view: reflMs, resolveTarget: reflView, loadOp: "clear", storeOp: "discard", clearValue: { r: 0, g: 0, b: 0, a: 1 } },
+          { view: reflVelMs, loadOp: "clear", storeOp: "discard", clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        ],
+        depthStencilAttachment: { view: reflDepth, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "discard" },
+      });
+      rp.setBindGroup(0, reflBG);
+      rp.setPipeline(heroPipe);
+      for (const part of shipMeshes) for (const d of drawList) if (d.mesh === part) drawPart(rp, part, d.base);
+      for (const part of [mHabitat]) for (const d of drawList) if (d.mesh === part) drawPart(rp, part, d.base);
+      rp.setPipeline(stonePipe);
+      for (const part of stoneTiles) if (seen(part)) drawPart(rp, part, part.slot);
+      rp.setPipeline(valleyPipe);
+      for (const t of valleyTiles) {
+        if (!seen(t)) continue;
+        const level = valley[t.level];
+        rp.setBindGroup(1, level.bg);
+        rp.setVertexBuffer(0, level.vbuf);
+        rp.setIndexBuffer(tileIndex.get(level.n), "uint16");
+        rp.drawIndexed(64 * 64 * 6, 1, 0, t.base);
+      }
+      rp.setPipeline(marsSkyPipe);
+      rp.draw(3);
+      rp.end();
+    }
+
     // Pass 2: HDR scene with velocity, 4x MSAA
     const mp = enc.beginRenderPass({
       colorAttachments: [
-        { view: hdrMsView, resolveTarget: hdrView, clearValue: { r: 0.012, g: 0.012, b: 0.015, a: 1 }, loadOp: "clear", storeOp: "discard" },
-        { view: velMsView, resolveTarget: velView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "discard" },
+        { view: T.hdrMsView, resolveTarget: T.hdrView, clearValue: { r: 0.012, g: 0.012, b: 0.015, a: 1 }, loadOp: "clear", storeOp: "discard" },
+        { view: T.velMsView, resolveTarget: T.velView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "discard" },
       ],
-      depthStencilAttachment: { view: depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
+      depthStencilAttachment: { view: T.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
       timestampWrites: timing && !hasRoverShadow ? { querySet: tsQuerySet, beginningOfPassWriteIndex: 0 } : undefined,
     });
     mp.setBindGroup(0, sceneBG);
@@ -1352,10 +1525,10 @@ async function main() {
     const drawCounted = (part, slot, instances = 1) => { drawPart(mp, part, slot, instances); triangles += (part.icount / 3) * instances; };
     if (mars && out[63] < 0.5) {
       mp.setPipeline(heroPipe);
-      for (const d of drawList) if (!d.shadowOnly && !d.mesh.hasGlass) drawCounted(d.mesh, d.base, d.instances);
+      for (const d of drawList) if (!d.shadowOnly && !d.mesh.hasGlass && !d.mesh.hasVisor) drawCounted(d.mesh, d.base, d.instances);
       for (const part of markerMeshes) if (inView(part)) drawCounted(part, part.slot);
       mp.setPipeline(windowedPipe);
-      for (const d of drawList) if (d.mesh.hasGlass) drawCounted(d.mesh, d.base, d.instances);
+      for (const d of drawList) if (d.mesh.hasGlass || d.mesh.hasVisor) drawCounted(d.mesh, d.base, d.instances);
       mp.setPipeline(roadPipe);
       for (const part of roadMeshes) if (inView(part)) drawCounted(part, part.slot);
       mp.setPipeline(stonePipe);
@@ -1375,6 +1548,13 @@ async function main() {
       if (r04Vis > 0.5) {
         mp.setPipeline(glassPipe);
         for (const d of drawList) if (d.mesh.hasGlass) drawCounted(d.mesh, d.base);
+      }
+      mp.setPipeline(visorPipe);
+      for (const d of drawList) if (d.mesh.hasVisor) drawCounted(d.mesh, d.base);
+      if (screenSlot >= 0) {
+        mp.setPipeline(screenPipe);
+        mp.setBindGroup(1, drawBaseSlots[screenSlot].bg);
+        mp.draw(6);
       }
     } else {
       mp.setPipeline(skyPipe);
@@ -1399,26 +1579,20 @@ async function main() {
       rp.end();
     };
     if (mars && out[63] < 0.5) {
-      fullScreen(airView, dustPipe, 1, dustBG);
-      fullScreen(hdrView, shutterPipe, 1, shutterBG);
+      fullScreen(T.airView, dustPipe, 1, T.dustBG);
+      fullScreen(T.hdrView, shutterPipe, 1, T.shutterBG);
     }
 
     // Pass 3: Bright extract + dual Gaussian bloom + horizontal anamorphic streak
-    const runPost = (targetTex, pipe, bg) => {
+    for (const [view, pipe, bg] of T.post) {
       const rp = enc.beginRenderPass({
-        colorAttachments: [{ view: targetTex.createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+        colorAttachments: [{ view, loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
       });
       rp.setPipeline(pipe);
       rp.setBindGroup(0, bg);
       rp.draw(3);
       rp.end();
-    };
-    runPost(brightTex, brightPipe, brightBG);
-    runPost(bloomATex, blurPipe, blurBloomH1);
-    runPost(bloomBTex, blurPipe, blurBloomV1);
-    runPost(bloomATex, blurPipe, blurBloomH2);
-    runPost(bloomBTex, blurPipe, blurBloomV2);
-    for (const s of streakSteps) runPost(s.target, blurPipe, s.bind);
+    }
 
     // Pass 4: Final AgX + AnamorphicHero composite to swapchain
     const cp = enc.beginRenderPass({
@@ -1431,7 +1605,7 @@ async function main() {
       timestampWrites: timing ? { querySet: tsQuerySet, endOfPassWriteIndex: 1 } : undefined,
     });
     cp.setPipeline(compPipe);
-    cp.setBindGroup(0, compBG);
+    cp.setBindGroup(0, T.compBG);
     cp.draw(3);
     cp.end();
 
@@ -1458,25 +1632,18 @@ async function main() {
       }).catch(() => { tsPending = false; });
     }
 
-    // Update subtle HUD
-    elShot.textContent = `${cut.slug} · ${cut.label}`;
-    elFrame.textContent = `f ${String(Math.floor(ft) + 1).padStart(4, "0")} / ${meta.frames} · 24 fps src`;
-    elLens.textContent = `${out[51].toFixed(1)} mm · f/${out[65].toFixed(1)}`;
-    elOdo.textContent = out[102] > 0.5
-      ? `L1 ${out[84] >= 0 ? "+" : ""}${out[84].toFixed(2)} rad · ${out[103].toFixed(0)} km/h`
-      : (out[58] >= 0 ? `${Math.round(out[58])} m to hatch` : `odo standby`);
-    for (let w = 0; w < 6; w++) {
-      const p = out[90 + w];
-      elTreads[w].style.opacity = (out[102] > 0.5 ? (0.28 + 0.72 * Math.pow(Math.sin(p * Math.PI), 2)) : 0.15).toFixed(2);
-    }
-
+    const shotName = cut.slug === "END" ? "Home" : cut.label;
+    if (elShot.textContent !== shotName) elShot.textContent = shotName;
     const fpsNow = dtSec > 0.0001 ? Math.min(240, 1 / dtSec) : 60;
     state.fpsSmooth = state.fpsSmooth * 0.9 + fpsNow * 0.1;
-    elPerf.textContent = `${state.fpsSmooth.toFixed(0)} FPS · GPU ${state.gpuMsSmooth.toFixed(2)} ms · WASM ${state.wasmUsSmooth.toFixed(1)} µs`;
+    if (debugMode) {
+      elDebug.textContent = `${cut.slug} · frame ${Math.floor(ft) + 1}/${meta.frames} · ${out[51].toFixed(1)} mm f/${out[65].toFixed(1)} · ${W}×${H} · `
+        + `${state.fpsSmooth.toFixed(0)} fps · GPU ${state.gpuMsSmooth.toFixed(2)} ms · WASM ${state.wasmUsSmooth.toFixed(1)} µs · L1 ${out[84].toFixed(2)} rad · ${out[103].toFixed(0)} km/h`;
+    }
     elScrub.value = String(Math.floor(ft));
 
     for (const btn of elCuts.children) {
-      btn.classList.toggle("active", btn.dataset.slug === cut.slug);
+      btn.setAttribute("aria-current", String(btn.dataset.slug === cut.slug));
     }
     const activeTitle = meta.titles.find((t) => ft >= t.start && ft < t.end);
     if (activeTitle) {
@@ -1509,12 +1676,14 @@ async function main() {
       wasmUs: state.wasmUsSmooth,
       adapter: state.webgpuAdapter,
       webglContexts: state.webglContexts,
+      width: W,
+      rendered: state.rendered,
     };
   }
 
   window.__RELAY_CONTROL__ = {
     setMode(m) { state.mode = m; updateModeBtn(); },
-    setPlaying(p) { state.playing = p; elPlay.textContent = p ? "Pause" : "Play"; },
+    setPlaying(p) { state.playing = p; state.dirty = true; elPlay.textContent = p ? "Pause" : "Play"; },
     stepTo(ft) { state.frameT = ft; renderFrame(ft, 1 / 60); },
     stepShowcase(pos) {
       state.mode = "showcase";
@@ -1526,6 +1695,7 @@ async function main() {
   };
 
   state.ready = true;
+  elMessage.textContent = "";
   renderFrame(state.frameT, 1 / 60);
 
   if (!captureMode) {
@@ -1540,7 +1710,10 @@ async function main() {
           state.frameT = (state.frameT + dt * 24.0) % meta.frames;
         }
       }
-      renderFrame(state.frameT, dt);
+      if (state.playing || state.dirty) {
+        state.dirty = false;
+        renderFrame(state.frameT, dt);
+      }
       requestAnimationFrame(tick);
     }
     requestAnimationFrame(tick);
@@ -1549,5 +1722,5 @@ async function main() {
 
 main().catch((err) => {
   console.error(err);
-  elShot.textContent = `Error: ${err.message}`;
+  elMessage.textContent = err.message;
 });

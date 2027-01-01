@@ -40,8 +40,9 @@ async function main(){
   }
   const finish=target=>device.createRenderPipelineAsync({layout:'auto',vertex:{module:surface,entryPoint:'full'},
     fragment:{module:surface,entryPoint:'street',targets:[{format:target}]}})
-  const [bake,seed,pressure,collect,draw,photograph,optics,paints,metals,sprays]=await Promise.all([
-    compute(surface,'bake'),compute(hydro,'seed'),compute(hydro,'pressure'),compute(hydro,'collect'),
+  const [bake,crush,filterStone,seed,pressure,collect,draw,photograph,optics,paints,metals,sprays]=await Promise.all([
+    compute(surface,'bake'),compute(surface,'crush'),compute(surface,'filterStone'),
+    compute(hydro,'seed'),compute(hydro,'pressure'),compute(hydro,'collect'),
     finish(format),finish('rgba16float'),createOptics(device,format),
     variants({layout:'auto',
       vertex:{module:car,entryPoint:'body',buffers:[{arrayStride:32,stepMode:'instance',attributes:[
@@ -83,6 +84,16 @@ async function main(){
   }
   const encoder=device.createCommandEncoder()
   dispatch(encoder,bake,bind(bake,0,{buffer:field.uniform},relief),32,32)
+  // A 2 mm texel covers the full near field, including the 1.35 m dolly.
+  const stone=device.createTexture({size:[4096,4096],mipLevelCount:7,format:'rgba8unorm',
+    usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING})
+  const level=baseMipLevel=>stone.createView({baseMipLevel,mipLevelCount:1})
+  dispatch(encoder,crush,bindGroup(device,crush,{2:relief,3:sampler,15:level(0)}),512,512)
+  for(let i=1;i<stone.mipLevelCount;i++){
+    dispatch(encoder,filterStone,bind(filterStone,14,level(i-1),level(i)),512>>i,512>>i)
+  }
+  const stoneView=stone.createView()
+  const stoneSampler=device.createSampler({minFilter:'linear',magFilter:'linear',mipmapFilter:'linear'})
   device.queue.submit([encoder.finish()])
   field.uniform.destroy()
   const mesh=wheelMesh()
@@ -125,7 +136,7 @@ async function main(){
     velocitySamples=moving?image('rgba16float',4):null
     velocities=moving?[image('rgba16float'),image('rgba16float')]:[street,mirror]
     display=[draw,photograph].map(pipe=>pools.map((s,i)=>
-      bind(pipe,2,relief,sampler,frame,s,null,pipes[i],null,street,mirror,clamp,...velocities)))
+      bind(pipe,2,relief,sampler,frame,s,null,pipes[i],null,street,mirror,clamp,...velocities,stoneView,null,stoneSampler)))
   }
   function drawCars(enc,target,offset){
     const {paint,cars,rims,wheelGroups,spray,droplets}=passes[Number(!!velocitySamples)]
@@ -246,7 +257,14 @@ async function main(){
     request()
   }
   let steering=false,dragAngle=0,dragX=0
+  const controls=$('details')
+  controls.onkeydown=e=>{
+    if(e.key!=='Escape')return
+    controls.open=false
+    $('summary').focus()
+  }
   canvas.onpointerdown=e=>{
+    controls.open=false
     if(!e.isPrimary||e.button!==0)return
     dragAngle=rotation;dragX=e.clientX
     contact=e.pointerId
@@ -275,7 +293,7 @@ async function main(){
     canvas.setAttribute('aria-label',studio()?'Drag or use arrow keys to rotate the car.':'Drag near the horizon or use arrow keys to steer. Touch the road to move water.')
     pause.textContent=stopped?'Resume':'Pause'
     $('p').textContent=[
-      stopped?'Switch lighting or adjust fog to compare this frame.':'Drag near the headlights to steer. Touch a puddle to stir it.',
+      stopped?'Open Controls to compare lighting and fog on this frame.':'Drag near the headlights to steer. Touch a puddle to stir it.',
       'Brighter blue shows deeper water. White marks the tires.',
       'Arrows show where the water flows. Brighter streaks move faster.',
       'Gold shows raised pavement. Dark grooves collect water.',

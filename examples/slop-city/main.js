@@ -3,7 +3,7 @@ import { Swing, facades } from './swing.js'
 import { Water, dt } from './water.js'
 import { extent } from './fleet.js'
 import { replan } from './urban.js'
-import { renderer, reflectionBytes } from './gpu.js'
+import { renderer, reflectionBytes, renderScale } from './gpu.js'
 const $ = (q) => document.querySelector(q)
 const modes = [...document.querySelectorAll('nav button')]
 const keys = new Set()
@@ -27,7 +27,7 @@ class Drive {
     this.mode = mode
     this.auto = auto
     this.water = new Water(mode)
-    this.time = this.yaw = this.speed = this.tick = 0
+    this.time = this.yaw = this.turn = this.speed = this.tick = 0
     this.x = 1.65
     this.z = startZ
     this.data = new Float32Array(data)
@@ -125,7 +125,6 @@ class Drive {
       this.brake = keys.has('ArrowDown')
       const gas = this.auto || keys.has('ArrowUp')
       const steer = this.auto ? 0.16 * Math.sin(this.time * 1.95) : axis('ArrowRight', 'ArrowLeft')
-      this.yaw += (steer * 0.37 - this.yaw) * 0.21
       const depth = this.water.a.h[this.water.index(this.x, this.z)] || 0
       const acceleration = this.brake ? -10 : gas ? 5 : -2.2
       // Replay uses cruise control for matched poses. Manual throttle feels water drag.
@@ -134,6 +133,8 @@ class Drive {
         0,
         14,
       )
+      if (this.auto) this.yaw += (steer * 0.37 - this.yaw) * 0.21
+      else this.turnWheel(steer)
       let x = clamp(this.x + Math.sin(this.yaw) * this.speed * dt, -5.5, 5.5)
       let z = this.z + Math.cos(this.yaw) * this.speed * dt
       for (let i = 0; i < this.data.length; i += 8) {
@@ -141,12 +142,20 @@ class Drive {
         const dx = Math.abs(this.instances[i] - x),
           dz = this.instances[i + 2] - z
         const { half, reach } = extent(i / 8)
-        if (dx < 1.02 + (cross ? reach : half) && Math.abs(dz) < 2.45 + (cross ? half : reach)) {
-          x = this.x
-          if (dz > 0) {
+        const width = 1.02 + (cross ? reach : half)
+        if (dx < width && Math.abs(dz) < 2.45 + (cross ? half : reach)) {
+          // Steering into a clear neighbour is a flank scrape, not a nose hit.
+          const beside =
+            Math.abs(this.instances[i] - this.x) >= width &&
+            Math.abs(this.instances[i + 2] - this.z) < 2.45 + reach
+          if (beside && !cross) {
+            x = this.x
+            this.speed *= Math.exp(-1.5 * dt)
+          } else if (dz > 0) {
             z = this.z
-            this.speed = 0
-          }
+            // Keep a crawl while steering so the nose can slide clear.
+            this.speed = Math.min(this.speed, this.auto || !steer || steer * this.x > 5.4 ? 0 : 3)
+          } else x = this.x
         }
       }
       this.x = x
@@ -157,6 +166,16 @@ class Drive {
       this.finished = this.z >= endZ
       if (this.finished) this.speed = 0
     }
+  }
+  // The wheel winds on, then the body follows. Speed narrows the lock, and the
+  // kerb straightens the car before it can grind along the edge of the road.
+  turnWheel(steer) {
+    const lock = 0.46 - 0.18 * clamp(this.speed / 14, 0, 1)
+    const room = (side) => Math.max(0, 5.5 - side * this.x) * 0.3
+    const aim = clamp(steer * lock, -room(-1), room(1))
+    const rolling = Math.min(1, this.speed / 2.5)
+    this.turn += (aim - this.turn) * (1 - Math.exp(-14 * dt))
+    this.yaw += (this.turn - this.yaw) * (1 - Math.exp(-8 * rolling * dt))
   }
   rain(ago) {
     this.n = 0
@@ -268,6 +287,9 @@ async function run() {
     debt = last = 0
     modes.forEach((b, i) => b.setAttribute('aria-pressed', i === mode))
     $('main').classList.toggle('noir', mode === 6)
+    const glow = mode >= 5
+    $('#bloom-label').textContent = glow ? 'Extra bloom' : 'Bloom'
+    $('#bloom-note').textContent = glow ? `Adds to ${modes[mode].textContent}’s built-in glow.` : ''
   }
   function show(mix = 1) {
     s.present(mix, draw)
@@ -338,6 +360,8 @@ async function run() {
   $('#camera').ontoggle = () => {
     if (!$('#camera').open && $('#camera').contains(document.activeElement)) document.activeElement.blur()
   }
+  // Redraw a parked or finished frame when a camera setting changes.
+  $('#camera').addEventListener('input', () => (lastFrame = null))
   onkeyup = (e) => keys.delete(key(e))
   onblur = () => keys.clear()
   for (const b of document.querySelectorAll('[data-key]')) {
@@ -399,8 +423,8 @@ async function run() {
       lastFrame !== s ||
       lastTick !== s.tick ||
       lastMix !== mix ||
-      Math.round(innerWidth * devicePixelRatio) !== $('canvas').width ||
-      Math.round(innerHeight * devicePixelRatio) !== $('canvas').height
+      Math.round(innerWidth * renderScale()) !== $('canvas').width ||
+      Math.round(innerHeight * renderScale()) !== $('canvas').height
     ) {
       show(mix)
       lastFrame = s

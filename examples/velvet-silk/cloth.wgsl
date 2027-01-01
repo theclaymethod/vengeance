@@ -174,6 +174,8 @@ struct Drape {
   @location(2) @interpolate(perspective, centroid) t: vec3f, @location(3) uv: vec2f,
   @location(4) @interpolate(perspective, centroid) front: vec4f, @location(5) @interpolate(perspective, centroid) back: vec4f, @location(6) @interpolate(perspective, centroid) bounce: vec2f,
   @location(7) @interpolate(perspective, centroid) home: vec3f,
+  // How fast the normal turns, per metre of cloth.
+  @location(8) curl: f32,
 }
 fn sky(bits: u32) -> vec4f { let c = unpack4x8unorm(bits); return vec4f((c.xyz * 255.0 - 128.0) / 127.0, c.w); }
 fn bounced(i: u32, side: u32) -> f32 {
@@ -187,6 +189,7 @@ fn bounced(i: u32, side: u32) -> f32 {
   let at = sheet.probes + side * cols * rows;
   return mix(mix(bounce[at + v.x + u.x], bounce[at + v.x + u.y], f.x), mix(bounce[at + v.y + u.x], bounce[at + v.y + u.y], f.x), f.y);
 }
+fn turning(a: Vertex, b: Vertex) -> f32 { return length(b.n - a.n) / max(length(b.p - a.p), 0.002); }
 @vertex fn drape(@builtin(vertex_index) i: u32) -> Drape {
   let m = mesh[i];
   var o: Drape;
@@ -195,6 +198,10 @@ fn bounced(i: u32, side: u32) -> f32 {
   o.uv = vec2f(vec2u(i % sheet.cols, i / sheet.cols)) * sheet.span;
   o.front = sky(m.front); o.back = sky(m.back);
   o.bounce = vec2f(bounced(i, 0u), bounced(i, u32(sheet.silk)));
+  // Two knots away, because distant views only move every other one.
+  let along = select(i - 2u, i + 2u, i % sheet.cols + 2u < sheet.cols);
+  let down = select(i - 2u * sheet.cols, i + 2u * sheet.cols, i / sheet.cols + 2u < sheet.rows);
+  o.curl = max(turning(m, mesh[along]), turning(m, mesh[down]));
   return o;
 }
 struct Lit { key: vec3f, rest: vec3f }
@@ -251,14 +258,15 @@ fn satin(yarn: vec2f) -> Weave {
 // Linear noise with one texel per `cell`, faded out before a pixel can step over a texel.
 fn thread(at: vec2f, cell: vec2f, layer: f32, wide: vec2f) -> f32 {
   let w = wide / cell;
-  return (textureSampleLevel(grain, tile, vec3f(at / (cell * 64.0), layer), 0.0).r - 0.5) * (1.0 - smoothstep(0.3, 0.8, max(w.x, w.y)));
+  return (textureSampleLevel(grain, tile, vec3f(at / (cell * 64.0), layer), 0.0).r - 0.5) * (1.0 - smoothstep(0.15, 0.55, max(w.x, w.y)));
 }
 
 @fragment fn silk(o: Drape, @builtin(front_facing) outside: bool) -> @location(0) vec4f {
-  spin = dither(o.clip.xy);
   let v = normalize(scene.eye.xyz - o.p);
   var n = normalize(o.n);
-  var blur = blurOf(n);
+  // Folds finer than a pixel widen the highlight instead of sparkling across it.
+  let foot = o.curl * max(length(dpdx(o.p)), length(dpdy(o.p)));
+  var blur = blurOf(n) + min(0.3 * foot * foot, 0.25);
   let outer = outside;
   n = select(-n, n, outer);
   let open = select(o.back, o.front, outer);
@@ -266,7 +274,10 @@ fn thread(at: vec2f, cell: vec2f, layer: f32, wide: vec2f) -> f32 {
   let yarn = o.uv * vec2f(760.0, 3660.0);
   let across = dpdx(yarn); let down = dpdy(yarn);
   let wide = abs(across) + abs(down);
-  let close = 1.0 - smoothstep(0.2, 0.5, max(wide.x, wide.y));
+  let close = 1.0 - smoothstep(0.12, 0.38, max(wide.x, wide.y));
+  // Dither only resolved yarns. A different shadow kernel on every distant
+  // pixel makes a thin fold look stippled as the camera moves.
+  spin = dither(o.clip.xy) * (0.2 * close);
   // Warp ends differ in thickness, picks in tension, and the reed gathers warp into faint bands that still read from a few metres.
   let slub = thread(yarn, vec2f(1.0, 128.0), 0.37, wide);
   let barre = thread(yarn, vec2f(96.0, 1.0), 0.19, wide);
@@ -275,8 +286,8 @@ fn thread(at: vec2f, cell: vec2f, layer: f32, wide: vec2f) -> f32 {
   var f = frame(n, o.t);
   // Irregular yarns calm down where the key only skims, or a fold's terminator breaks into blotches.
   let lean = mix(0.2, 1.0, smoothstep(0.1, 0.6, abs(dot(n, normalize(scene.key.xyz - o.p)))));
-  f = frame(normalize(n + (f[1] * (slub * 0.34 + reed * 0.24 + streak * 0.10) + f[0] * (barre * 0.24 + streak * 0.05)) * lean), o.t);
-  var gap = 1.0 + 0.30 * slub + 0.16 * barre + 0.20 * reed;
+  f = frame(normalize(n + (f[1] * (slub * 0.16 + reed * 0.09 + streak * 0.05) + f[0] * (barre * 0.05 + streak * 0.02)) * lean), o.t);
+  var gap = 1.0 + 0.14 * slub + 0.03 * barre + 0.07 * reed;
   // Thicker, looser yarns scatter wider, and so does a weave too fine to draw.
   blur = max(blur + 0.018 * slub + 0.012 * reed + 0.003 * (1.0 - close), 0.0);
   if (close > 0.0) {
@@ -308,7 +319,7 @@ fn leaned(n: vec3f, t: vec3f, lean: vec2f) -> mat3x3f {
 fn velvetFrame(n: vec3f, t: vec3f, p: vec3f) -> mat3x3f {
   // Crushed patches a few centimetres across, drawn out down the fall of the gown.
   let crush = textureSampleLevel(grain, tile, p * vec3f(1.1, 1.1, 0.42), 0.0).rg - 0.5;
-  return leaned(n, t, nap(p).xy * 0.34 + crush * vec2f(0.42, 0.30));
+  return leaned(n, t, nap(p).xy * 0.20 + crush * vec2f(0.42, 0.30));
 }
 // Tufts about 3 mm across: a random lean at each point of the drape, gone before it is finer than the pixels.
 fn tufts(home: vec3f, texels: f32) -> vec3f {
@@ -323,7 +334,7 @@ fn tufts(home: vec3f, texels: f32) -> vec3f {
   if (inside) { n = -n; }
   var f = velvetFrame(n, o.t, o.home);
   let tuft = tufts(o.home, max(length(dpdx(o.home)), length(dpdy(o.home))) * 333.0);
-  f = frame(normalize(f[2] + f[0] * tuft.x * 0.7 + f[1] * tuft.y * 0.7), o.t);
+  f = frame(normalize(f[2] + f[0] * tuft.x * 0.22 + f[1] * tuft.y * 0.22), o.t);
   let d = normalize(scene.key.xyz - o.p);
   let s = shade(keyMap, scene.keyView, o.p, n, d, 1.0);
   let open = select(o.front, vec4f(n, 0.12), inside);
@@ -336,12 +347,12 @@ struct Pile {
   @location(0) root: vec3f, @location(1) height: f32, @location(2) @interpolate(perspective, centroid) key: vec3f, @location(3) @interpolate(perspective, centroid) rest: vec3f,
   @location(4) @interpolate(perspective, centroid) p: vec3f, @location(5) @interpolate(perspective, centroid) n: vec3f, @location(6) @interpolate(perspective, centroid) edge: f32,
 }
-const PILE = 0.0042;
+const PILE = 0.0014;
 @vertex fn pile(@builtin(vertex_index) i: u32, @builtin(instance_index) layer: u32) -> Pile {
   let m = mesh[i]; let g = glow[i];
   let h = (f32(layer) + 1.0) / scene.layers;
-  let f = leaned(m.n, m.t, nap(m.home).xy * 0.34);
-  let p = m.p + (f[2] * h + f[0] * 0.42 * h * h) * PILE + m.n * 0.0009;
+  let f = leaned(m.n, m.t, nap(m.home).xy * 0.20);
+  let p = m.p + (f[2] * h + f[0] * 0.42 * h * h) * PILE + m.n * 0.0004;
   var o: Pile;
   o.clip = scene.view * vec4f(p, 1.0);
   o.root = m.home; o.height = h; o.key = g.key.rgb; o.rest = g.rest.rgb; o.p = p; o.n = m.n;
@@ -349,7 +360,7 @@ const PILE = 0.0042;
   return o;
 }
 @fragment fn strand(o: Pile) -> @location(0) vec4f {
-  let q = o.root * 24.0;
+  let q = o.root * 40.0;
   let wide = sqrt(length(dpdx(q)) * length(dpdy(q))) * 90.0;
   let a = textureSample(grain, tile, q);
   let b = textureSample(grain, tile, q * 1.83 + 0.31);
@@ -359,7 +370,7 @@ const PILE = 0.0042;
   let crisp = smoothstep(bar - 0.07, bar + 0.09 + 0.03 * wide, seed);
   let thin = 0.34 * (1.0 - o.height) * (1.0 - o.height) + 0.035;
   let mean = 1.0 - pow(1.0 - thin, 12.0 / scene.layers);
-  let cover = mix(crisp * 0.92, mean, far) * smoothstep(-0.35, 0.05, o.edge);
+  let cover = mix(crisp * 0.92, mean, max(far, 0.65)) * smoothstep(-0.35, 0.05, o.edge);
   if (cover < 0.004) { discard; }
   let d = normalize(scene.key.xyz - o.p);
   var s = 0.0;
@@ -368,14 +379,58 @@ const PILE = 0.0042;
     let w = c.xyz / c.w; let uv = w.xy * vec2f(0.5, -0.5) + 0.5;
     for (var k = 0u; k < 4u; k++) { s += 0.25 * textureSampleCompareLevel(keyMap, compare, uv + spiral(k, 4.0, 0.0) * 0.0016, w.z - 0.0002); }
   }
-  let depth = mix(0.16 + 1.35 * o.height * o.height, 0.55 + 0.8 * o.height, far);
-  let tone = mix(0.55 + 0.9 * b.b, 1.0, far);
+  let depth = mix(0.55 + 0.75 * o.height * o.height, 0.65 + 0.6 * o.height, far);
+  let tone = mix(0.85 + 0.3 * b.b, 1.0, far);
   // Tufts leaning into the lamp catch it, most where the pile is seen side on.
   let tuft = tufts(o.root, wide * 0.15);
   let graze = 1.0 - saturate(o.edge);
-  let catching = 1.0 + dot(tuft, d) * (0.9 + 1.8 * graze * graze);
+  let catching = 1.0 + dot(tuft, d) * (0.3 + 0.6 * graze * graze);
   let c = squash(max(o.key * s + o.rest, vec3f(0.0)) * depth * tone * max(catching, 0.15));
   return vec4f(c.rgb * cover, cover);
+}
+
+// ---- Neckline ----
+
+// The gown ends in a ring at the neck. A rolled velvet binding covers the cut, and a domed cap closes the form.
+const NECK = 224u;
+struct Rim { at: u32, centre: vec3f, out: vec3f, reach: f32 }
+fn rimAt(k: u32) -> Rim {
+  let at = (k % NECK) * ((sheet.cols - 1u) / NECK);
+  let centre = 0.5 * (mesh[0].p + mesh[(sheet.cols - 1u) / 2u].p);
+  let arm = mesh[at].p - centre;
+  return Rim(at, centre, normalize(vec3f(arm.xy, 0.0)), length(arm.xy));
+}
+// Corner `i` of a grid `NECK` round, as (step round, step across).
+fn corner(i: u32, across: u32) -> vec2u {
+  const quad = array<vec2u, 6>(vec2u(0, 0), vec2u(1, 0), vec2u(1, 1), vec2u(0, 0), vec2u(1, 1), vec2u(0, 1));
+  let cell = i / 6u;
+  return vec2u(cell / across, cell % across) + quad[i % 6u];
+}
+@vertex fn binding(@builtin(vertex_index) i: u32) -> Drape {
+  let c = corner(i, 12u); let rim = rimAt(c.x); let m = mesh[rim.at];
+  let a = f32(c.y) / 12.0 * 2.0 * PI;
+  let n = rim.out * cos(a) + vec3f(0.0, 0.0, sin(a));
+  var o: Drape;
+  // Lit as though flatter on top, so the back lamp does not draw a white hairline along it.
+  o.p = m.p + n * 0.0048; o.n = normalize(rim.out * max(cos(a), 0.35) + vec3f(0.0, 0.0, 0.3 * sin(a))); o.t = vec3f(-rim.out.y, rim.out.x, 0.0); o.home = m.home + n * 0.0048;
+  o.clip = scene.view * vec4f(o.p, 1.0);
+  o.uv = vec2f(0.0); o.front = vec4f(n, 0.8); o.back = o.front;
+  o.bounce = vec2f(bounced(rim.at, 0u));
+  return o;
+}
+@vertex fn cap(@builtin(vertex_index) i: u32) -> Stone {
+  let c = corner(i, 6u); let rim = rimAt(c.x);
+  let b = f32(c.y) / 6.0 * 0.5 * PI;
+  const DOME = 0.018;
+  var o: Stone;
+  o.p = rim.centre + rim.out * rim.reach * cos(b) + vec3f(0.0, 0.0, DOME * sin(b));
+  o.n = normalize(rim.out * cos(b) / max(rim.reach, 0.01) + vec3f(0.0, 0.0, sin(b) / DOME));
+  o.clip = scene.view * vec4f(o.p, 1.0);
+  return o;
+}
+@fragment fn lacquer(o: Stone) -> @location(0) vec4f {
+  spin = dither(o.clip.xy);
+  return squash(stone(o.p, normalize(o.n), normalize(scene.eye.xyz - o.p), vec3f(0.018, 0.011, 0.008), 0.34, false, true));
 }
 
 // ---- Stone ----

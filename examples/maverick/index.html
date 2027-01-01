@@ -2,7 +2,7 @@
 <meta charset="utf-8" />
 <meta
   name="viewport"
-  content="width=device-width, initial-scale=1, user-scalable=no"
+  content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover"
 />
 <link rel="icon" href="data:," />
 <title>Maverick · Canyon flight</title>
@@ -22,7 +22,7 @@
   }
   output {
     position: absolute;
-    bottom: 2.5%;
+    bottom: max(2.5%, env(safe-area-inset-bottom));
     left: 50%;
     transform: translateX(-50%);
     white-space: pre;
@@ -36,11 +36,13 @@
   nav,
   strong {
     position: absolute;
-    top: 12px;
+    top: max(12px, env(safe-area-inset-top));
     text-shadow: 0 1px 4px #081520;
   }
   nav {
-    left: 12px;
+    left: max(12px, env(safe-area-inset-left));
+    display: flex;
+    gap: 6px;
   }
   button {
     color: inherit;
@@ -48,17 +50,50 @@
     background: #091a28a8;
     border: none;
     border-radius: 6px;
-    padding: 10px;
+    padding: 0 12px;
+    min-height: 44px;
+    touch-action: manipulation;
     cursor: pointer;
   }
+  button:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  button:focus-visible {
+    outline: 2px solid #80ffde;
+    outline-offset: 2px;
+  }
   strong {
-    top: 15%;
+    top: max(15%, calc(max(12px, env(safe-area-inset-top)) + 50px));
     width: 100%;
     text-align: center;
     pointer-events: none;
+    text-shadow:
+      0 0 2px #04101c,
+      0 1px 2px #04101c,
+      0 0 5px #04101c,
+      0 1px 9px #04101c;
   }
   output {
     pointer-events: none;
+  }
+  @media (pointer: coarse), (max-width: 640px) {
+    nav {
+      right: max(12px, env(safe-area-inset-right));
+      justify-content: space-between;
+    }
+    #launch,
+    #flares {
+      position: fixed;
+      right: max(16px, env(safe-area-inset-right));
+      bottom: calc(max(2.5%, env(safe-area-inset-bottom)) + 36px);
+      min-width: 72px;
+      height: 72px;
+      border-radius: 36px;
+    }
+    #flares {
+      margin-bottom: 84px;
+    }
   }
 </style>
 <canvas
@@ -70,9 +105,10 @@
   style="position: absolute; inset: 0; pointer-events: none"
 ></canvas>
 <nav>
-  <button id="pilot" disabled>Autopilot [P]</button>
-  <button id="safety" disabled>GCAS on [G]</button>
-  <button id="launch" disabled>Missile [M]</button>
+  <button id="pilot" disabled>Autopilot</button>
+  <button id="safety" disabled>GCAS on</button>
+  <button id="launch" disabled>Missile</button>
+  <button id="flares" disabled>Flares</button>
 </nav>
 <strong role="alert"></strong>
 <output></output>

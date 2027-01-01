@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" href="data:,">
 <title>Tidal glaze · Relic</title>
 <style>
 * { box-sizing:border-box }
 body { margin:0; background:#111415; color:#f5f4ee; font:15px/1.5 system-ui; font-variant-numeric:tabular-nums }
-main { width:min(1220px,92%); margin:clamp(20px,4vh,50px) auto 60px }
+main { width:min(1220px,92%); margin:max(clamp(20px,4vh,50px),env(safe-area-inset-top)) auto max(60px,env(safe-area-inset-bottom)) }
 header, figcaption, .control { display:flex; align-items:baseline; justify-content:space-between; gap:6px }
 h1,h2,p,figure { margin:0 }
 h1 { font-size:clamp(30px,3.4vw,48px); line-height:1.1; font-weight:520; letter-spacing:-.05em }
@@ -36,6 +36,8 @@ code { font-family:ui-monospace,monospace }
   pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px }
   main { width:calc(100% - 32px) }
   body { font-size:14px }
+  header { align-items:center }
+  header a { min-height:44px; display:flex; align-items:center }
   .views,.controls { grid-template-columns:1fr }
   .views canvas { aspect-ratio:2.15 }
   .maps,.views { gap:12px }
