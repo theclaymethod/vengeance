@@ -3,7 +3,7 @@
 import {execFile} from 'node:child_process'
 import {promisify,isDeepStrictEqual} from 'node:util'
 import {createServer} from 'node:http'
-import {readFile,writeFile,rename} from 'node:fs/promises'
+import {readFile,writeFile,rename,mkdtemp,rm} from 'node:fs/promises'
 import {extname,join} from 'node:path'
 import {cpus} from 'node:os'
 // Optional examples replay before the three screen targets in verify --all.
@@ -104,8 +104,14 @@ try{
         if(!m.identical||!m.dense_identical)throw Error('Metal and WebGPU differ. Check both dense and tiled readbacks.')
         console.log(m.name+' · Metal ↔ WebGPU '+m.parity_db+' dB · '+m.teacher_ms.toFixed(3)+' → '+m.shader_ms.toFixed(3)+' ms · '+m.speedup.toFixed(1)+'× dense · '+m.matched_speedup.toFixed(2)+'× same grid')
       }
-      await writeFile(file+'.new',JSON.stringify(cert,null,2)+'\n')
-      await rename(file+'.new',file)
+      const staging=await mkdtemp(file+'.')
+      try{
+        const temp=join(staging,'certificate.json')
+        await writeFile(temp,JSON.stringify(cert,null,2)+'\n')
+        await rename(temp,file)
+      }finally{
+        await rm(staging,{recursive:true,force:true})
+      }
     }
     if(name && measurements[0].motion){
       await chrome('screenshot',process.cwd()+'/.scratch/'+name+'-comparison.png')

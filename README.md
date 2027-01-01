@@ -18,6 +18,8 @@ python3 -m http.server 8080 --bind 127.0.0.1
 
 Open [the starter](http://127.0.0.1:8080/). Run `vengeance watch` in the project directory to update the bundle on save. Reload the page after an edit. Watch waits for two stable reads, then uses 384 quantized updates from the last successful model. A cold bake uses 1,600 Adam updates with INT8 rounding in the last third. Watch and the library report native metrics immediately. Run `vengeance verify` to attach fresh Chrome measurements. The CLI bake command already does both.
 
+In one project, overlapping `bake` and `verify` commands run one at a time because they share native replay files in `.scratch`. Watch releases the lock between updates and applies the latest stable edit when the project is free. Separate project directories can run in parallel.
+
 ## Explore the WebGPU examples
 
 Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1`.

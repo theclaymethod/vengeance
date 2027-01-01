@@ -60,6 +60,10 @@ priv fn watch(b:vengeance.Vengeance,t:vengeance.Target)
         invalid = false
         if current != pending { pending = move current; continue }
         if current == previous { continue }
+        // Keep watching while another command is using the shared replay files.
+        // Only mark an edit handled once we can actually bake it.
+        let .Some(guard) = std.sys.Fs.try_lock_path(REPLAY)? else { continue }
+        defer guard.release()
         previous = current.clone()
         let start = std.sys.Clock.now()
         b.compile(current,mut cache) catch {
@@ -108,6 +112,21 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
         if a.len() != 1 { return usage("init takes no options. Run it in the new project directory") }
         return init(root)?
     }
+    if cmd != "bake" && cmd != "verify" && cmd != "watch" { return usage("Choose init, bake, watch or verify") }
+    std.sys.Fs.make_dir_all(".scratch")?
+    if cmd == "watch" { return execute(a,root)? }
+    // Native and browser replay exchange target-named files even for different --out paths.
+    let guard = std.sys.Fs.lock_path(REPLAY)?
+    defer guard.release()
+    execute(a,root)?
+}
+
+priv const REPLAY:str = ".scratch/vengeance"
+
+priv fn execute(a:Vec<str>,root:str) -> u8 needs { std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
+    fails { vengeance.GpuError, std.sys.IoError, std.Malformed, std.json.Bad, std.sys.Nonzero, NotFound }
+{
+    let cmd = a[0]
     if cmd == "verify" && a.contains("--all") {
         if a.len() != 2 { return usage("Use verify --all on its own or verify --out DIR for one bundle") }
         if std.sys.Fs.exists("dist/surface/vengeance.json")? {
@@ -124,7 +143,6 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,vengeance.Blas }
         chrome(root,[])?
         return 0
     }
-    if cmd != "bake" && cmd != "verify" && cmd != "watch" { return usage("Choose init, bake, watch or verify") }
     let options:Vec<str> = ["--target","--coarse-grid","--budget","--adapter","--rooms","--emit","--struct","--min-psnr","--max-ms"]
     let flags:Map<str,str> = Map.new()
     let shared = false
