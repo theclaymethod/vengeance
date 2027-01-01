@@ -8,10 +8,25 @@ python3 -m http.server 17907 --bind 127.0.0.1
 
 The machine-readable directory lives in [`catalog.json`](catalog.json). Follow the [PBR and parallax workflow](../TECHNIQUES.md#materials-under-raking-light) when changing a material.
 
+## Matched footage
+
+Run from the repository root with Node, Pulse and WebGPU Chrome. Use a new output folder per revision. Prepare [street materials](slop-city/README.md), [Relay scenery](the-relay/README.md) and [the relief bundle](relief/README.md) once on each capture machine.
+
+```sh
+node examples/cinema/capture.mjs --check .scratch/load-check
+node examples/cinema/capture.mjs all .scratch/trailer
+node examples/cinema/capture.mjs maverick-rear .scratch/ridge
+```
+
+`--check` loads every local scene and captures its first three frames. `all` records the full [shot list](cinema/shots.json) in order. A single shot uses the same timing as the batch. The [director](cinema/director.js) runs only in the capture process. It fixes the random stream, waits for scene readiness, and advances the scene on Pulse’s 60 Hz clock. Keep the shot, input assets and camera schedule unchanged across versions. GPU particle order and encoded bytes can vary.
+
+Use the clean, silent 1920×1080 MP4s as Pulse trailer sources. `clips.json` lists verified shots in edit order with their action, frame count and hash. Keep The Relay’s accompanying credits and license with any edit. A failed batch leaves individual receipts but no completed clip list. The four externally hosted projects below need their own rigs.
+
 ## Flagship Showcases
 
 | Example | Summary | Notes |
 |---|---|---|
+| [Cairnmaw](destruction/) | Drive a stone giant through a city and bring down towers. | [README](destruction/README.md) |
 | [Tide](tide/) | Stir the shoreline and watch bioluminescent trails drift between rocks. | [README](tide/README.md) |
 | [Wet asphalt](asphalt/) | Steer through rain, switch cars, and pause to inspect tire wakes and reflections over a learned roadbed. | [README](asphalt/README.md) |
 | [Pool](pool/) | Make ripples, go underwater, and compare neural caustics against a traced reference. | [README](pool/README.md) |

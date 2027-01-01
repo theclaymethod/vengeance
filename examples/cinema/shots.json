@@ -1,0 +1,20 @@
+{
+  "asphalt": ["asphalt", 300, "", "Track approaching headlamps and pull focus to the puddle"],
+  "cascade": ["cascade", 300, "?fixed", "Orbit the collision of the two particle waves"],
+  "destruction": ["destruction", 360, "?fixed", "Arc around Cairnmaw through a swipe, stomp and tail strike"],
+  "forest-trail": ["forest-trail", 300, "?film", "Track the truck from the flank into its muddy wake"],
+  "maverick": ["maverick", 510, "?replay", "Chase the jet down the canyon into afterburner"],
+  "maverick-rear": ["maverick", 300, "?replay", "Look back across the ridges as the jet climbs"],
+  "origami": ["origami", 300, "", "Follow the hinges from butterfly to lotus"],
+  "pool": ["pool", 300, "", "Orbit the basin and draw a wave across it"],
+  "relief": ["relief", 240, "", "Lock on the neural tile and rake light across it"],
+  "sdf-singularity": ["sdf-singularity", 360, "?studio&cinema&seed=6231", "Chase the pack through a boost and gate crossing"],
+  "slop-city": ["slop-city", 300, "?road=neon&seed=221&measure", "Pull back as the car accelerates under neon"],
+  "swing": ["slop-city", 300, "?road=neon&seed=221&measure&swing", "Follow the swing across the avenue"],
+  "spectral-glass": ["spectral-glass", 300, "?fixed", "Hold the prism while the beam splits"],
+  "statue": ["statue", 300, "", "Orbit the sculpture as the key light turns"],
+  "the-relay": ["the-relay", 360, "?capture=1", "Follow the rover through the opening showcase cuts"],
+  "tide": ["tide", 300, "", "Trace a luminous wake across the shore"],
+  "velvet-silk": ["velvet-silk", 360, "?cinema&step&clean", "Track the silk as the wind lifts it"],
+  "wormhole-tokyo": ["wormhole-tokyo", 300, "?mode=film", "Dolly toward the portal and turn toward the street"]
+}
