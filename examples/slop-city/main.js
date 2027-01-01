@@ -1,6 +1,7 @@
 import { shutterControls } from './shutter.js'
 import { Swing, facades } from './swing.js'
 import { Water, dt } from './water.js'
+import { extent } from './fleet.js'
 import { replan } from './urban.js'
 import { renderer, reflectionBytes } from './gpu.js'
 const $ = (q) => document.querySelector(q)
@@ -18,6 +19,7 @@ function travel(t) {
   const m = t < 3 || t > 11 ? (4 * r * r) / 3 : 8 * Math.min(t, 14 - t) - 12
   return t < 7 ? m : 88 - m
 }
+const axle = (slot) => Math.max(1.43, extent(slot).reach - 2)
 class Drive {
   constructor(data, weather, auto) {
     this.weather = weather
@@ -35,15 +37,15 @@ class Drive {
     this.spray = new Float32Array(16384 * 4)
     this.n = 0
     for (let i = 0; i < this.data.length; i += 8) {
-      if (this.data[i + 5] === 0) this.water.parked(this.data[i], this.data[i + 2])
+      if (this.data[i + 5] === 0) this.water.parked(this.data[i], this.data[i + 2], axle(i / 8))
     }
     this.traffic()
   }
-  tires(x, z, v, cross = false) {
+  tires(x, z, v, cross = false, reach = 1.43) {
     if (!this.mode || !v || Math.abs(x) > 10) return
     for (const side of [-0.88, 0.88])
-      for (const axle of [-1.43, 1.43])
-        this.water.tire(x + (cross ? axle : side), z + (cross ? side : axle), v, cross)
+      for (const along of [-reach, reach])
+        this.water.tire(x + (cross ? along : side), z + (cross ? side : along), v, cross)
   }
   traffic() {
     const a = this.instances,
@@ -61,7 +63,7 @@ class Drive {
       a[i + 4] = src[i + 4]
       a[i + 5] = d / 0.344
       this.codes[i + 6] = kind && (t <= 0.3 || t > 11) ? 1 : 0
-      if (kind) this.tires(x, z, ((ramp(t) * 8) / 3) * (cross ? 108 / 88 : 1), cross)
+      if (kind) this.tires(x, z, ((ramp(t) * 8) / 3) * (cross ? 108 / 88 : 1), cross, axle(i / 8))
     }
     const j = src.length
     a.set([this.x, 0, this.z, this.yaw, 0.22, (this.z - startZ) / 0.344], j)
@@ -96,7 +98,8 @@ class Drive {
         const cross = this.data[i + 5] === 2
         const dx = Math.abs(this.instances[i] - x),
           dz = this.instances[i + 2] - z
-        if (dx < (cross ? 3.35 : 2.02) && Math.abs(dz) < (cross ? 3.45 : 4.78)) {
+        const { half, reach } = extent(i / 8)
+        if (dx < 1.02 + (cross ? reach : half) && Math.abs(dz) < 2.45 + (cross ? half : reach)) {
           x = this.x
           if (dz > 0) {
             z = this.z
@@ -219,6 +222,7 @@ async function run() {
     keys.clear()
     debt = last = 0
     modes.forEach((b, i) => b.setAttribute('aria-pressed', i === mode))
+    $('main').classList.toggle('noir', mode === 6)
   }
   function show() {
     draw(s)
@@ -310,7 +314,7 @@ async function run() {
     })
   }
   const initial = { dry: 0, rain: 1, pool: 2, night: 3, fog: 4, neon: 5, noir: 6 }[options.get('road')]
-  reset(Number.isInteger(initial) ? initial : 2, true, options.has('swing'))
+  reset(Number.isInteger(initial) ? initial : 5, true, options.has('swing'))
   show()
   await device.queue.onSubmittedWorkDone()
   if (stopped) return

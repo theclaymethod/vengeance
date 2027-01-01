@@ -59,10 +59,10 @@ export class Water {
       row = Math.floor((z - origin) / dx)
     return col < 0 || col >= W || row < 0 || row >= H ? -1 : row * W + col
   }
-  parked(x, z) {
+  parked(x, z, reach = 1.43) {
     // Impermeable contact patches under the parked cars along each curb.
     for (const side of [-0.88, 0.88])
-      for (const axle of [-1.43, 1.43]) {
+      for (const axle of [-reach, reach]) {
         const i = this.index(x + side, z + axle)
         if (i < 0 || this.blocked[i]) continue
         this.blocked[i] = 1

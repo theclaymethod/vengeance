@@ -93,7 +93,7 @@ fn crown(x:f32)->f32{return max(0.,8.5-abs(x))*.02;}
   let pitch=.48*max(size.x,size.z)/size.y;
   b.normal=normalize(b.normal+vec3f(0.,1./max(.3,1./pitch),0.)*(1.-abs(b.normal.y)));
  }
- if(code.x==82){
+ if(code.x==82 && ((code.y>>4)&3u)!=3u){
   // Awning cloth falls from the wall to a short valance on its outer edge.
   let toward=(code.y>>24)&3u;
   let side=select(1.,-1.,(toward&1u)!=0u);
@@ -144,6 +144,171 @@ fn proportions(seed:u32)->vec4f {
  b.motion=vec2f(dims.z,f32(code.x));
  return b;
 }
+// Trucks, buses, trains and spinners expand from a table of boxes and wheels.
+struct Part { at:vec3f, material:f32, size:vec3f, extra:f32 }
+@group(0) @binding(28) var<storage,read> parts:array<Part>;
+@vertex fn hauler(@builtin(vertex_index) id:u32,@builtin(instance_index) instance:u32,
+ @location(0) center:vec3f,@location(1) dims:vec3f,@location(2) code:vec2u)->Hit {
+ let head=parts[code.x>>8].at;
+ let boxes=u32(head.y)*36u;
+ let round=id>=boxes;
+ let slot=u32(head.x)+select(id/36u,u32(head.y)+(id-boxes)/144u,round);
+ let part=parts[slot];
+ var local:vec3f;
+ var normal:vec3f;
+ var shape:vec3f;
+ if(round){
+  let v=(id-boxes)%144u;
+  let side=sign(part.at.x);
+  let corner=array<vec2f,9>(vec2f(0.,-1.),vec2f(1.,-1.),vec2f(0.,1.),vec2f(0.,1.),vec2f(1.,-1.),vec2f(1.,1.),vec2f(0.,2.),vec2f(1.,2.),vec2f(.5,3.))[v%9u];
+  let a=(f32(v/9u)+corner.x)*.3926991;
+  let face=corner.y>=2.;
+  let r=select(part.size.y,0.,corner.y==3.);
+  local=vec3f(select(corner.y*side,side,face),vec2f(cos(a),sin(a))*r/part.size.y);
+  shape=vec3f(local.x*part.size.x*.5,local.yz*part.size.y);
+  normal=select(vec3f(0.,cos(a),sin(a)),vec3f(side,0.,0.),face);
+ }else{
+  let v=id%36u;
+  let k=(v/6u)*4u+array<u32,6>(0,1,2,2,1,3)[v%6u];
+  let q=vec3f(f32(k&1u),f32((k>>1u)&1u),f32((k>>2u)&1u))-.5;
+  local=select(select(q,q.yzx,k<16u),q.zxy,k<8u);
+  normal=select(select(vec3f(0,0,1),vec3f(0,1,0),k<16u),vec3f(1,0,0),k<8u)*sign(q.z);
+  shape=local*part.size;
+  // Only the nose leans. A negative rake sets the top of the glass back.
+  let rake=select(part.extra,0.,part.material==6.)*step(0.,local.z);
+  shape.z+=rake*(local.y+.5);
+  if(rake!=0. && normal.z>.5){normal=normalize(vec3f(0.,-rake,part.size.y));}
+ }
+ var b:Hit;
+ b.local=local;
+ b.size=part.size;
+ b.world=center+turn(shape+part.at,dims.x);
+ if(center.y==0.){b.world.y+=crown(b.world.x);}
+ b.normal=turn(normal,dims.x);
+ b.pos=project(b.world);
+ b.code=vec2u(u32(part.material),select(code.y,bitcast<u32>(part.extra),part.material==6.));
+ b.motion=vec2f(select(dims.x,dims.z,round),f32(code.x&1u));
+ b.vehicle=instance;
+ return b;
+}
+@fragment fn livery(b:Hit)->@location(0) vec4f {
+ if(mirrored && b.world.y< -.2){discard;}
+ let m=b.code.x;
+ let paint=swatch(0,(b.code.y>>19)&15u);
+ let trim=swatch(1,(b.code.y>>19)&15u);
+ let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.);
+ let ray=normalize(b.world-eye);
+ var n=normalize(b.normal);
+ let night=nightScene();
+ var made:Finish;
+ if(m==20u){
+  let r=length(b.local.yz);
+  let angle=atan2(b.local.y,b.local.z)+b.motion.x;
+  let hub=step(r,.56)*step(.5,abs(b.local.x));
+  let bolts=step(abs(r-.34),.05)*step(.55,cos(angle*8.));
+  made.color=mix(vec3f(.028),vec3f(.34)*(.7+.3*cos(angle*4.)),hub)+bolts*.25-hub*step(r,.16)*.14;
+  return tagged(relight(made,b.world,n),b.vehicle);
+ }
+ // Roll the light over each edge as a pressed panel would.
+ let yaw=b.motion.x;
+ var ln=turn(n,-yaw);
+ let gap=.5*b.size-abs(b.local*b.size);
+ let bevel=min(vec3f(.09),b.size*.3);
+ let bend=(1.-smoothstep(vec3f(0.),bevel,gap))*sign(b.local)*(1.-step(vec3f(.5),abs(ln)));
+ ln=normalize(ln+bend*.85);
+ n=turn(ln,yaw);
+ let flank=abs(ln.x)>.6;
+ let end=abs(ln.z)>.6;
+ let at=vec2f(select(-b.local.x*b.size.x*sign(ln.z),b.local.z*b.size.z*sign(ln.x),flank),b.local.y*b.size.y);
+ let bounce=reflect(ray,n);
+ let fresnel=.04+.96*pow(1.-saturate(abs(dot(ray,n))),5.);
+ var sheen=0.;
+ let env=reflectStreet(bounce,b.world,select(.2,.03,m==1u || m==5u));
+ switch(m){
+  case 0u:{made.color=paint;sheen=1.;}
+  case 1u:{made.color=vec3f(.012,.018,.024);sheen=1.8;
+   made.emit=vec3f(.1,.16,.17)*smoothstep(-.3,-.5,b.local.y)*select(0.,1.,night);}
+  case 3u:{made.color=vec3f(.9);made.emit=headlamp(vec3f(2.3,2.25,2.05));}
+  case 4u:{made.color=vec3f(.4,.02,.02);made.emit=vec3f(1.,.05,.025)*(.62+1.3*b.motion.y);}
+  case 5u:{
+   // A lit saloon: posts, grab rails and riders at two depths.
+   let sight=vec2f(dot(ray,turn(vec3f(select(-sign(ln.z),0.,flank),0.,select(0.,sign(ln.x),flank)),yaw)),ray.y)/max(.3,abs(dot(ray,n)));
+   let post=abs(fract(at.x/1.52)-.5)*1.52;
+   let rim=min(gap.y,select(gap.x,post-.05,flank));
+   made.color=mix(vec3f(.03,.034,.038),paint*.5,.3);
+   sheen=1.5;
+   if((flank || end) && rim>.05){
+    let deep=at+sight*.9;
+    let y=deep.y/b.size.y+.5;
+    var room=mix(vec3f(.15,.1,.065),vec3f(.66,.5,.32),smoothstep(.1,1.,y));
+    room+=vec3f(.8,.68,.48)*smoothstep(.05,.02,abs(y-.94));
+    room=mix(room,vec3f(.3,.05,.06),step(y,.34)*step(.14,fract(deep.x/.78))*.8);
+    room+=vec3f(.3,.26,.16)*step(abs(fract(deep.x/1.56)-.5),.012);
+    for(var k=0;k<2;k++){
+     let m2=at+sight*(.35+.7*f32(k));
+     let seat=m2.x/.78+f32(k)*.37;
+     let who=hash(vec2f(floor(seat),f32(b.vehicle)+f32(k)*7.));
+     let u=(fract(seat)-.5)*.78+(who-.5)*.2;
+     let top=(.18+.22*who)*b.size.y*.5;
+     let drop=top-m2.y;
+     let shoulders=.07+.14*smoothstep(.1,.24,drop)+.02*drop;
+     if(who>.5 && (length(vec2f(u*1.15,drop))<.1 || (drop>.07 && abs(u)<shoulders))){
+      room=mix(vec3f(.05,.04,.045)+.13*swatch(3,5u+u32(who*4.9)),room,.12);
+     }
+    }
+    made.emit=room*(.55+.45*smoothstep(0.,.2,rim))*select(.5,1.05,night);
+   }
+  }
+  case 6u:{
+   let cell=signCell(b.code.y);
+   let uv=at/b.size.xy+.5;
+   let ink=textureSampleLevel(lettering,linearSampler,(cell.xy+vec2f(uv.x,1.-uv.y)*cell.zw)/vec2f(32.,64.),0.).rgb;
+   let pitch=fract(at*vec2f(34.))-.5;
+   made.color=vec3f(.02);
+   made.emit=vec3f(1.6,.72,.16)*max(ink.r,ink.g*.7)*mix(1.,step(length(pitch),.42),1.-smoothstep(8.,22.,distance(b.world,eye)));
+  }
+  case 7u:{
+   // Box sides carry a backlit sponsor panel between ribbed edges.
+   let rib=abs(fract(at.x/.3)-.5);
+   made.color=mix(vec3f(.46,.47,.46),paint,.72)*(.8+.2*smoothstep(.06,.2,rib));
+   sheen=.5;
+   let face=vec2f(select(b.size.x,b.size.z,flank),b.size.y);
+   let board=min(face*.5-vec2f(.35,.25),vec2f(99.,(face.x*.5-.35)*.3));
+   let inset=board-abs(at);
+   if(flank && min(inset.x,inset.y)>0.){
+    let cell=signCell(b.code.y);
+    let unit=min(2.*board.x/cell.z,2.*board.y/cell.w)*.9;
+    let place=vec2f(at.x,-at.y)/unit+.5*cell.zw;
+    var ink=vec3f(0.);
+    if(all(place>vec2f(.03)) && all(place<cell.zw-.03)){
+     ink=textureSampleLevel(lettering,linearSampler,(cell.xy+place)/vec2f(32.,64.),clamp(log2(distance(b.world,eye)*.05),0.,5.)).rgb;
+    }
+    made.color=mix(mix(paint,trim,ink.g),swatch(2,(b.code.y>>23)&7u),ink.r);
+    made.emit=made.color*select(0.,.85,night)*smoothstep(0.,.1,min(inset.x,inset.y));
+   }else if(end && b.size.x>2.){
+    made.color*=.55+.45*smoothstep(.01,.03,abs(at.x));
+    made.color=mix(made.color,vec3f(.75,.12,.06),step(abs(at.y+face.y*.36),.07)*step(.5,fract(at.x*2.4)));
+   }
+  }
+  case 8u:{made.color=vec3f(.3,.32,.33)*(.75+.25*step(.3,fract(at.y*9.)));sheen=2.;}
+  case 9u:{made.color=vec3f(.6,.3,.05);made.emit=vec3f(1.5,.62,.1)*select(.3,1.,night);}
+  case 10u:{let ink=swatch(2,(b.code.y>>23)&7u);made.color=ink*.3;made.emit=ink*1.5*select(.4,1.,night);}
+  default:{made.color=vec3f(.036,.04,.044);sheen=.4;}
+ }
+ if(c.params.z==6. && m!=3u && m!=4u){
+  // Liveries fade to enamel and sepia, so only the tail lamps are red.
+  made.color=mix(vec3f(dot(made.color,vec3f(.3,.59,.11)))*vec3f(1.04,.98,.88),made.color,.22);
+  made.emit=grade(made.emit);
+ }
+ made.color*=1.-min(.9,fresnel)*min(1.,sheen)*.6;
+ made.emit+=env*(fresnel*1.1+.035)*sheen;
+ return tagged(relight(made,b.world,n),b.vehicle);
+}
+// The shutter reads the vehicle from alpha and leaves anything airborne as scenery.
+fn tagged(color:vec4f,vehicle:u32)->vec4f {
+ if(c.clock.y<0. && vehicle<arrayLength(&traffic)){return vec4f(color.rgb,f32(vehicle+1u)/255.);}
+ return color;
+}
 fn nightScene()->bool{
  // The wet probe camera records the avenue at night without moving traffic.
  return c.params.z>=5. || c.params.z==3. || (c.clock.y>0. && c.params.z==1.);
@@ -169,13 +334,88 @@ fn skyColor(h:f32)->vec3f{
 @vertex fn sky(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
  return vec4f(f32((i<<1)&2)*2.-1.,f32(i&2)*2.-1.,1,1);
 }
+fn swell(p:vec2f)->f32 {
+ let i=floor(p);
+ let f=fract(p);
+ let u=f*f*(3.-2.*f);
+ return mix(mix(hash(i),hash(i+vec2f(1.,0.)),u.x),mix(hash(i+vec2f(0.,1.)),hash(i+1.),u.x),u.y);
+}
+fn billow(p:vec2f)->f32 {
+ var sum=0.;
+ var weight=.5;
+ var q=p;
+ for(var i=0;i<5;i++){
+  sum+=weight*swell(q);
+  q=vec2f(1.6*q.x+1.2*q.y,1.6*q.y-1.2*q.x)+7.3;
+  weight*=.5;
+ }
+ return sum;
+}
+// A full moon over the end of the avenue, a few degrees off the street's axis.
+const moonDir=vec3f(.02,.2815,.9594);
+const moonRadius=.055;
+// Maria as the near side shows them: x, y and radius on the unit disc, then depth.
+const maria=array<vec4f,11>(
+ vec4f(-.28,.5,.3,.9),vec4f(.2,.44,.19,1.),vec4f(.4,.14,.23,1.),vec4f(.72,.29,.1,1.),vec4f(.63,-.08,.15,.8),vec4f(.42,-.25,.1,.75),
+ vec4f(-.62,.2,.3,.85),vec4f(-.45,-.08,.26,.75),vec4f(-.16,-.33,.2,.75),vec4f(-.53,-.43,.12,.9),vec4f(.02,.78,.12,.5));
+fn lunarSurface(q:vec2f)->f32 {
+ let warp=q+.075*(vec2f(swell(q*6.+3.),swell(q*6.+19.))-.5)+.035*(vec2f(swell(q*17.),swell(q*17.+9.))-.5);
+ var sea=0.;
+ for(var i=0;i<11;i++){
+  let m=maria[i];
+  sea=max(sea,m.w*(1.-smoothstep(m.z*.72,m.z*1.12,length(warp-m.xy))));
+ }
+ var tone=mix(1.,.43,sea)*(.84+.32*billow(q*9.+40.));
+ // Two ray craters give the disc its up and down.
+ for(var i=0;i<2;i++){
+  let d=q-select(vec2f(-.13,-.7),vec2f(-.34,.14),i==1);
+  let r=length(d);
+  let size=select(.05,.035,i==1);
+  let rays=pow(.5+.5*sin(atan2(d.y,d.x)*select(9.,7.,i==1)+2.*swell(d*9.)),5.);
+  tone+=.2*(1.-smoothstep(size*.6,size*1.3,r))+.17*rays*exp(-r*select(3.1,6.5,i==1))*smoothstep(size*.5,size*1.5,r);
+ }
+ return tone;
+}
+fn moonlitSky(dir:vec3f,base:vec3f,pixel:f32)->vec3f {
+ let noir=c.params.z==6.;
+ let right=normalize(cross(vec3f(0.,1.,0.),moonDir));
+ let q=vec2f(dot(dir,right),dot(dir,cross(moonDir,right)))/moonRadius;
+ let r=select(99.,length(q),dir.z>0.);
+ // Two decks drift at different speeds. Both stretch along the wind.
+ let plane=dir.xz/(max(0.,dir.y)+.13);
+ let deck=billow(plane*vec2f(.85,1.5)+vec2f(c.clock.x*.012,c.clock.x*.004));
+ var cloud=smoothstep(.4,.72,deck)*smoothstep(.02,.16,dir.y);
+ let strand=billow(vec2f(q.x*.34+q.y*.1-c.clock.x*.03,q.y*1.15-q.x*.16)+vec2f(31.,7.+deck*1.4));
+ let wisp=smoothstep(.43,.7,strand)*(1.-smoothstep(3.,8.,r));
+ var air=base*(.82+.42*cloud);
+ if(r>14.){return air;}
+ let veil=saturate(.5*cloud+.8*wisp);
+ let tint=select(vec3f(1.,.86,.66),vec3f(.95,.92,.84),noir);
+ // Aureole, then the silver lining where thin cloud scatters it forward.
+ let aureole=.34*exp(-max(0.,r-1.)*1.25)+.1*exp(-max(0.,r-1.)*.33);
+ air+=tint*aureole*(.55+1.5*veil*(1.-.45*veil));
+ let edge=pixel/moonRadius;
+ let disc=1.-smoothstep(1.-edge,1.+edge*.5,r);
+ if(disc>0.){
+  // Regolith has almost no limb darkening. A trace keeps it a sphere.
+  let height=sqrt(max(0.,1.-r*r));
+  let sun=saturate(dot(vec3f(q,height),normalize(vec3f(-.42,.3,.86))));
+  let shade=saturate(2.*sun/(sun+height+.05))*smoothstep(-.02,.2,sun);
+  let low=mix(vec3f(1.,.68,.4),vec3f(1.,.93,.8),smoothstep(-1.1,.9,q.y));
+  let face=lunarSurface(q)*shade*select(low*.98,vec3f(.97,.94,.86)*.74,noir);
+  air=mix(air,air*.25+face,disc*(1.-.8*veil));
+ }
+ return air;
+}
 @fragment fn horizon(@builtin(position) p:vec4f)->@location(0) vec4f{
  let ndc=1.-2.*p.xy/c.screen.xy;
  if(clearSky() || c.params.z>=5.){
   // The wet mirror renders at half the size reported in the camera.
   let uv=p.xy*select(1.,2.,c.params.w==1.)/c.screen.xy;
   let dir=pixelRay(vec2f(2.*uv.x-1.,1.-2.*uv.y));
-  return vec4f(develop(airlight(dir),dir),1.);
+  var air=airlight(dir);
+  if(c.params.z>=5.){air=moonlitSky(dir,air,length(vec2f(length(dpdx(dir)),length(dpdy(dir))))*.7);}
+  return vec4f(develop(air,dir),1.);
  }
  var height=.46-p.y/c.screen.y;
  if(c.clock.y>0.){height=select(ndc.y,1.,c.clock.y==2.)/length(vec3f(ndc,1.));}
@@ -204,6 +444,34 @@ fn lacquer(r:vec3f,p:vec3f,rough:f32)->vec3f {
  let street=mix(vec3f(.105,.116,.13),saturate(rgb),smoothstep(-.68,-.36,slope));
  return street*select(1.,.78,c.params.z==1.);
 }
+// What clear coat sees on the avenue. The probe carries the towers and sky.
+// Shopfronts and signs are intersected at their own wall, so their edges stay
+// sharp and slide along the body. Rays aimed down land in the wet road.
+fn reflectStreet(dir:vec3f,p:vec3f,rough:f32)->vec3f {
+ let down=smoothstep(.015,-.05,dir.y);
+ var env=lacquer(vec3f(dir.x,abs(dir.y),dir.z),p,rough);
+ if(nightScene() && abs(dir.x)>.02){
+  let side=sign(dir.x);
+  let t=(13.5*side-p.x)/dir.x;
+  let hit=vec3f(side,abs(p.y+dir.y*t),p.z+dir.z*t);
+  let soft=.05+rough*1.4;
+  let bay=abs(fract(hit.z/2.1)-.5);
+  let shop=smoothstep(.45-soft,.6+soft,hit.y)*(1.-smoothstep(3.1-soft,3.25+soft,hit.y))*smoothstep(.5,.5-.06-soft*.3,bay);
+  let board=smoothstep(3.75-soft,3.85+soft,hit.y)*(1.-smoothstep(4.4-soft,4.5+soft,hit.y));
+  let column=floor(hit.z/6.5);
+  let pick=hash(vec2f(column,side+3.));
+  let blade=(1.-smoothstep(.1,.13+soft*.12,abs(fract(hit.z/6.5)-.5)))*smoothstep(6.,6.2+soft,hit.y)*(1.-smoothstep(10.+4.*pick,10.5+4.*pick,hit.y))*step(.3,pick);
+  let glow=shopLight(hit);
+  let neon=mix(vec3f(1.,.24,.3),vec3f(.2,.85,.95),step(.62,pick))*select(1.,.0,c.params.z==6.)+vec3f(.5,.36,.2)*select(0.,1.,c.params.z==6.);
+  let reach=exp(-t*.022);
+  env=mix(env,env*.6+glow*(1.5*shop+.9*board)+neon*blade*1.1*saturate(dot(glow,vec3f(1.2))),reach);
+ }
+ return env*mix(1.,.34,down)+vec3f(.01,.012,.014)*down;
+}
+// Halogen in Noir, xenon everywhere else.
+fn headlamp(cold:vec3f)->vec3f {
+ return select(cold,vec3f(1.,.66,.4)*min(1.1,max(cold.r,cold.b)),c.params.z==6.);
+}
 fn paintColor(seed:u32)->vec3f {
  let palette=array<vec3f,10>(
   vec3f(.81,.86,.88),vec3f(.076,.145,.225),vec3f(.064,.075,.092),
@@ -228,17 +496,19 @@ fn vehicleLight(b:Hit,d:vec3f,background:vec3f,rough:f32)->vec3f {
   let car=traffic[neighbors[i]];
   let delta=b.world.xz-car.pose.xy;
   let along=-dot(delta,d.xz);
-  if(along< -2.7 || abs(delta.x*d.z-delta.y*d.x)>2.7){continue;}
+  let heavy=car.cabin.x==0.;
+  let span=max(2.7,car.body.y+.4);
+  if(along< -span || abs(delta.x*d.z-delta.y*d.x)>span){continue;}
   let axis=car.pose.zw;
   let across=axis*vec2f(1,-1);
   let o=vec3f(dot(delta,across),b.world.y,dot(delta,axis.yx));
   let v=vec3f(dot(d.xz,across),d.y,dot(d.xz,axis.yx));
   let seed=car.info.x;
   let vary=proportions(seed);
-  let w=car.body.x*(1.+vary.x*.092);
+  let w=car.body.x*(1.+select(vary.x*.092,0.,heavy));
   let belt=car.body.w;
-  let roof=car.cabin.x+vary.y*.32*(car.cabin.x-.97);
-  let ends=car.body.yz+(car.body.yz-1.83)*vary.z*.55;
+  let roof=select(car.cabin.x+vary.y*.32*(car.cabin.x-.97),belt+.05,heavy);
+  let ends=car.body.yz+select((car.body.yz-1.83)*vary.z*.55,vec2f(0.),heavy);
   let width=slab(o.x,v.x,-w,w);
   let body=clipRange(clipRange(width,slab(o.z,v.z,-ends.y,ends.x)),slab(o.y,v.y,.16,belt));
   var hit=vec2f(nearest,nearest);
@@ -248,21 +518,24 @@ fn vehicleLight(b:Hit,d:vec3f,background:vec3f,rough:f32)->vec3f {
   let back=slab(o.z-rake.x*(o.y-belt),v.z-rake.x*v.y,car.cabin.y,20.);
   let front=slab(o.z-rake.y*(o.y-belt),v.z-rake.y*v.y,-20.,1.24);
   let cabin=clipRange(top,clipRange(back,front));
-  if(cabin.x>0. && cabin.x<cabin.y && cabin.x<hit.x){hit=cabin;}
+  if(!heavy && cabin.x>0. && cabin.x<cabin.y && cabin.x<hit.x){hit=cabin;}
   if(hit.x>=nearest){continue;}
   nearest=hit.x;
   let p=o+v*nearest;
-  let paint=paintColor(seed);
+  let coat=select(paintColor(seed),swatch(0,(seed>>19)&15u),heavy);
+  let paint=mix(vec3f(dot(coat,vec3f(.3,.59,.11))),coat,select(1.,.25,c.params.z==6. && seed!=777u));
   var color=paint*(.58+.49*smoothstep(.2,belt,p.y))+.055;
   color+=.13*exp(-abs(p.y-belt+.07)*34.);
   if(p.y>roof-.05){color=mix(color,background,.32);}
-  if(p.y>belt+.015 && p.y<roof-.05 && abs(p.z+.15)>.047){
+  if(heavy){
+   if(belt<3.15 && p.y>1.2 && p.y<2.5){color=vec3f(.95,.76,.5)*step(.12,fract(p.z/1.5));}
+  }else if(p.y>belt+.015 && p.y<roof-.05 && abs(p.z+.15)>.047){
    color=vec3f(.025,.047,.084)+background*(.14+.25*smoothstep(belt,roof,p.y));
   }else if(abs(p.x)>.92*w){
    let radius=length(vec2f(abs(p.z)-1.43,p.y-.344));
    if(radius<.36){color=vec3f(select(.028,.36,radius<.22));}
   }else if(abs(p.x)>.36 && abs(p.y-belt+.18)<.062 && abs(p.z)>1.9){
-   color=select(vec3f(1.,.035,.012)*select(.55,1.,car.info.y!=0),vec3f(.92,.97,1.),p.z>0.);
+   color=select(vec3f(1.,.035,.012)*select(.55,1.,car.info.y!=0),headlamp(vec3f(.92,.97,1.)),p.z>0.);
   }
   let fade=(1.-smoothstep(9.,13.,nearest))*smoothstep(0.,.045+rough*.21,hit.y-hit.x);
   result=mix(background,color,fade*(1.-.32*rough));
@@ -287,8 +560,8 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool)->vec4f{
  let offset=vec2f(axis.x,-axis.y)*bow.x+axis.yx*bow.y;
  let curve=eyeDir+vec3f(offset.x,(y-1.2)*.54-.09*sideGlass,offset.y);
  let sampleDir=select(eyeDir,normalize(vec3f(curve.x,curve.y*.60,curve.z)),pane);
- let rough=select(.14+.18*fract(f32(seed%173)*.618),.019,pane || m==103);
- var env=lacquer(sampleDir,b.world,rough);
+ let rough=select(.03+.05*fract(f32(seed%173)*.618),.019,pane || m==103);
+ var env=reflectStreet(sampleDir,b.world,rough);
  if(m==100 || pane || m==103){
   env=vehicleLight(b,sampleDir,env,rough);
  }
@@ -301,8 +574,14 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool)->vec4f{
  let shade=select(.69+.27*n.y+.4*sun,.47+.24*n.y+.72*sun,clearSky());
  var rgb=paint*shade*(.91-.41*f)*select(1.,.59,night)+gloss;
  if(m==100){
-  let grazing=pow(1.-saturate(abs(dot(n,ray))),5.);
-  rgb+=env*(.095+.21*grazing);
+  // Flake under lacquer. The pigment tints a broad reflection, then a thin
+  // dielectric coat adds an untinted sharp one that takes over at the edges.
+  let coatLight=.04+.96*pow(1.-saturate(abs(dot(n,ray))),5.);
+  let flake=.9+.2*hash(floor(b.local.zy*310.)+floor(x*310.));
+  let broad=lacquer(normalize(eyeDir+n*.35),b.world,1.);
+  let metal=select(.5,.18,seed%3u==0u);
+  let pigment=paint*(shade*select(1.,.4,night)*(1.-metal)+broad*metal*2.2*flake);
+  rgb=pigment*(1.-coatLight)+env*(coatLight*1.25+.07)+sun*highlight*1.1;
  }
  if(m==19){
   let angle=atan2(wheel.y,wheel.x)+sign(z)*b.motion.x;
@@ -349,7 +628,7 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool)->vec4f{
   rgb=vec3f(1.,.076+.32*hot,.029+.20*hot);
   if(m==108 && hot<.5){rgb*=.27;}
  }else if(m==105){
-  rgb=vec3f(.88,.96,1.);
+  rgb=headlamp(vec3f(.88,.96,1.));
  }else if(m==106){
   // Seven-segment registration cut into a pale enamel plate.
   let uv=vec2f(b.local.x*14.+3.,(y-.49)*11.);
@@ -404,13 +683,10 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool)->vec4f{
    // Overcast paint: reflections carry the form, pigment sits underneath.
    if(m<104 || m>105){
     let value=dot(rgb,vec3f(.3,.59,.11));
-    rgb=mix(vec3f(value),rgb,select(.8,.62,noir));
+    rgb=mix(vec3f(value),rgb,select(.94,select(.62,.26,m==100 && seed!=777u),noir));
     if(m==100){
-     // Cloud light on the shoulders, sodium on the far edge, road-dark sills.
-     let sheen=pow(1.-saturate(abs(dot(n,ray))),2.5);
-     rgb*=(.4+.28*smoothstep(-.15,.95,n.y))*smoothstep(.02,.72,y)*select(1.,.66,noir);
-     rgb+=select(vec3f(.17,.185,.185),vec3f(.07,.084,.1),noir)*smoothstep(.45,1.,n.y)*(.35+.65*sheen)
-       +select(vec3f(.5,.29,.13),vec3f(.4,.2,.085),noir)*sheen*saturate(.3+n.z)*.5;
+     // Only the road below occludes the sills. The coat already carries the form.
+     rgb*=mix(.5,1.,smoothstep(.1,.6,y))*select(1.,.72,noir);
     }else{rgb*=select(.64,.34,m==106);}
    }else{rgb*=1.5;}
    return vec4f(aerial(rgb,b.world),1.);
@@ -450,6 +726,22 @@ fn decodeMaterial(@builtin(global_invocation_id) id:vec3u) {
  }
 }
 
+// Second moment of the asphalt's slopes. Averaged down the mip chain, it keeps
+// the spread of the stones a pixel can no longer resolve (LEAN mapping).
+@group(0) @binding(19) var slopes:texture_storage_2d<rgba8unorm,write>;
+@group(0) @binding(29) var finer:texture_2d<f32>;
+@compute @workgroup_size(8,8) fn squareSlopes(@builtin(global_invocation_id) id:vec3u) {
+ let at=vec2i(id.xy);
+ let slope=vec2f(textureLoad(materials,at,3,0).a,textureLoad(materials,at,9,0).r)-.5;
+ textureStore(slopes,at,vec4f(min(1.,8.*dot(slope,slope)),slope+.5,1.));
+}
+@compute @workgroup_size(8,8) fn averageSlopes(@builtin(global_invocation_id) id:vec3u) {
+ if(any(id.xy>=textureDimensions(slopes))){return;}
+ let at=vec2i(id.xy)*2;
+ textureStore(slopes,vec2i(id.xy),.25*(textureLoad(finer,at,0)+textureLoad(finer,at+vec2i(1,0),0)+
+  textureLoad(finer,at+vec2i(0,1),0)+textureLoad(finer,at+vec2i(1,1),0)));
+}
+
 @group(0) @binding(22) var lettering:texture_2d<f32>;
 // The warm industrial layer sits over a colder street canyon. Use the
 // reflected eye for the wet-road pass so its extinction follows the image.
@@ -458,7 +750,7 @@ fn lampBlock(z:f32)->f32 {
  return 88.*floor(z/88.)+44.;
 }
 fn lampTint(x:f32)->vec3f {
- if(c.params.z==6.){return select(vec3f(1.,.6,.27),vec3f(.6,.4,.22),x>0.);}
+ if(c.params.z==6.){return select(vec3f(1.,.6,.27),vec3f(.82,.53,.27),x>0.);}
  return select(vec3f(1.,.59,.27),vec3f(.6,.82,.88),x>0.);
 }
 // World direction through a pixel, inverting project() for every camera.
@@ -483,20 +775,20 @@ fn neonAir(dir:vec3f)->vec3f {
  var air=mix(vec3f(.165,.19,.2),vec3f(.042,.064,.08),smoothstep(0.,.62,up));
  let veil=pow(ahead,5.)*exp(-up*3.3);
  let core=exp(-dot(dir.xy*vec2f(1.,.72),dir.xy*vec2f(1.,.72))*15.)*step(0.,dir.z);
- air+=vec3f(.3,.148,.062)*veil+vec3f(.64,.33,.12)*core;
+ air+=vec3f(.27,.118,.062)*veil+vec3f(.46,.21,.085)*core;
  // Broad cloud shelves, compressed toward the horizon.
  let shelf=vec2f(dir.x,1.)/(up+.16);
  let cloud=sin(shelf.y*2.1+shelf.x*.8+c.clock.x*.021)*.6+sin(shelf.x*2.3-shelf.y*3.7)*.4;
  return air*(1.+.11*cloud*smoothstep(.015,.2,up));
 }
-// Charcoal cloud with one ember: crimson only where the avenue meets the sky.
+// Charcoal cloud over one sodium glow where the avenue meets the sky.
 fn noirAir(dir:vec3f)->vec3f {
  let up=max(0.,dir.y);
  let ahead=.5+.5*dir.z/max(.001,length(dir.xz));
- var air=mix(vec3f(.066,.08,.095),vec3f(.011,.016,.024),smoothstep(0.,.52,up));
+ var air=mix(vec3f(.082,.08,.076),vec3f(.015,.016,.019),smoothstep(0.,.52,up));
  let slot=exp(-dir.x*dir.x*34.)*step(0.,dir.z);
  air+=vec3f(.046,.034,.022)*pow(ahead,5.)*exp(-up*4.);
- air+=vec3f(.115,.014,.012)*slot*exp(-up*8.5)+vec3f(.3,.155,.058)*slot*exp(-up*24.);
+ air+=vec3f(.1,.056,.022)*slot*exp(-up*8.5)+vec3f(.34,.2,.085)*slot*exp(-up*24.);
  let shelf=vec2f(dir.x,1.)/(up+.16);
  let cloud=sin(shelf.y*2.1+shelf.x*.8+c.clock.x*.021)*.6+sin(shelf.x*2.3-shelf.y*3.7)*.4;
  return air*(1.+.17*cloud*smoothstep(.015,.2,up));
@@ -521,11 +813,13 @@ fn airlight(dir:vec3f)->vec3f {
 }
 // Film response in display space: tinted toe, slow shoulder, fine grain.
 fn develop(rgb:vec3f,dir:vec3f)->vec3f {
+ // The wet mirror stays linear, so a blurred sign keeps its brightness.
+ if(c.params.w==1. && c.params.z>=5.){return min(rgb,vec3f(6.));}
  let noir=c.params.z==6.;
  let day=clearSky();
  var film=1.-exp(-max(rgb,vec3f(0.))*select(select(1.85,2.15,noir),1.7,day));
  film=mix(film,film*film*(3.-2.*film),select(.36,.44,noir || day));
- film+=select(select(vec3f(.012,.019,.023),vec3f(.007,.01,.014),noir),vec3f(.02,.021,.027),day)*(1.-film);
+ film+=select(select(vec3f(.012,.019,.023),vec3f(.01,.0102,.011),noir),vec3f(.02,.021,.027),day)*(1.-film);
  let grain=hash(dir.xy*3171.+fract(c.clock.x)*vec2f(17.,31.))-.5;
  return film+select(select(.017,.022,noir),.009,day)*select(1.,0.,c.clock.y>0.)*grain;
 }
@@ -542,9 +836,16 @@ fn aerial(rgb:vec3f,p:vec3f)->vec3f {
  let bank=1.+.2*sin(p.x*.031+p.z*.023-c.clock.x*.11);
  let mass=select(select(vec2f(.0015,.0072),vec2f(.0013,.0078),noir),vec2f(.0009,.0025),day);
  let depth=d*(mass.x+mass.y*bank*exp(-max(0.,eye.y)*.027)*column);
- let near=select(select(vec3f(.112,.143,.156),vec3f(.042,.052,.063),noir),vec3f(.42,.51,.6),day);
+ let near=select(select(vec3f(.112,.143,.156),vec3f(.052,.051,.05),noir),vec3f(.42,.51,.6),day);
  let air=mix(near,airlight(ray),smoothstep(5.,150.,d));
  var light=mix(air,rgb,exp(-depth));
+ if(c.params.z==5. && abs(eye.x)<22.){
+  // Signs colour the mist between the walls they hang on.
+  let reach=min(d,46.);
+  let halfway=eye+ray*reach*.62;
+  let low=exp(-max(0.,halfway.y-4.)*.055)*exp(-max(0.,abs(halfway.x)-13.)*.2);
+  light+=shopLight(halfway)*(1.-exp(-reach*.006))*low*.5;
+ }
  // Integrate the luminous cores and soft halos of the closest street lamps
  // along the visible segment. A foreground surface cuts off the beam.
  if(!day && eye.y<22. && abs(eye.x)<22.){
@@ -571,8 +872,8 @@ fn aerial(rgb:vec3f,p:vec3f)->vec3f {
 }
 fn districtLight(seed:u32)->vec3f {
  if(c.params.z==6.){return vec3f(1.,.64,.31);}
- return array<vec3f,6>(vec3f(.93,.15,.075),vec3f(.93,.79,.57),vec3f(1.,.53,.2),
-   vec3f(.52,.72,.74),vec3f(.25,.6,.61),vec3f(.98,.4,.15))[seed%6];
+ return array<vec3f,8>(vec3f(.93,.15,.075),vec3f(.93,.79,.57),vec3f(1.,.53,.2),
+   vec3f(.52,.72,.74),vec3f(.2,.68,.72),vec3f(.98,.4,.15),vec3f(1.,.13,.46),vec3f(.1,.78,1.))[seed%8];
 }
 // Board-formed concrete with pour joints, runoff and a few occupied slots.
 fn concrete(b:Hit,grid:vec2f,seed:u32)->vec3f {
@@ -600,31 +901,150 @@ fn concrete(b:Hit,grid:vec2f,seed:u32)->vec3f {
  }
  return base;
 }
-// Moonlight Music: a building-height screen whose phase turns with the ride.
-fn moonScreen(b:Hit)->vec3f {
- if(abs(b.normal.z)<.5){return vec3f(.03,.035,.038);}
- let uv=vec2f(-b.local.x*b.normal.z,b.local.y)*vec2f(1.,1.55);
- let edge=min(.5-abs(b.local.x),(.5-abs(b.local.y))*1.55);
- var rgb=mix(vec3f(.17,.075,.045),vec3f(.085,.105,.11),smoothstep(-.7,.5,uv.y));
- let q=(uv-vec2f(0.,.2))/.35;
- let r2=dot(q,q);
- let height=sqrt(max(0.,1.-r2));
- let phase=.95-c.clock.x*.03;
- let sun=dot(vec3f(q,height),vec3f(sin(phase),.1,cos(phase)));
- let maria=.5+.25*sin(q.x*5.1+2.*sin(q.y*3.7))+.25*sin(q.y*6.3+1.7*sin(q.x*4.3+1.));
- let moon=vec3f(2.5,2.22,1.8)*smoothstep(-.03,.55,sun)*(.72+.28*maria)+vec3f(.045,.05,.052);
- rgb=mix(rgb+vec3f(.62,.45,.28)*exp(-max(0.,sqrt(r2)-1.)*3.6),moon,1.-smoothstep(.965,1.,r2));
- let word=(uv-vec2f(0.,-.48))/vec2f(.68,.17)+.5;
- if(all(word>vec2f(0.)) && all(word<vec2f(1.))){
-  let cell=signCell(b.code.y);
-  let ink=textureSampleLevel(lettering,linearSampler,(cell.xy+vec2f(word.x,1.-word.y)*cell.zw)/vec2f(32.,64.),0.).rgb;
-  rgb+=vec3f(1.9,1.6,1.15)*(ink.r+ink.b*.24);
+// Megastructure cladding: thousands of occupied cells between dark ribs. Far
+// away the lights settle to their average, so nothing sparkles.
+fn hive(b:Hit,grid:vec2f,seed:u32)->vec3f {
+ let steel=vec3f(.05,.058,.064)*(.7+.5*abs(b.normal.x));
+ if(abs(b.normal.y)>.5){return steel*select(.5,1.5,b.normal.y>0.);}
+ let y=b.local.y*b.size.y;
+ let cell=vec2f(grid.x*.55,b.world.y/2.6);
+ let id=floor(cell);
+ let q=fract(cell);
+ let far=smoothstep(.35,1.1,distance(b.world,c.eye.xyz)/620.);
+ let chance=hash(id+f32(seed%97u));
+ let zone=.25+.5*swell(id*vec2f(.07,.16)+f32(seed%31u));
+ let lamp=step(chance,zone*.72)*step(.16,q.x)*step(.3,q.y)*(.45+.9*fract(chance*71.));
+ let tone=mix(vec3f(1.,.6,.28),vec3f(.55,.85,.9),step(.8,fract(chance*19.)));
+ // Close to, each cell is a room with a ceiling light, a blind and a frame.
+ let close=1.-smoothstep(25.,90.,distance(b.world,c.eye.xyz));
+ let blind=step(q.y,.35+.9*fract(chance*37.));
+ let room=mix(1.,(.3+.9*smoothstep(.3,1.,q.y))*mix(.5,1.,blind)*step(.05,abs(q.x-.58))*step(.05,abs(q.y-.62)),close);
+ var color=steel*mix(1.,.55+.45*step(.16,q.x)*step(.3,q.y)+.5*step(q.y,.04),close)+mix(tone*lamp*room,vec3f(.95,.66,.38)*zone*.26,far)*.5;
+ let rib=abs(fract(grid.x/17.)-.5);
+ color*=smoothstep(.02,.05,rib);
+ // A lit cornice under each terrace, and a wash climbing from its foot.
+ color+=vec3f(1.,.5,.2)*.9*smoothstep(1.3,.5,abs(.5*b.size.y-1.6-y));
+ return color+vec3f(.16,.085,.035)*exp(-(y+.5*b.size.y)*.16);
+}
+// A koi seen from above, nose toward +x. Returns skin colour and coverage.
+fn koi(at:vec2f,time:f32,skin:f32)->vec4f {
+ var q=at;
+ q.y+=.13*sin(q.x*2.6+time*2.3)*(.55-.45*q.x);
+ let along=saturate((q.x+1.)*.5);
+ let half=.46*pow(along+.03,.75)*pow(max(0.,1.-along),.42)*step(q.x,1.);
+ let body=1.-smoothstep(half-.03,half,abs(q.y));
+ let tail=(q.x+.92)/-.62;
+ let lobe=abs(abs(q.y)-.17*tail);
+ let fin=(1.-smoothstep(.1*(1.-tail*.5),.13,lobe))*step(0.,tail)*step(tail,1.);
+ let side=vec2f(q.x-.3,abs(q.y)-.22);
+ let pectoral=(1.-smoothstep(.0,.05,abs(side.x+side.y*.8)-.1*(1.-side.y*1.8)))*step(0.,side.y)*step(side.y,.36);
+ let patch_=smoothstep(.5,.56,swell(at*vec2f(2.6,4.2)+skin));
+ let scale=.78+.22*smoothstep(.2,.5,abs(fract(q.x*16.)-.5)+abs(fract(q.y*16.+.5*floor(q.x*16.))-.5));
+ var color=mix(vec3f(1.,.9,.78),vec3f(1.,.24,.07),patch_)*scale;
+ color=mix(color,vec3f(1.,.62,.42),max(fin,pectoral)*(1.-body)*.8);
+ color*=1.-step(length(vec2f(q.x-.74,abs(q.y)-.1)),.035);
+ return vec4f(color,saturate(body+(fin+pectoral)*.55));
+}
+// Building-height screens. The sign's finish picks what is playing.
+fn mediaWall(b:Hit)->vec3f {
+ let frame=vec3f(.03,.035,.038);
+ if(abs(b.normal.y)>.5){return frame;}
+ let sideways=abs(b.normal.x)>.5;
+ let span=select(b.size.x,b.size.z,sideways);
+ if(span<3.){return frame;}
+ let across=select(-b.local.x*b.normal.z,b.local.z*b.normal.x,sideways);
+ let size=vec2f(span,b.size.y);
+ let q=vec2f(across,b.local.y)*size/min(size.x,size.y)*2.;
+ let edge=min(.5*size.x-abs(across)*size.x,.5*size.y-abs(b.local.y)*size.y);
+ let time=c.clock.x;
+ let show=(b.code.y>>26)&15u;
+ var rgb:vec3f;
+ if(show==0u){
+  // An iris, dilating and glancing.
+  let look=vec2f(.14*sin(time*.37)+.06*sin(time*1.7),.05*sin(time*.53));
+  let lid=abs(q.y+.05*q.x*q.x)-(1.02-.56*q.x*q.x*.42)*(1.-smoothstep(.985,1.,sin(time*.71)));
+  let e=q-look;
+  let r=length(e);
+  let angle=atan2(e.y,e.x);
+  let pupil=.24+.03*sin(time*.9);
+  let fibre=.55+.45*swell(vec2f(angle*19.,r*3.5))+.3*swell(vec2f(angle*47.,r*9.));
+  var iris=mix(vec3f(1.,.5,.1),vec3f(.06,.62,.72),smoothstep(pupil,.52,r))*fibre;
+  iris*=smoothstep(pupil-.02,pupil+.03,r)*(1.-.75*smoothstep(.56,.68,r));
+  let white=vec3f(.62,.56,.52)*(1.-.35*abs(q.x));
+  rgb=mix(iris,white,smoothstep(.64,.69,r));
+  rgb+=vec3f(1.6,1.5,1.3)*(1.-smoothstep(.07,.1,length(e-vec2f(-.17,.2))));
+  let skin=vec3f(.3,.1,.085)*(.6+.5*smoothstep(1.4,.2,abs(q.y)))+vec3f(.34,.05,.1)*exp(-abs(lid)*9.);
+  rgb=mix(rgb*smoothstep(0.,-.22,lid),skin,smoothstep(-.02,.02,lid));
+ }else if(show==1u){
+  // Koi circling over dark water.
+  rgb=mix(vec3f(.01,.05,.085),vec3f(.02,.16,.2),swell(q*1.3+time*.12)*.8);
+  for(var i=0;i<3;i++){
+   let a=time*.22+f32(i)*2.1;
+   let place=vec2f(.62*cos(a),(.5+.28*f32(i))*sin(a*1.3));
+   let head=atan2(1.3*(.5+.28*f32(i))*cos(a*1.3),-.62*sin(a));
+   let d=(q-place)/(.5-.05*f32(i));
+   let fish=koi(vec2f(d.x*cos(head)+d.y*sin(head),d.y*cos(head)-d.x*sin(head)),time+f32(i)*2.,f32(i)*9.);
+   rgb=mix(rgb,fish.rgb*1.25,fish.a);
+  }
+  rgb+=vec3f(.12,.3,.3)*pow(swell(q*3.+vec2f(time*.3,-time*.2)),6.);
+ }else{
+  // Late sun over a graded sea, with the sponsor underneath.
+  let water=step(q.y,-.12);
+  let y=mix(q.y,-.24-q.y,water);
+  let ring=length(vec2f(q.x+.05*water*sin(q.y*40.+time*2.),y-.28));
+  let slats=step(.16,fract(y*9.-time*.1))+step(.35,y);
+  rgb=mix(vec3f(1.,.2,.34),vec3f(.1,.05,.28),saturate(y*.75+.1));
+  rgb=mix(rgb,vec3f(1.5,.86,.34),(1.-smoothstep(.49,.5,ring))*min(1.,slats));
+  rgb*=mix(1.,.5,water);
  }
- // Panel seams and dropped rows keep it a physical installation.
- let panel=vec2f(b.local.x*12.,b.local.y*18.);
- rgb*=.86+.14*smoothstep(.0,.03,.5-max(abs(fract(panel.x)-.5),abs(fract(panel.y)-.5)));
- rgb*=.91+.09*step(.05,hash(floor(panel)));
- return rgb*smoothstep(.006,.02,edge)+vec3f(.018,.022,.024);
+ if(show==2u){
+  let word=(q-vec2f(0.,-.72*size.y/min(size.x,size.y)))/vec2f(1.6,.4)+.5;
+  if(all(word>vec2f(0.)) && all(word<vec2f(1.))){
+   let cell=signCell(b.code.y);
+   let ink=textureSampleLevel(lettering,linearSampler,(cell.xy+vec2f(word.x,1.-word.y)*cell.zw)/vec2f(32.,64.),0.).rgb;
+   rgb+=vec3f(1.9,1.6,1.15)*(ink.r+ink.b*.24);
+  }
+ }
+ // Cabinet seams, dead modules and a slow refresh band keep it an object.
+ let panel=vec2f(across,b.local.y)*size/vec2f(2.,2.);
+ rgb*=.8+.2*smoothstep(0.,.04,.5-max(abs(fract(panel.x)-.5),abs(fract(panel.y)-.5)));
+ rgb*=.93+.07*step(.06,hash(floor(panel)));
+ rgb*=.96+.06*sin(b.world.y*.5-time*3.);
+ return rgb*1.25*smoothstep(.1,.35,edge)+frame;
+}
+// Projected light has no body. It adds over whatever stands behind it.
+@fragment fn hologram(b:Hit)->@location(0) vec4f {
+ if(mirrored && b.world.y< -.2){discard;}
+ let sideways=b.size.z>b.size.x;
+ let face=select(abs(b.normal.z),abs(b.normal.x),sideways);
+ if(face<.5 || (select(b.local.z*(c.eye.z-b.world.z),b.local.x*(c.eye.x-b.world.x),sideways)<0.)){discard;}
+ let across=select(-b.local.x*b.normal.z,b.local.z*b.normal.x,sideways);
+ let size=vec2f(select(b.size.x,b.size.z,sideways),b.size.y);
+ let time=c.clock.x;
+ let tear=.012*step(.93,hash(vec2f(floor(b.local.y*34.),floor(time*9.))));
+ let at=vec2f(across+tear,b.local.y);
+ var rgb=vec3f(0.);
+ if(((b.code.y>>26)&15u)==1u){
+  let q=at*size/size.y*2.;
+  let fish=koi((q+vec2f(.08*sin(time*.4),.1*sin(time*.6)))*vec2f(1.,1.)/.92,time*.8,4.);
+  rgb=fish.rgb*fish.a*vec3f(1.,.75,.8)+vec3f(.05,.5,.6)*fish.a*.35;
+ }else{
+  let cell=signCell(b.code.y);
+  let uv=vec2f(at.x+.5,.5-at.y);
+  if(uv.x>0. && uv.x<1.){
+   let split=vec2f(.022,0.);
+   let scale=cell.zw/vec2f(32.,64.);
+   let base=cell.xy/vec2f(32.,64.);
+   let here=textureSampleLevel(lettering,linearSampler,base+uv*scale,0.).r;
+   let left=textureSampleLevel(lettering,linearSampler,base+saturate(uv-split)*scale,0.).r;
+   let ink=swatch(2,(b.code.y>>23)&7u);
+   rgb=ink*here*1.25+vec3f(.9,.05,.35)*max(0.,left-here)*.8+ink*.05;
+  }
+ }
+ let scan=.66+.34*sin(b.world.y*26.-time*5.);
+ let sweep=1.+.7*exp(-pow((fract(b.local.y*.5+.25-time*.11)-.5)*9.,2.));
+ let fade=smoothstep(.5,.4,abs(b.local.y))*exp(-.0042*distance(b.world,c.eye.xyz));
+ return vec4f(grade(rgb)*scan*sweep*fade*select(.62,.9,c.params.w==1.),1.);
 }
 // Signs index a cell of the atlas and a row of paints. See signage.js.
 @group(0) @binding(26) var street:texture_2d<f32>;
@@ -646,7 +1066,15 @@ struct Finish { color:vec3f, emit:vec3f }
 fn grade(light:vec3f)->vec3f {
  if(c.params.z!=6.){return light;}
  let value=min(.98,dot(light,vec3f(.34,.5,.16)));
- return mix(value*vec3f(1.16,.83,.49),light,.16);
+ return mix(value*vec3f(1.16,.83,.49),light,.07);
+}
+// Noir masonry stays charcoal. Only its lights warm, from amber up to ivory.
+fn noirStone(rgb:vec3f)->vec3f {
+ if(c.params.z!=6.){return rgb;}
+ let value=dot(rgb,vec3f(.34,.5,.16));
+ let light=mix(vec3f(1.18,.82,.46),vec3f(1.08,.96,.76),smoothstep(.35,.95,value));
+ let tone=mix(vec3f(1.,.99,.96),light,smoothstep(.05,.24,value));
+ return value*tone*mix(.62,.9,smoothstep(.05,.3,value));
 }
 fn placard(b:Hit,n:vec3f,dx:vec2f,dy:vec2f)->Finish {
  let code=b.code.y;
@@ -782,6 +1210,23 @@ fn canvas(b:Hit,n:vec3f)->Finish {
  let second=swatch(1,code&15u);
  var o:Finish;
  o.color=field;
+ if(style==3u){
+  // A paper lantern: the ellipsoid this box holds, ribbed and lit entry inside.
+  let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.)-b.world;
+  let entry=b.local*2.;
+  let ray=normalize(eye)*-2./b.size;
+  let a=dot(ray,ray);
+  let half=dot(entry,ray);
+  let reach=half*half-a*(dot(entry,entry)-1.);
+  if(cutout && reach<0.){discard;}
+  let q=entry-ray*(half+sqrt(max(0.,reach)))/a;
+  let rib=.78+.22*smoothstep(.0,.3,abs(fract(q.y*4.)-.5)*2.);
+  let cap=smoothstep(.84,.88,abs(q.y));
+  let core=.42+.58*sqrt(max(0.,reach)/a);
+  o.color=mix(field*.5,vec3f(.03),cap);
+  o.emit=grade(field*vec3f(1.2,.8,.72)*rib*core*(1.-cap))*select(0.,1.25,nightScene());
+  return o;
+ }
  if(style==2u){
   // Four cloths, each split from the next, with a pale ring.
   let width=b.size.z/4.;
@@ -1026,6 +1471,35 @@ fn shopWindow(b:Hit,n:vec3f,ray:vec3f)->Finish {
  if(door && abs(abs(at.x-size.x*.5)-.42)<.016 && abs(at.y-1.12)<.2){o.emit=vec3f(.25,.2,.12);}
  return o;
 }
+fn relight(made:Finish,p:vec3f,n:vec3f)->vec4f {
+ let light=sunlight(p+n*.11);
+ let shadow=textureSampleCompareLevel(depthMap,compare,light.xy*vec2f(.5,-.5)+.5,light.z-.00022);
+ let overcast=c.params.z==1. || c.params.z>=3.;
+ let sun=max(0.,dot(n,sunDir()))*mix(.13,1.,shadow)*select(1.,.16,overcast);
+ let color=made.color;
+ if(c.params.z>=5.){
+  let noir=c.params.z==6.;
+  let dz=p.z-lampBlock(p.z);
+  let d=vec3f(abs(p.x)-6.6,p.y-8.02,dz-clamp(round(dz/27.),-1.,1.)*27.);
+  let pool=18./(18.+dot(d,d));
+  let skylight=select(vec3f(.135,.172,.188),vec3f(.1,.1,.1),noir)*(.72+.5*n.y);
+  let value=dot(color,vec3f(.3,.59,.11));
+  let paint=mix(vec3f(value),color,select(.8,.22,noir));
+  return vec4f(aerial(paint*(skylight+lampTint(p.x)*.5*pool)+made.emit*select(1.25,1.04,noir),p),1.);
+ }
+ if(nightScene()){
+  let d=vec3f(abs(p.x)-6.8,p.y-5.8,p.z-22.*round(p.z/22.));
+  let lamp=select(vec3f(1.,.565,.239),vec3f(.19,.78,.98),p.x>0.);
+  let night=color*(vec3f(.112,.156,.223)+lamp*.49*18./(18.+dot(d,d)))+made.emit*1.2;
+  return vec4f(mix(night,vec3f(.16,.209,.287),1.-exp(-.014*distance(p,c.eye.xyz))),1.);
+ }
+ var lit=color*(vec3f(.62,.69,.78)+vec3f(.63,.54,.39)*sun);
+ if(clearSky()){
+  let bounce=vec3f(.13,.1,.065)*exp(-p.y*.07)*(1.-max(0.,n.y));
+  lit=color*(vec3f(.37,.44,.55)*(.82+.24*n.y)+bounce+vec3f(1.5,1.08,.66)*sun);
+ }
+ return vec4f(atmosphere(lit+made.emit,p,.004),1.);
+}
 // Shops and signs draw in their own pass over the walls. Keeping this work out
 // of `paint` keeps every other pixel in the city cheap.
 @fragment fn storefront(b:Hit)->@location(0) vec4f {
@@ -1047,99 +1521,47 @@ fn shopWindow(b:Hit,n:vec3f,ray:vec3f)->Finish {
  else if(m==80){made=placard(b,n,dx,dy);}
  else if(m==81){made=fixture(b,n);}
  else{made=canvas(b,n);}
- let light=sunlight(p+n*.11);
- let shadow=textureSampleCompareLevel(depthMap,compare,light.xy*vec2f(.5,-.5)+.5,light.z-.00022);
- let overcast=c.params.z==1. || c.params.z>=3.;
- let sun=max(0.,dot(n,sunDir()))*mix(.13,1.,shadow)*select(1.,.16,overcast);
- let color=made.color;
- if(c.params.z>=5.){
-  let noir=c.params.z==6.;
-  let dz=p.z-lampBlock(p.z);
-  let d=vec3f(abs(p.x)-6.6,p.y-8.02,dz-clamp(round(dz/27.),-1.,1.)*27.);
-  let pool=18./(18.+dot(d,d));
-  let skylight=select(vec3f(.135,.172,.188),vec3f(.082,.1,.124),noir)*(.72+.5*n.y);
-  let value=dot(color,vec3f(.3,.59,.11));
-  let paint=mix(vec3f(value),color,select(.8,.5,noir));
-  return vec4f(aerial(paint*(skylight+lampTint(p.x)*.5*pool)+made.emit*select(1.25,1.04,noir),p),1.);
- }
- if(nightScene()){
-  let d=vec3f(abs(p.x)-6.8,p.y-5.8,p.z-22.*round(p.z/22.));
-  let lamp=select(vec3f(1.,.565,.239),vec3f(.19,.78,.98),p.x>0.);
-  let night=color*(vec3f(.112,.156,.223)+lamp*.49*18./(18.+dot(d,d)))+made.emit*1.2;
-  return vec4f(mix(night,vec3f(.16,.209,.287),1.-exp(-.014*distance(p,c.eye.xyz))),1.);
- }
- var lit=color*(vec3f(.62,.69,.78)+vec3f(.63,.54,.39)*sun);
- if(clearSky()){
-  let bounce=vec3f(.13,.1,.065)*exp(-p.y*.07)*(1.-max(0.,n.y));
-  lit=color*(vec3f(.37,.44,.55)*(.82+.24*n.y)+bounce+vec3f(1.5,1.08,.66)*sun);
- }
- return vec4f(atmosphere(lit+made.emit,p,.004),1.);
+ return relight(made,p,n);
 }
 fn architecture(b:Hit,st:vec2f)->vec3f {
  let m=b.code.x;
  let seed=b.code.y;
- let noir=c.params.z==6.;
- let ink=select(vec3f(.017,.021,.052),vec3f(.019,.023,.028),noir);
  let hue=districtLight(seed & 0xffffffu);
- if(!noir){
-  let pos=b.world;
-  let normal=b.normal;
-  let horizontal=abs(normal.y)>.5;
-  let grid=vec2f(dot(pos.xz,vec2f(normal.z,-normal.x)),pos.y)/vec2f(1.32,3.36);
-  let uv=fract(grid);
-  let row=hash(vec2f(floor(grid.y),f32(seed%521)));
-  let bay=hash(floor(grid/vec2f(3.,1.))+f32(seed%521));
-  let panel=hash(floor(grid));
-  let streak=hash(vec2f(floor(grid.x*13.),floor(grid.y*.25)));
-  let runoff=1.-.25*streak*(1.-uv.y);
-  let steel=vec3f(.07,.079,.08)*(.72-.34*normal.z+.38*row+.21*panel)*runoff;
-  if(m==38 || m==40){return concrete(b,grid,seed);}
-  if(m==39){return moonScreen(b);}
-  if(m==33 || m==37){
-   let strip=abs(b.local.y);
-   if(horizontal || strip>.34){return steel*.61;}
-   return hue*select(1.,.42,m==37)*(.72+.21*normal.z+.13*row)*(.64+.36*step(.06,uv.x));
-  }
-  if(horizontal){return steel*select(.44,1.8,normal.y>0.);}
-  if(m==34){return steel*(.47+.53*step(.16,uv.x))+.08*hue*step(.46,abs(b.local.x));}
-  let sill=min(uv.y,1.-uv.y);
-  let mullion=min(uv.x,1.-uv.x);
-  if(sill<.135 || mullion<.041){
-   return steel*(.46+.54*step(.039,sill)+.43*step(.117,sill));
-  }
-  let view=normalize(pos-c.eye.xyz);
-  let fresnel=pow(1.-abs(dot(view,normal)),3.);
-  let sky=skyColor(max(0.,reflect(view,normal).y));
-  let glass=(vec3f(.045,.086,.104)*(.42+.45*panel)+sky*(.045+.28*fresnel))*runoff;
-  let shade=step(.39+.58*panel,uv.y);
-  let interior=mix(vec3f(.5,.64,.65),vec3f(.98,.63,.32),step(.35,row));
-  let lamps=smoothstep(.76,.9,bay*.72+row*.28)*(.37+.49*panel);
-  let depth=fract(uv.x+view.x*.29+view.z*.33);
-  return glass+interior*lamps*(1.-.74*shade)*(.59+.41*uv.y)*(.53+.47*step(.12,depth));
+ let pos=b.world;
+ let normal=b.normal;
+ let horizontal=abs(normal.y)>.5;
+ let grid=vec2f(dot(pos.xz,vec2f(normal.z,-normal.x)),pos.y)/vec2f(1.32,3.36);
+ let uv=fract(grid);
+ let row=hash(vec2f(floor(grid.y),f32(seed%521)));
+ let bay=hash(floor(grid/vec2f(3.,1.))+f32(seed%521));
+ let panel=hash(floor(grid));
+ let streak=hash(vec2f(floor(grid.x*13.),floor(grid.y*.25)));
+ let runoff=1.-.25*streak*(1.-uv.y);
+ let steel=vec3f(.07,.079,.08)*(.72-.34*normal.z+.38*row+.21*panel)*runoff;
+ if(m==38 || m==40){return concrete(b,grid,seed);}
+ if(m==39){return mediaWall(b);}
+ if(m==41){return hive(b,grid,seed);}
+ if(m==33 || m==37){
+  let strip=abs(b.local.y);
+  if(horizontal || strip>.34){return steel*.61;}
+  return hue*select(1.,.42,m==37)*(.72+.21*normal.z+.13*row)*(.64+.36*step(.06,uv.x));
  }
- // Blackened stone, unlit crowns and a handful of people still working.
- let shade=.52+.5*abs(b.normal.x)+.16*b.normal.z;
- if(m==33 || m==37){return hue*(.09+.17*hash(vec2f(f32(seed%521),floor(b.world.y*.1))))*shade;}
- if(m==34){return ink*1.4*shade;}
- let grid=st/vec2f(1.52,3.15);
- let cell=fract(grid);
- let lit=hash(floor(grid)+f32(seed%521));
- let floorLight=hash(vec2f(floor(grid.y),f32(seed%513)));
- var color=vec3f(.046,.051,.057)*(.72+.4*hash(floor(grid*vec2f(.5,1.))+7.))*shade;
- if(abs(b.normal.y)>.5){return color*.7;}
- // A third of the towers keep floodlights at the foot of each setback.
- if(seed%3==0){
-  let lift=saturate(.5-b.local.y);
-  color+=hue*.17*lift*lift*lift*shade;
+ if(horizontal){return steel*select(.44,1.8,normal.y>0.);}
+ if(m==34){return steel*(.47+.53*step(.16,uv.x))+.08*hue*step(.46,abs(b.local.x));}
+ let sill=min(uv.y,1.-uv.y);
+ let mullion=min(uv.x,1.-uv.x);
+ if(sill<.135 || mullion<.041){
+  return steel*(.46+.54*step(.039,sill)+.43*step(.117,sill));
  }
- if(cell.x<.17){return color*.5;}
- if(cell.x>.24 && cell.y>.18 && cell.y<.84){
-  color=vec3f(.016,.021,.026)+skyColor(.1)*.1*shade;
-  if(lit>.94-.17*step(.82,floorLight)){
-   color+=mix(hue,vec3f(.7,.76,.74),step(.88,fract(lit*57.)))*(.2+.5*fract(lit*131.));
-  }
- }
- return color;
+ let view=normalize(pos-c.eye.xyz);
+ let fresnel=pow(1.-abs(dot(view,normal)),3.);
+ let sky=skyColor(max(0.,reflect(view,normal).y));
+ let glass=(vec3f(.045,.086,.104)*(.42+.45*panel)+sky*(.045+.28*fresnel))*runoff;
+ let shade=step(.39+.58*panel,uv.y);
+ let interior=mix(vec3f(.5,.64,.65),vec3f(.98,.63,.32),step(.35,row));
+ let lamps=smoothstep(.76,.9,bay*.72+row*.28)*(.37+.49*panel);
+ let depth=fract(uv.x+view.x*.29+view.z*.33);
+ return glass+interior*lamps*(1.-.74*shade)*(.59+.41*uv.y)*(.53+.47*step(.12,depth));
 }
 
 // One elevation of a shaded building. Bays and storeys fit the face exactly,
@@ -1274,6 +1696,44 @@ fn accent(b:Hit,ray:vec3f)->vec3f {
 
 // Recesses darken before exposed aggregate. Wheel paths scour both the
 // mineral deposit and the wet film. All masks stay anchored in world metres.
+@group(0) @binding(31) var moments:texture_2d<f32>;
+@group(0) @binding(33) var mirrorDepth:texture_depth_2d;
+// Coverage of a painted line of half width `half`, `w` metres per pixel. Lines
+// never draw thinner than a pixel. They fade instead of breaking up.
+fn line(x:f32,half:f32,w:f32)->f32 {
+ let wide=max(half,w*.5);
+ return (1.-smoothstep(wide-w*.5,wide+w*.5,abs(x)))*half/wide;
+}
+// Exact box filter of a dash that fills `duty` of each period.
+fn dash(t:f32,duty:f32,w:f32)->f32 {
+ let a=t-w*.5;
+ let b=t+w*.5;
+ return (floor(b)*duty+min(fract(b),duty)-floor(a)*duty-min(fract(a),duty))/max(w,1e-4);
+}
+// Standing water lies in the wheel ruts and along the kerb.
+fn pools(p:vec2f,rut:f32)->f32 {
+ let field=swell(p*vec2f(.34,.17)+5.)*.62+swell(p*vec2f(.9,.5)+17.)*.27+swell(p*2.7)*.11;
+ return field+.055*rut+.12*smoothstep(5.8,8.3,abs(p.x));
+}
+// Blur the planar reflection by roughness and by how far the reflected thing
+// stands from the road, so tyres meet their image and towers run down the lane.
+fn roadMirror(uv:vec2f,rough:f32,here:f32)->vec3f {
+ let size=vec2f(textureDimensions(mirrorDepth));
+ let at=clamp(vec2i(uv*size),vec2i(0),vec2i(size)-1);
+ let there=.12/max(.0004,1.-textureLoad(mirrorDepth,at,0));
+ let apart=saturate((there-here)/there);
+ let reach=rough*rough*.3*smoothstep(0.,.8,apart)+.0006;
+ let lod=max(0.,log2(reach*size.y*.3));
+ var sum=vec3f(0.);
+ var total=0.;
+ for(var i=-3;i<=3;i++){
+  let t=f32(i)/3.;
+  let w=exp(-2.2*t*t);
+  sum+=w*textureSampleLevel(mirror,linearSampler,uv+vec2f(0.,t*reach),lod).rgb;
+  total+=w;
+ }
+ return sum/total;
+}
 struct Weather {
  wetness:f32, rim:f32, wear:f32, dust:f32, shade:f32, age:f32
 }
@@ -1322,8 +1782,8 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
  let dx=dpdx(coords);
  let dy=dpdy(coords);
  var roadReflection=vec3f(0.);
- if(m>=32 && m<=40){
-  return vec4f(aerial(architecture(b,st),p),1.);
+ if(m>=32 && m<=41){
+  return vec4f(aerial(noirStone(architecture(b,st)),p),1.);
  }
  if(mirrored && p.y< -.2){discard;}
  if(m==63 || m==64 || m==70){
@@ -1334,6 +1794,7 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
  var response=vec4f(.5,.8,1.,.35);
  var albedo=vec3f(1.);
  var relief=1.;
+ var base_=vec4f(.5);
  if(m==12 || m==13 || wall || pane || m==9 || m==72){
   var layer=select(1,0,m==1);
   if(m==12){layer=3;}else if(m==13 || horizontal){layer=2;}else if(pane){layer=4;}
@@ -1353,6 +1814,7 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
    response.y+=.13*runoff;
   }
   albedo=base.rgb;
+  base_=base;
   let slope=vec2f(base.a,response.x)-.5;
   relief=clamp(1.+dot(slope,vec2f(select(.5,-.72,abs(n.x)>.5),1.08)),.59,1.42);
  }
@@ -1377,9 +1839,12 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
     live=textureSampleLevel(reactions,linearSampler,local+.5,0.).rg*fade;
    }
   }
-  let zebra=abs(crossroad-10.)<1.45 && fract(p.x*.98)<.52 && l<8.;
-  let divider=abs(l-.14)<.058 && crossroad>11.;
-  let stripe=abs(l-3.3)<.074 && fract(p.z/6.)<.54 && crossroad>11.;
+  let pixel=max(abs(dx)+abs(dy),vec2f(1e-4));
+  let open=smoothstep(11.-pixel.y,11.+pixel.y,crossroad);
+  let zebra=line(crossroad-10.,1.45,pixel.y)*dash(p.x*.98,.52,pixel.x*.98)*step(l,8.);
+  let divider=line(l-.14,.058,pixel.x)*open;
+  let stripe=max(line(l-3.3,.074,pixel.x)*dash(p.z/6.,.54,pixel.y/6.)*open,line(crossroad-13.,.18,pixel.y)*step(l,6.));
+  let bike=line(l-6.05,.05,pixel.x)*open;
   let track=abs(abs(fract(l/3.3)*3.3-1.65)-.85);
   color=mix(vec3f(.235,.25,.27),albedo,.67)*(.82+.18*smoothstep(.06,.43,track))*(.87+.13*relief);
   let joint=max(gutter*(.45+.55*smoothstep(8.,8.5,l)),curb*(1.-smoothstep(.012,.05,abs(l-7.9))));
@@ -1393,22 +1858,50 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
   color=mix(color,vec3f(.19,.129,.074),weather.dust*(.28+.65*step(.77,grit)));
   color*=1.-.32*joint-.19*weather.rim-.13*weather.shade*weather.dust+.08*weather.wear;
   let wear=clamp(.58+albedo.y*1.3,.55,1.);
-  if(zebra || stripe || (abs(crossroad-13.)<.18 && l<6.)){color=vec3f(.93,.9,.8)*wear;}
-  if(divider){color=vec3f(1.,.66,.18)*wear;}
-  let ripple=(water.rg-.502)*.12+vec2f(.006,-.014)*live.y+vec2f(hash(floor(p.xz*49.))-.5)*.005;
+  // Oil down the middle of each lane, thicker where queues stand.
+  let middle=abs(fract(l/3.3)*3.3-1.65);
+  let queue=.35+.65*smoothstep(38.,13.,crossroad);
+  let streak=.55+.45*swell(p.xz*vec2f(4.,.16));
+  let oil=(1.-smoothstep(.1,.7,middle))*queue*streak*step(l,6.6);
+  color*=1.-.34*oil-.17*worn*streak;
+  // Tyres scour the paint, and stones show through what is left.
+  let chipped=wear*(1.-.42*worn)*mix(1.,smoothstep(.16,.5,response.w+.3*albedo.y),1.-smoothstep(.02,.12,pixel.x));
+  let white=max(max(zebra,stripe),bike*.7);
+  color=mix(color,vec3f(.93,.9,.8)*(.35+.65*chipped),white*(.45+.55*chipped));
+  color=mix(color,vec3f(1.,.66,.18)*(.35+.65*chipped),divider*(.45+.55*chipped));
+  let ripple=(water.rg-.502)*.12+vec2f(.006,-.014)*live.y+vec2f(hash(floor(p.xz*49.))-.5)*select(.005,0.,district);
   if(district){
-   // Rough wet asphalt draws highlights into vertical columns. Puddles stay clear.
-   let pooled=max(weather.wetness*.72,smoothstep(.03,.46,water.a));
-   let uv=b.pos.xy/c.screen.xy+ripple*.55;
-   let reach=mix(.085,.018,pooled)*smoothstep(1.,26.,distance(p,c.eye.xyz)+6.);
-   let jitter=hash(b.pos.xy)-.5;
-   var sum=vec3f(0.);
-   for(var i=0;i<6;i++){
-    let t=(f32(i)-2.5+jitter)/2.5;
-    sum+=textureSampleLevel(mirror,linearSampler,uv+vec2f(0.,t*reach),0.).rgb;
-   }
-   let grazing=pow(1.-abs(ray.y),4.);
-   roadReflection=sum/6.*mix(.56+.2*response.w,.88,pooled)*(.68+.8*grazing);
+   let rut=1.-smoothstep(.12,.55,track);
+   let level=pools(p.xz,rut*step(l,6.6))+.5*water.a;
+   let shore=max(.012,.05*pixel.y);
+   let deep=smoothstep(.63-shore,.645+shore,level);
+   let damp=smoothstep(.44,.63,level);
+   // Roughness of the stones, plus the slopes this pixel is too wide to show.
+   let scale=vec2f(4.7);
+   let moment=textureSampleGrad(moments,tile,coords/scale,dx/scale,dy/scale).rgb;
+   let mean=moment.gb-.5;
+   let variance=max(0.,moment.r*.125-dot(mean,mean));
+   let polish=max(worn*.5,oil*.7);
+   let micro=mix(.5,.36,max(polish,white*.8))-.12*damp;
+   let rough=mix(pow(pow(micro,4.)+2.2*variance*(1.-.6*damp),.25),.045,deep);
+   // Close up the same stones tilt the film one by one.
+   let slope=vec2f(base_.a,response.x)-.5;
+   let tilt=(ripple*.8+slope*.05*(1.-deep))*(1.-.65*damp)+ripple*deep*.5;
+   let depth=distance(p,c.eye.xyz);
+   let uv=b.pos.xy/c.screen.xy+tilt*smoothstep(.0,7.,depth);
+   let facing=saturate(-ray.y);
+   let fresnel=.02+.98*pow(1.-facing,5.);
+   let film=mix(.34+.3*damp,1.,deep);
+   // Gaps between stones hide part of the sky from the film. A puddle's surface
+   // lies above them, so give back exactly what that occlusion took.
+   let ao=saturate(1.-.42*joint-.5*(1.-response.z)-.2*response.w);
+   let visible=max(.3,saturate(pow(facing+ao,exp2(-16.*rough-1.))-1.+ao));
+   let lift=mix(1.,1./visible,deep);
+   let body=mix(.17,.05,deep);
+   roadReflection=roadMirror(uv,rough,depth)*(fresnel*1.5+body)*film*visible*lift;
+   // Foam, tyre spray and the dark rim a pool leaves as it dries.
+   color*=1.-.5*deep-.22*damp*(1.-deep);
+   roadReflection*=1.-.35*live.x*(1.-deep);
   }else if(rainy){
    let reflected=textureSampleLevel(mirror,linearSampler,b.pos.xy/c.screen.xy+ripple,0.).rgb;
    if(nightScene()){
@@ -1416,7 +1909,7 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
     roadReflection=reflected*sheen*(.74+.42*pow(1.-abs(ray.y),3.));
    }else{color=mix(color,reflected*1.25,wet);}
   }
-  roadReflection*=(1.-.48*live.x)*(.72+.35*weather.wetness)*(1.-.42*joint);
+  if(!district){roadReflection*=(1.-.48*live.x)*(.72+.35*weather.wetness)*(1.-.42*joint);}
   color*=1.-.22*live.x;
   if(drain){
    let slot=step(.17,fract(p.z*11.))*step(.034,abs(l-8.2))*step(abs(l-8.2),.245)*step(abs(b.local.z),.43);
@@ -1472,7 +1965,7 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
   let inside=uv+sight*.32;
   let lived=select(select(.71,.86,clearSky()),select(.87,.9,noir),district);
   var glow=select(vec3f(.092,.12,.15)*select(1.,select(.3,.12,noir),district),vec3f(.96,.67,.36),cell>lived);
-  if(shaded && dot(bay.glow,vec3f(1.))>.01){glow=bay.glow*select(1.,select(1.15,.8,noir),district);}
+  if(shaded && dot(bay.glow,vec3f(1.))>.01){glow=grade(bay.glow)*select(1.,select(1.15,1.05,noir),district);}
   else if(shaded){glow=vec3f(.092,.12,.15)*select(1.,select(.3,.12,noir),district);}
   let recess=clamp(min(min(inside.x,1.-inside.x),min(inside.y,1.-inside.y))*9.,0.,1.);
   let blind=uv.y>min(1.,.34+cell*1.24);
@@ -1562,12 +2055,12 @@ fn weatherAt(p:vec2f,joint:f32,wear:f32,pores:f32,water:f32,shadow:f32)->Weather
    let band=reach*(.58+.42*grain);
    // Soot takes the colour out of masonry, paint and planting.
    let value=dot(color,vec3f(.3,.59,.11));
-   let soot=mix(vec3f(value)*select(vec3f(1.,.98,.93),vec3f(.95,.98,1.03),noir),color,select(.34,.26,noir));
-   let glowward=select(vec3f(.5,.285,.12),vec3f(.15,.062,.034),noir)*(max(0.,n.z)+.3*abs(n.x))*smoothstep(2.,46.,p.y);
-   let skylight=select(vec3f(.135,.172,.188),vec3f(.082,.1,.124),noir)*(.72+.5*n.y);
+   let soot=mix(vec3f(value)*select(vec3f(1.,.98,.93),vec3f(1.,.99,.96),noir),color,select(.34,.26,noir));
+   let glowward=select(vec3f(.5,.285,.12),vec3f(.16,.095,.046),noir)*(max(0.,n.z)+.3*abs(n.x))*smoothstep(2.,46.,p.y);
+   let skylight=select(vec3f(.135,.172,.188),vec3f(.1,.1,.1),noir)*(.72+.5*n.y);
    if(m==21){night=lamp*2.;}
    else if(m==12){
-    let asphalt=select(vec3f(.13,.155,.165),vec3f(.06,.074,.09),noir);
+    let asphalt=select(vec3f(.3,.32,.335),vec3f(.145,.146,.148),noir)*relief*relief*(.7+.6*response.w);
     night=soot*asphalt+roadReflection*select(1.12,1.2,noir)+spill*band*select(.2,.14,noir)+
       lamp*value*(.3+.5*exp(-abs(abs(p.x)-6.6)*1.2))*pool*select(1.2,3.6,noir);
    }else if(m==14 || m==65){
@@ -1602,15 +2095,16 @@ struct Beam {
  @location(1) world:vec3f,
  @location(2) brake:f32,
 }
-@vertex fn beam(@builtin(vertex_index) i:u32,@location(0) center:vec3f,
+@vertex fn beam(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32,@location(0) center:vec3f,
  @location(1) dims:vec3f,@location(2) code:vec2u)->Beam {
  let k=array<u32,6>(0,1,2,2,1,3)[i%6u];
  var o:Beam;
  o.local=vec2f((f32(k&1)+f32(i/6u))*1.5-4.5,f32(k>>1)*23.-8.);
- o.world=center+turn(vec3f(o.local.x,.012,o.local.y),dims.x);
+ let extra=max(0.,traffic[instance].body.y-2.4);
+ o.world=center+turn(vec3f(o.local.x,.012,o.local.y+sign(o.local.y)*extra),dims.x);
  o.world.y+=crown(o.world.x);
  o.pos=project(o.world);
- o.brake=f32(code.x);
+ o.brake=f32(code.x&1u);
  return o;
 }
 @fragment fn lightPool(b:Beam)->@location(0) vec4f{
@@ -1622,8 +2116,10 @@ struct Beam {
  let falloff=select(.35+.4*b.brake,.31,forward)*exp(-side*side);
  let fade=smoothstep(1.65,2.48,abs(z))*(1.-smoothstep(2.5,select(8.,15.,forward),abs(z)));
  let grit=.64+.45*hash(floor(b.world.xz*55.));
- let tint=select(vec3f(1.,.044,.01),vec3f(.66,.84,1.),forward);
- let strength=select(1.,select(.3,.42,forward),c.params.z>=5.);
+ let tint=select(vec3f(1.,.044,.01),headlamp(vec3f(.66,.84,1.)),forward);
+ // The wet mirror already carries Noir's tail lamps. A painted pool would tint the road.
+ let rear=select(.3,.05,c.params.z==6.);
+ let strength=select(1.,select(rear,.42,forward),c.params.z>=5.);
  return vec4f(tint,strength*falloff*fade*grit*exp(-.027*distance(b.world,c.eye.xyz)));
 }
 
@@ -1642,8 +2138,74 @@ struct Drop { @builtin(position) pos:vec4f, @location(0) uv:vec2f, @location(1) 
 @fragment fn splash(d:Drop)->@location(0) vec4f{
  let mask=d.alpha*max(0.,1.-dot(d.uv,d.uv));
  if(c.params.z==5.){return vec4f(.55,.5,.43,mask*.38);}
- if(c.params.z==6.){return vec4f(.4,.43,.46,mask*.3);}
+ if(c.params.z==6.){return vec4f(.46,.44,.4,mask*.3);}
  return vec4f(.86,.94,1.,mask);
+}
+
+// Steam from grates and food carts, lit by the shops it drifts past.
+struct Puff { @builtin(position) pos:vec4f, @location(0) uv:vec2f, @location(1) world:vec3f, @location(2) life:vec2f }
+@vertex fn vent(@builtin(vertex_index) i:u32,@builtin(instance_index) instance:u32,@location(0) source:vec4f)->Puff {
+ let k=array<u32,6>(0,1,2,2,1,3)[i%6u];
+ let puff=f32(i/6u);
+ let seed=f32(instance)*3.7+puff*11.3;
+ let age=fract(c.clock.x*(.13+.03*fract(seed*.37))+puff/7.);
+ let uv=vec2f(f32(k&1u),f32(k>>1u))*2.-1.;
+ let size=source.w*(.35+1.5*age);
+ let drift=vec3f(.9*age*age+.25*sin(seed+age*4.),age*source.w*3.4,-.8*age);
+ let across=vec3f(cos(c.params.x),0.,-sin(c.params.x));
+ var o:Puff;
+ o.world=source.xyz+drift+across*uv.x*size+vec3f(0.,uv.y*size,0.);
+ o.pos=project(o.world);
+ o.uv=uv;
+ o.life=vec2f(age,seed);
+ return o;
+}
+@fragment fn steam(o:Puff)->@location(0) vec4f {
+ let r=dot(o.uv,o.uv);
+ if(r>1.){discard;}
+ let churn=swell(o.uv*2.1+vec2f(o.life.y,o.life.y*.7-c.clock.x*.5))*.65+swell(o.uv*4.7+vec2f(o.life.y*1.9,-c.clock.x*.8))*.35;
+ let body=smoothstep(.28,.85,churn+.35*(1.-r))*(1.-r)*smoothstep(0.,.12,o.life.x)*(1.-o.life.x);
+ let near=smoothstep(1.5,5.,distance(o.world,c.eye.xyz));
+ let noir=c.params.z==6.;
+ let light=select(vec3f(.2,.23,.25),vec3f(.15,.145,.135),noir)+shopLight(o.world)*.85+lampTint(o.world.x)*select(.14,.24,noir);
+ return vec4f(develop(light,o.world),body*.5*near);
+}
+
+// Halve the frame for glow, and the wet mirror for rough asphalt.
+override glowing=false;
+@group(0) @binding(30) var wider:texture_2d<f32>;
+@fragment fn halve(@builtin(position) pixel:vec4f)->@location(0) vec4f {
+ let size=vec2f(textureDimensions(wider));
+ let step_=select(2.,4.,glowing);
+ let uv=pixel.xy*step_/size;
+ let d=vec2f(step_*.25)/size;
+ var taps=array<vec3f,4>(textureSampleLevel(wider,linearSampler,uv+d,0.).rgb,textureSampleLevel(wider,linearSampler,uv-d,0.).rgb,
+  textureSampleLevel(wider,linearSampler,uv+d*vec2f(1.,-1.),0.).rgb,textureSampleLevel(wider,linearSampler,uv+d*vec2f(-1.,1.),0.).rgb);
+ var sum=vec3f(0.);
+ for(var i=0;i<4;i++){
+  let t=taps[i];
+  sum+=select(t,t*smoothstep(.66,1.,max(t.r,max(t.g,t.b))),glowing);
+ }
+ return vec4f(sum*.25,1.);
+}
+// `copying` also lays down the frame, for when no lens pass has drawn it.
+override copying=false;
+@group(0) @binding(32) var glow:texture_2d<f32>;
+@fragment fn bloom(@builtin(position) pixel:vec4f)->@location(0) vec4f {
+ let uv=pixel.xy/c.screen.xy;
+ var halo=vec3f(0.);
+ for(var level=0;level<4;level++){
+  let d=.75*exp2(f32(level))/vec2f(textureDimensions(glow));
+  let weight=array<f32,4>(.3,.26,.25,.22)[level];
+  for(var i=0;i<4;i++){
+   let corner=vec2f(f32(i&1),f32(i>>1))*2.-1.;
+   halo+=textureSampleLevel(glow,linearSampler,uv+corner*d,f32(level)).rgb*weight*.25;
+  }
+ }
+ halo*=select(.5,.42,c.params.z==6.);
+ if(!copying){return vec4f(halo,0.);}
+ let base=textureLoad(frame,vec2i(pixel.xy),0).rgb;
+ return vec4f(base+halo*(1.-.6*base),1.);
 }
 
 // Lathed capsule with independently sized ends for each articulated segment.
@@ -1869,7 +2431,9 @@ fn exposureVector(pixel:vec2f,z:f32,tag:u32)->vec2f{
   let old=priorPose[tag-1];
   let q=world.xz-current.xy;
   // Reject partial MSAA coverage masquerading as an unrelated vehicle.
-  if(dot(q,q)>16. || world.y>3.){return vec2f(0.);}
+  let body=traffic[tag-1].body;
+  let reach=max(body.y,body.z)+1.7;
+  if(dot(q,q)>reach*reach || world.y>max(3.,body.w+.3)){return vec2f(0.);}
   let local=vec2f(dot(q,vec2f(current.z,-current.w)),dot(q,current.wz));
   let prior=old.xy+vec2f(old.z,-old.w)*local.x+old.wz*local.y;
   world=vec3f(prior.x,world.y,prior.y);

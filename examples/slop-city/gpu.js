@@ -1,7 +1,8 @@
 import { peopleBytes, posePeople } from './people.js'
 import { createShutter } from './shutter.js'
 import { splitStorefronts, streetMap, streetSize } from './signage.js'
-import { district } from './districts.js'
+import { district, vents } from './districts.js'
+import { airborne, airborneBatches, fleetBatches, fleetTable, placeFleet, poseAirborne } from './fleet.js'
 import { growTrees, leafAtlas, visibleTrees } from './trees.js'
 import { W, H, nearSize } from './water.js'
 
@@ -43,7 +44,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     T = GPUTextureUsage,
     q = device.queue
   const [count, cars, meshBytes] = new Uint32Array(pack, 0, 3)
-  const carData = pack.slice(16 + 32 * count, 16 + 32 * (count + cars))
+  const carData = placeFleet(pack.slice(16 + 32 * count, 16 + 32 * (count + cars))).buffer
   const buffer = (size, usage) => device.createBuffer({ size, usage: usage | U.COPY_DST })
   function upload(data, usage = U.VERTEX) {
     const out = buffer(data.byteLength, usage)
@@ -52,12 +53,13 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   }
   const forest = growTrees(pack, count)
   const { ranges } = forest
-  // Walls, storefronts and awning cloth, each in order along the avenue.
+  // Walls, storefronts, awning cloth and holograms, each in order along the avenue.
   const blocks = (mesh) => splitStorefronts(mesh).map((part) => {
     const { boxes, edges } = alongAvenue(part)
     return { buffer: upload(boxes), edges }
   })
-  const districts = [false, true].map(noir => blocks(district(forest.city, noir)))
+  const skyline = [false, true].map(noir => district(forest.city, noir))
+  const districts = skyline.map(blocks)
   const city = blocks(forest.city)
   // Without its atlas a sign keeps its paint and shape but carries no words.
   const signSize = [signs?.width ?? 1, signs?.height ?? 1]
@@ -75,18 +77,23 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     signs.close()
   }
   const street = device.createTexture({ size: streetSize, format: 'rgba8unorm', usage: T.TEXTURE_BINDING | T.COPY_DST })
-  q.writeTexture({ texture: street }, streetMap(forest.city), { bytesPerRow: streetSize[0] * 4 }, streetSize)
+  q.writeTexture({ texture: street }, streetMap(forest.city, skyline), { bytesPerRow: streetSize[0] * 4 }, streetSize)
   const branches = upload(forest.wood)
   const sprays = upload(forest.leaves)
   const leafView = leafAtlas(device)
   const leafFilter = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' })
   // Keep simulation order stable. Batch the draw stream by generated body.
   const source = new Float32Array(carData)
-  const stream = new Uint32Array((cars + 1) * 8)
-  const batches = []
+  const stream = new Uint32Array((cars + 1 + airborne) * 8)
+  const aloft = new Float32Array(stream.buffer, (cars + 1) * 32)
+  const batches = fleetBatches(cars)
+  const heavy = new Set(batches.flatMap((batch) => batch.ids))
+  const parts = upload(fleetTable(), U.STORAGE)
+  const sources = upload(vents)
   const models = ['fastback', 'saloon', 'hatch', 'touring']
   let player = Math.max(0, models.indexOf(new URLSearchParams(location.search).get('car')))
   let offset = pack.byteLength - meshBytes
+  let bodies
   for (let family = 0; family < models.length; family++) {
     const vertices = new Uint32Array(pack, offset, 1)[0]
     offset += 4
@@ -96,15 +103,17 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     offset += vertices * 28
     const ids = []
     for (let i = 0; i < cars; i++) {
-      if (Math.min(models.length - 1, Math.floor(source[8 * i + 4] * models.length)) === family) ids.push(i)
+      if (!heavy.has(i) && Math.min(models.length - 1, Math.floor(source[8 * i + 4] * models.length)) === family) ids.push(i)
     }
     if (family === player) ids.push(cars)
     batches.push({ profile, mesh, vertices, ids })
+    if (family === 0) bodies = batches.length - 1
   }
-  const vehicles = buffer(carData.byteLength + 32, U.VERTEX)
+  const vehicles = buffer(stream.byteLength, U.VERTEX)
   // The draw stream and reflection lists share instance indices, even after a
   // body change. Each entry holds pose, profile, seed, brake state and span.
   const total = cars + 1
+  const flights = airborneBatches()
   const proxies = new Float32Array(total * 16)
   const meta = new Uint32Array(proxies.buffer)
   const links = new Uint32Array(total * (total - 1))
@@ -119,8 +128,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         if (i === j) continue
         const dx = proxies[base] - proxies[j * 16]
         const dz = proxies[base + 1] - proxies[j * 16 + 1]
-        // 13 m ray plus up to 3 m from each center to the body.
-        if (dx * dx + dz * dz < 19 * 19) links[end++] = j
+        // 13 m ray plus the distance from each center to the far end of its body.
+        if (Math.hypot(dx, dz) < 13 + Math.max(3, proxies[base + 5]) + Math.max(3, proxies[j * 16 + 5])) links[end++] = j
       }
       meta[base + 15] = end
     }
@@ -166,13 +175,30 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       const groups = Math.ceil((side >> level) / 8)
       pass.dispatchWorkgroups(groups, groups, layers)
     }
+    const moments = device.createTexture({
+      size: [side, side], format: 'rgba8unorm', mipLevelCount: levels, usage: T.STORAGE_BINDING | T.TEXTURE_BINDING,
+    })
+    const level = (baseMipLevel) => moments.createView({ baseMipLevel, mipLevelCount: 1 })
+    for (let k = 0; k < levels; k++) {
+      const reduce = device.createComputePipeline({
+        layout: 'auto', compute: { module, entryPoint: k ? 'averageSlopes' : 'squareSlopes' },
+      })
+      pass.setPipeline(reduce)
+      pass.setBindGroup(0, device.createBindGroup({
+        layout: reduce.getBindGroupLayout(0),
+        entries: [{ binding: 19, resource: level(k) },
+          k ? { binding: 29, resource: level(k - 1) } : { binding: 11, resource: atlas.createView({ dimension: '2d-array' }) }],
+      }))
+      const groups = Math.ceil((side >> k) / 8)
+      pass.dispatchWorkgroups(groups, groups)
+    }
     pass.end()
     q.submit([encoder.finish()])
     coefficients.destroy()
     latent.destroy()
-    return atlas.createView({ dimension: '2d-array' })
+    return [atlas.createView({ dimension: '2d-array' }), moments.createView()]
   }
-  const atlas = decodeMaterials()
+  const [atlas, moments] = decodeMaterials()
   const tile = device.createSampler({
     addressModeU: 'repeat', addressModeV: 'repeat',
     minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 4,
@@ -193,6 +219,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const gaits = new Float32Array(peopleBytes / 4)
   const segment = layout(48, 'instance', 0, 'float32x4', 'float32x4', 'float32x4')
   const particles = layout(16, 'instance', 6, 'float32x4')
+  const wetFormat = 'rgba16float'
+  const over = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }
+  const added = { srcFactor: 'src-alpha', dstFactor: 'one' }
+  const blends = { splash: over, steam: over, lightPool: added, hologram: added }
   const pipe = (entryPoint, buffers, fragment, samples, constants) =>
     device.createRenderPipeline({
       layout: 'auto',
@@ -204,14 +234,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
             constants,
             targets: fragment === 'cutLeaves' ? [] : [
               {
-                format,
-                blend:
-                  fragment === 'splash' || fragment === 'lightPool'
-                    ? {
-                        color: { srcFactor: 'src-alpha', dstFactor: fragment === 'lightPool' ? 'one' : 'one-minus-src-alpha' },
-                        alpha: { srcFactor: 'zero', dstFactor: 'one' },
-                      }
-                    : undefined,
+                format: samples > 1 ? format : wetFormat,
+                blend: blends[fragment] && { color: blends[fragment], alpha: { srcFactor: 'zero', dstFactor: 'one' } },
               },
             ],
           }
@@ -219,15 +243,16 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       depthStencil: {
         format: 'depth32float',
         depthCompare: 'less-equal',
-        depthWriteEnabled: fragment !== 'splash' && fragment !== 'lightPool',
+        depthWriteEnabled: !blends[fragment],
       },
       multisample: { count: samples, alphaToCoverageEnabled: samples > 1 && entryPoint === 'sprig' },
     })
-  const tex = (size, format, sampleCount = 1) =>
+  const tex = (size, format, sampleCount = 1, mipLevelCount = 1) =>
     device.createTexture({
       size,
       format,
       sampleCount,
+      mipLevelCount,
       usage: T.RENDER_ATTACHMENT | (sampleCount === 1 || format === 'depth32float' ? T.TEXTURE_BINDING : 0),
     })
   const reactions = device.createTexture({
@@ -261,6 +286,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   })
   const shadow = tex([2048, 2048], 'depth32float')
   const fallback = tex([1, 1], format)
+  const fallbackDepth = tex([1, 1], 'depth32float')
   const passes = [0, 1, 2].map((id) => {
     const samples = id === 0 ? 4 : 1
     const fragment = id === 2 ? undefined : 'paint'
@@ -269,6 +295,9 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     return {
       uniform: buffer(64, U.UNIFORM),
       samples,
+      fleet: pipe('hauler', [boxes], id === 2 ? undefined : 'livery', samples, id === 2 ? undefined : { mirrored: +(id === 1) }),
+      hologram: id === 2 ? null : pipe('box', [boxes], 'hologram', samples, { mirrored: +(id === 1) }),
+      steam: id === 0 ? pipe('vent', [layout(16, 'instance', 0, 'float32x4')], 'steam', samples) : null,
       storefronts: id === 2 ? [] : [solid, cut].map(constants => pipe('box', [boxes], 'storefront', samples, constants)),
       pipelines: [
         pipe('box', [boxes], fragment, samples, solid),
@@ -288,26 +317,62 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     vertex: { module, entryPoint: 'sky' },
     fragment: { module, entryPoint: 'shutter', targets: [{ format }] },
   })
+  const screenPass = (fragment, target, constants, blend) => device.createRenderPipeline({
+    layout: 'auto', vertex: { module, entryPoint: 'sky' },
+    fragment: { module, entryPoint: fragment, constants, targets: [{ format: target, blend }] },
+  })
+  const halveWet = screenPass('halve', wetFormat)
+  const halveGlow = [1, 0].map((glowing) => screenPass('halve', format, { glowing }))
+  const addOn = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }
+  const bloom = [screenPass('bloom', format, { copying: 1 }), screenPass('bloom', format, { copying: 0 }, addOn)]
   const shutter = createShutter(device, module, format, total)
   const lens = buffer(16, U.UNIFORM)
-  let finishGroup
+  let finishGroup, wetChain, glowChain, glowMap, bloomGroups
   let targets = [],
     width,
     height
+  const group = (pipeline, resources) => device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: Object.entries(resources).map(([binding, resource]) => ({ binding: Number(binding), resource })),
+  })
+  // Each link reads one level and writes the next.
+  const mip = (texture, baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 })
+  const link = (pipeline, from, to) => ({ pipeline, view: to, group: group(pipeline, { 3: sampler, 30: from }) })
+  const wetLevels = 6, glowLevels = 4
+  function halveAll(encoder, chain) {
+    for (const { pipeline, view, group } of chain) {
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] })
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, group)
+      pass.draw(3)
+      pass.end()
+    }
+  }
   function resize() {
     width = canvas.width = Math.round(innerWidth * devicePixelRatio)
     height = canvas.height = Math.round(innerHeight * devicePixelRatio)
     for (const t of targets) t.destroy()
+    glowMap?.destroy()
+    glowMap = bloomGroups = null
     const half = [Math.ceil(width / 2), Math.ceil(height / 2)]
     targets = [
       tex([width, height], format, 4),
       tex([width, height], 'depth32float', 4),
-      tex(half, format),
+      tex(half, wetFormat, 1, wetLevels),
       tex(half, 'depth32float'),
     ]
+    wetChain = Array.from({ length: wetLevels - 1 }, (_, k) => link(halveWet, mip(targets[2], k), mip(targets[2], k + 1)))
     finishGroup = null
     shutter.resize()
-    passes.forEach(({ pipelines, uniform, storefronts }, id) => {
+    passes.forEach(({ pipelines, uniform, storefronts, fleet, hologram, steam }, id) => {
+      const camera = { buffer: uniform }
+      const signage = { 0: camera, 3: sampler, 26: street.createView() }
+      passes[id].fleetGroup = group(fleet, id === 2 ? { 0: camera, 28: { buffer: parts } } : {
+        ...signage, 4: shadow.createView(), 5: compare, 6: probes.createView(), 7: { buffer: weights }, 8: wrap,
+        9: { buffer: traffic }, 22: signMap.createView(), 28: { buffer: parts },
+      })
+      if (hologram) passes[id].hologramGroup = group(hologram, { ...signage, 22: signMap.createView() })
+      if (steam) passes[id].steamGroup = group(steam, signage)
       passes[id].storefrontGroups = storefronts.map(storefront => {
         const resources = { 0: { buffer: uniform }, 3: sampler, 4: shadow.createView(), 5: compare, 6: probes.createView(),
           7: { buffer: weights }, 8: wrap, 12: tile, 22: signMap.createView(), 26: street.createView() }
@@ -338,11 +403,15 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           { binding: 22, resource: signMap.createView() },
           { binding: 26, resource: street.createView() },
           { binding: 27, resource: reactions.createView() },
+          { binding: 31, resource: moments },
+          { binding: 33, resource: (id === 1 ? fallbackDepth : targets[3]).createView() },
         )
+        if (!id && k === 4) entries.push({ binding: 9, resource: { buffer: traffic } })
         const tree = k === pipelines.length - 3 || k === pipelines.length - 2
         if (tree && (id !== 2 || k === pipelines.length - 2)) {
           entries.push({ binding: 20, resource: leafView }, { binding: 21, resource: leafFilter })
-          if (id !== 2) entries.push({ binding: 4, resource: shadow.createView() }, { binding: 5, resource: compare })
+          if (id !== 2) entries.push({ binding: 4, resource: shadow.createView() }, { binding: 5, resource: compare },
+            { binding: 3, resource: sampler }, { binding: 26, resource: street.createView() })
         }
         return device.createBindGroup({
           layout: pipeline.getBindGroupLayout(0),
@@ -366,8 +435,15 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     const degrees = s.probe || reducedMotion.matches ? 0 : window.shutterAngle
     const exposure = shutter.begin(s, degrees, !!s.probe)
     const speed = motion && degrees === undefined && !s.finished ? Math.min(1, swing.follow[2]) : 0
-    const post = speed > .01 || exposure
+    const lensed = speed > .01 || exposure
+    const glowing = districtMesh && !s.probe
+    const post = lensed || glowing
     if (post) targets[4] ??= tex([width, height], format)
+    if (glowing && !glowMap) {
+      glowMap = tex([Math.ceil(width / 4), Math.ceil(height / 4)], format, 1, glowLevels)
+      glowChain = Array.from({ length: glowLevels }, (_, k) => link(halveGlow[+!!k], k ? mip(glowMap, k - 1) : targets[4].createView(), mip(glowMap, k)))
+      bloomGroups = bloom.map((pipeline) => group(pipeline, { 0: { buffer: passes[0].uniform }, 3: sampler, 13: targets[4].createView(), 32: glowMap.createView() }))
+    }
     if (speed > .01 && !finishGroup) {
       finishGroup = device.createBindGroup({
         layout: tunnel.getBindGroupLayout(0),
@@ -398,8 +474,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         meta[base + 12] = s.codes[i * 8 + 7]
         meta[base + 13] = s.codes[i * 8 + 6]
         for (let j = 0; j < 8; j++) stream[dst++] = s.codes[i * 8 + j]
+        if (batch.kind) stream[dst - 2] |= batch.kind << 8
       }
     }
+    poseAirborne(aloft, s.time)
     updateReflections()
     q.writeBuffer(vehicles, 0, stream)
     q.writeBuffer(points, 0, s.spray, 0, s.n * 4)
@@ -407,7 +485,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       q.writeTexture({ texture: water }, s.water.texture(), { bytesPerRow: W * 4 }, [W, H])
     const encoder = device.createCommandEncoder()
     for (const id of s.mode ? [2, 1, 0] : [2, 0]) {
-      const { pipelines, groups, uniform, storefronts, storefrontGroups } = passes[id]
+      const { pipelines, groups, uniform, storefronts, storefrontGroups, fleet, fleetGroup, hologram, hologramGroup, steam, steamGroup } = passes[id]
       const follow = width < height ? 9 : 7.4
       uniforms.set([
         s.x - s.yaw * 3,
@@ -475,7 +553,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
             ? []
             : [
                 {
-                  view: targets[id * 2].createView(),
+                  view: id ? mip(targets[2], 0) : targets[0].createView(),
                   loadOp: 'clear',
                   storeOp: id ? 'store' : 'discard',
                   resolveTarget: id ? undefined : (post ? targets[4] : context.getCurrentTexture()).createView(),
@@ -485,16 +563,12 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           view: (id === 2 ? shadow : targets[id * 2 + 1]).createView(),
           depthClearValue: 1,
           depthLoadOp: 'clear',
-          depthStoreOp: id === 2 || (!id && exposure) ? 'store' : 'discard',
+          depthStoreOp: id || exposure ? 'store' : 'discard',
         },
       })
       function use(k) {
         pass.setPipeline(pipelines[k])
         pass.setBindGroup(0, groups[k])
-      }
-      if (id !== 2) {
-        use(2)
-        pass.draw(3)
       }
       use(0)
       pass.setIndexBuffer(index, 'uint16')
@@ -527,20 +601,27 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       const sp = Math.sin(pitch), cp = Math.cos(pitch)
       const sr = Math.sin(uniforms[15]), cr = Math.cos(uniforms[15])
       const slope = uniforms[3] / uniforms[5]
-      const margin = 4 * Math.hypot(1, slope)
+      const margin = Math.hypot(1, slope)
       function inView(i) {
         const x = proxies[i * 16], dz = proxies[i * 16 + 1] - uniforms[2]
+        const reach = Math.max(4, proxies[i * 16 + 5] + 1.5)
         if (id === 2) return Math.abs(x) < 85 && Math.abs(dz - 42) < 110
         const dx = x - uniforms[0], dy = (id === 1 ? -1 : 1) - uniforms[1]
         const z = dx * sin + dz * cos
         const depth = z * cp - dy * sp
         const side = (dx * cos - dz * sin) * cr - (dy * cp + z * sp) * sr
-        // A four-metre sphere encloses even the longest touring body at any yaw.
-        return depth > -4 && Math.abs(side) < slope * depth + margin
+        // The sphere encloses the longest body at any yaw.
+        return depth > -reach && Math.abs(side) < slope * depth + margin * reach
       }
-      for (const { mesh, vertices, ids, first } of batches) {
+      const hauling = () => {
+        pass.setPipeline(fleet)
+        pass.setBindGroup(0, fleetGroup)
+      }
+      if (!s.probe) hauling()
+      for (const [k, { mesh, vertices, ids, first }] of batches.entries()) {
         if (s.probe) break
-        pass.setVertexBuffer(1, mesh)
+        if (k === bodies) use(1)
+        if (mesh) pass.setVertexBuffer(1, mesh)
         let start = first
         for (let i = first; i <= first + ids.length; i++) {
           if (i < first + ids.length && inView(i)) continue
@@ -548,6 +629,28 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           start = i + 1
         }
       }
+      if (!s.probe) {
+        hauling()
+        for (const { kind, vertices, first, count } of flights) pass.draw(vertices, count, 0, total + first)
+      }
+      if (segments || strides) use(pipelines.length - 1)
+      for (const [rig, n] of [[walkers, strides], [limbs, segments]]) {
+        if (!n) continue
+        pass.setVertexBuffer(0, rig)
+        pass.draw(12 * 7 * 6, n)
+      }
+      // Sky last, so only open sky pays for clouds and the moon.
+      if (id !== 2) {
+        use(2)
+        pass.draw(3)
+      }
+      if (districtMesh && hologram && !s.probe) {
+        pass.setPipeline(hologram)
+        pass.setBindGroup(0, hologramGroup)
+        pass.setVertexBuffer(0, districtMesh[3].buffer)
+        if (districtMesh[3].edges.length) pass.drawIndexed(36, districtMesh[3].edges.length)
+      }
+      pass.setVertexBuffer(0, vehicles)
       if (!id && (s.weather === 3 || districtMesh) && !s.probe) {
         use(4)
         pass.draw(36, total)
@@ -557,24 +660,31 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         pass.setVertexBuffer(0, points)
         pass.draw(3, s.n)
       }
-      if (segments || strides) use(pipelines.length - 1)
-      for (const [rig, n] of [[walkers, strides], [limbs, segments]]) {
-        if (!n) continue
-        pass.setVertexBuffer(0, rig)
-        pass.draw(12 * 7 * 6, n)
+      if (steam && districtMesh && !s.probe) {
+        pass.setPipeline(steam)
+        pass.setBindGroup(0, steamGroup)
+        pass.setVertexBuffer(0, sources)
+        pass.draw(42, vents.length / 4)
       }
       pass.end()
+      if (id === 1 && districtMesh) halveAll(encoder, wetChain)
     }
+    if (glowing) halveAll(encoder, glowChain)
     if (post) {
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }],
       })
       if (exposure) {
         shutter.finish(pass, targets, passes[0].uniform, traffic, hero, s, uniforms)
-      } else {
+      } else if (lensed) {
         q.writeBuffer(lens, 0, new Float32Array([speed, swing.follow[0], swing.follow[1], swing.time]))
         pass.setPipeline(tunnel)
         pass.setBindGroup(0, finishGroup)
+        pass.draw(3)
+      }
+      if (glowing) {
+        pass.setPipeline(bloom[+!!lensed])
+        pass.setBindGroup(0, bloomGroups[+!!lensed])
         pass.draw(3)
       }
       pass.end()
@@ -584,9 +694,9 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   }
   function nextBody() {
     shutter.reset()
-    batches[player].ids.pop()
+    batches[bodies + player].ids.pop()
     player = (player + 1) % models.length
-    batches[player].ids.push(cars)
+    batches[bodies + player].ids.push(cars)
     return models[player]
   }
   return { draw, carData, nextBody }

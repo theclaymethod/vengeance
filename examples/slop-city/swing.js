@@ -1,3 +1,5 @@
+import { extent } from './fleet.js'
+
 // The street runs along +Z. Pick points on the street-facing walls of actual
 // building masses, keeping the cable out of the gaps at intersections.
 export function facades(pack) {
@@ -159,16 +161,18 @@ export class Swing {
         this.v[0] *= -0.18
       }
       let floor = 1
-      if (this.p[1] < 3) {
+      if (this.p[1] < 7) {
         for (let j = 0; j < cars.length; j += 8) {
           const dx = this.p[0] - cars[j],
             dz = this.p[2] - cars[j + 2]
           const yaw = cars[j + 3]
+          const { half, reach, height } = extent(j / 8)
           if (
-            Math.abs(dx * Math.cos(yaw) - dz * Math.sin(yaw)) < 1 &&
-            Math.abs(dx * Math.sin(yaw) + dz * Math.cos(yaw)) < 2.3
+            Math.abs(dx * Math.cos(yaw) - dz * Math.sin(yaw)) < half &&
+            Math.abs(dx * Math.sin(yaw) + dz * Math.cos(yaw)) < reach
           )
-            floor = 2.6
+            // Vault onto a tall roof over a few frames instead of snapping to it.
+            floor = Math.max(floor, Math.min(height + 1.2, Math.max(2.6, this.p[1] + 24 * h)))
         }
       }
       if (this.p[1] < floor) {

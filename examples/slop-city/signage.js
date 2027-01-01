@@ -5,7 +5,7 @@ import cells from './signs.json' with { type: 'json' }
 
 const METAL = 8, SHOP = 10, AWNING = 11, TREE = 15
 const HEDGE = 65, TIMBER = 67, PARASOL = 71
-export const SIGN = 80, TUBE = 81, CANVAS = 82
+export const SIGN = 80, TUBE = 81, CANVAS = 82, HOLOGRAM = 83
 
 // Board paint, and the second paint that goes with it.
 const fields = {
@@ -37,8 +37,9 @@ export function sign(name, field, ink, finish, asleep = false) {
   return (x | (y << 5) | ((w - 1) << 11) | ((h - 1) << 15) | (index(fieldNames, field) << 19) |
     (index(inkNames, ink) << 23) | (index(finishes, finish) << 26) | (+asleep << 30)) >>> 0
 }
-const tube = (ink, field = 'cream', mode = 0, asleep = false) =>
+export const tube = (ink, field = 'cream', mode = 0, asleep = false) =>
   (index(fieldNames, field) | (index(inkNames, ink) << 4) | (mode << 7) | (+asleep << 30)) >>> 0
+export const lantern = (red) => (3 << 4) | index(fieldNames, red ? 'brick' : 'butter')
 const BULBS = 1, PAINT = 2
 
 // The shader draws a different room for each trade.
@@ -347,9 +348,9 @@ export function dress({ out, box, stand }) {
 
 // Shops and signs use their own shader. Split them from the walls around them.
 export function splitStorefronts(mesh) {
-  const part = (material) => material === CANVAS ? 2 : material === SHOP || material === SIGN || material === TUBE ? 1 : 0
+  const part = (material) => material === HOLOGRAM ? 3 : material === CANVAS ? 2 : material === SHOP || material === SIGN || material === TUBE ? 1 : 0
   const words = new Uint32Array(mesh.buffer, mesh.byteOffset, mesh.length)
-  const parts = [[], [], []]
+  const parts = [[], [], [], []]
   for (let i = 0; i < words.length; i += 8) parts[part(words[i + 6])].push(i)
   return parts.map((rows) => {
     const own = new Uint32Array(rows.length * 8)
@@ -370,13 +371,16 @@ const origin = -520, step = 3
 // Rows 0 to 5 hold the light that shops and signs throw on each pavement, by
 // theme and side. Rows 6 to 8 hold the sign paints, 9 the goods and coats inside
 // shops and 10 the painted panels under each trade's window.
-export function streetMap(city) {
+export function streetMap(city, skyline) {
   const [width, height] = streetSize
   const light = new Float32Array(width * height * 3)
-  const data = new Float32Array(city.buffer, city.byteOffset, city.length)
-  for (let i = 0; i < city.length; i += 8) {
+  // The overlays light only their own theme.
+  for (const [mesh, themes] of [[city, [0, 1, 2]], [skyline[0], [1]], [skyline[1], [2]]]) {
+  const data = new Float32Array(mesh.buffer, mesh.byteOffset, mesh.length)
+  const words = new Uint32Array(mesh.buffer, mesh.byteOffset, mesh.length)
+  for (let i = 0; i < mesh.length; i += 8) {
     const [x, y, z, w, h, d] = data.subarray(i, i + 6)
-    const material = city[i + 6], seed = city[i + 7]
+    const material = words[i + 6], seed = words[i + 7]
     if (Math.abs(x) > 19 || y < 0 || (material !== SHOP && material !== SIGN)) continue
     let colour, asleep, power
     if (material === SHOP) {
@@ -393,7 +397,7 @@ export function streetMap(city) {
       asleep = (seed >>> 30) & 1
       power = Math.max(w, d) * h * lit * Math.exp(-Math.max(0, y - 5) * 0.09)
     }
-    for (let theme = 0; theme < 3; theme++) {
+    for (const theme of themes) {
       if (theme === 2 && asleep) continue
       const row = theme * 2 + (x > 0 ? 1 : 0)
       const tint = theme === 2 ? [1, 0.64, 0.33].map((v) => v * (colour[0] + colour[1]) * 0.5) : colour
@@ -403,6 +407,7 @@ export function streetMap(city) {
         for (let c = 0; c < 3; c++) light[(row * width + k) * 3 + c] += tint[c] * power * Math.exp(-gap * gap)
       }
     }
+  }
   }
   const texels = new Uint8Array(width * height * 4)
   const put = (x, y, colour) => texels.set([...colour, 255], (y * width + x) * 4)

@@ -1,5 +1,6 @@
 import { streetPlan, edge } from './street.js'
 import { dress } from './signage.js'
+import { viaduct } from './fleet.js'
 
 // Replan the packed grid into neighborhoods before anything reads it. The
 // result keeps the pack layout, so trees, swing anchors and the Neon and Noir
@@ -438,6 +439,30 @@ export function replan(pack) {
     for (let k = 0; k < 8; k++) shopfront(-13.5, -245.6 + k * 7, 6.9, 1)
   }
 
+  // A steel viaduct carries the elevated line over each junction. Its piers stand
+  // in the cross street's median, clear of both travel directions and the avenue.
+  function elevated() {
+    const { junctions, deck, rail, half } = viaduct
+    const reach = 300
+    for (const z of junctions) {
+      box(0, deck + 0.5, z, reach * 2, 0.9, half * 2 - 0.6, METAL)
+      box(0, rail - 0.28, z, reach * 2, 0.24, half * 2, CONCRETE, 80)
+      for (const s of [-1, 1]) {
+        box(0, deck + 0.75, z + s * half, reach * 2, 1.9, 0.22, METAL)
+        box(0, deck - 0.14, z + s * half, reach * 2, 0.16, 0.6, METAL)
+        box(0, deck + 1.74, z + s * half, reach * 2, 0.1, 0.5, METAL)
+        box(0, rail - 0.1, z + s * 0.72, reach * 2, 0.16, 0.1, METAL)
+        for (let x = -60; x <= 60; x += 3) box(x, deck + 0.75, z + s * (half + 0.14), 0.14, 1.9, 0.1, METAL)
+      }
+      for (let x = -60; x <= 60; x += 3) box(x, deck - 0.02, z, 0.26, 0.34, half * 2, METAL)
+      for (const x of [-96, -76, -56, -36, -13.2, 13.2, 36, 56, 76, 96]) {
+        stand(x, 0, z, 1.15, deck - 1.1, 1.15, CONCRETE, 66)
+        stand(x, 0, z, 1.9, 1, 1.9, CONCRETE, 50)
+        for (const [w, y] of [[2.6, 2.1], [4.6, 1.5], [6.6, 0.9]]) box(x, deck - y, z, 1.3, 0.62, w, METAL)
+      }
+    }
+  }
+
   const ground = (m) => m === ROAD || m === PAVING || m === GRASS
   // The pack spaces blocks 108 m across and 88 m along the avenue.
   const locate = (x, z) => [108 * Math.round((x - 54) / 108) + 54, Math.round((z + 484) / 88)]
@@ -506,6 +531,7 @@ export function replan(pack) {
   sunkenPlaza()
   greatLawn()
   downtown()
+  elevated()
   streetPlan(box, ROAD, PAVING)
   dress({ out, box, stand })
 

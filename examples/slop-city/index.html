@@ -24,9 +24,11 @@
       touch-action: none;
     }
     main {
-      background: linear-gradient(#08142499, transparent 24%, transparent 68%, #081424ae);
+      --scrim: 8 20 36;
+      background: linear-gradient(rgb(var(--scrim) / 60%), transparent 24%, transparent 68%, rgb(var(--scrim) / 68%));
       padding: 24px;
     }
+    main.noir { --scrim: 15 14 13; }
     header,
     nav,
     footer,
