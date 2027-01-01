@@ -31,13 +31,13 @@ Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and ope
 - [Maverick](http://127.0.0.1:17907/examples/maverick/) · Fly a canyon run lit through a small cloud-scattering network. [Source](examples/maverick/)
 - [Slop City](http://127.0.0.1:17907/examples/slop-city/) · Drive or web-swing down a rainy avenue. Bake its materials first. [Source](examples/slop-city/)
 - [Paper Alchemy](http://127.0.0.1:17907/examples/origami/) · Fold one sheet between Butterfly, Lotus, Plane and Cat. [Source](examples/origami/)
-- [Deformation](http://127.0.0.1:17907/examples/deformation/) · Pull and bend paper and titanium sheets with shared offsets. [Source](examples/deformation/)
+- [Cascade](http://127.0.0.1:17907/examples/cascade/) · Orbit ribbons of cubes, prisms and spheres lit by a small neural field. [Source](examples/cascade/)
 - [Tidal glaze](http://127.0.0.1:17907/examples/relief/) · Compare a Blood reference and typed neural shader under moving light. [Source](examples/relief/)
-- [Changing the glaze](http://127.0.0.1:17907/examples/metal-fit/) · Refit 80 roughness coefficients on Apple Silicon and compare Metal vs. Core ML. [Source](examples/metal-fit/)
 - [SDF Singularity](http://127.0.0.1:17907/examples/sdf-singularity/) · Race five rivals through five worlds joined by spherical gates. [Source](examples/sdf-singularity/)
 - [Wormhole Tokyo](http://127.0.0.1:17907/examples/wormhole-tokyo/) · Light two beacons in Kyoto, then fly through the sphere into Tokyo. [Source](examples/wormhole-tokyo/)
+- [The Relay](http://127.0.0.1:17907/examples/the-relay/) · Scrub a Mars rover sequence from a short film. Build its scenery first. [Source](examples/the-relay/)
 
-Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud, Wet asphalt, Paper Alchemy, Deformation, Tidal glaze, and Changing the glaze demonstrate reusable Relic passes and baked fields. Sibling and hosted showcase demos (Arrow over Black Sand, Pocket Tokyo, Pillars of Creation, and Sunspire Citadel) are linked from [`examples/catalog.json`](examples/catalog.json) and [`examples/README.md`](examples/README.md) without copying their engines into this repository.
+Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud, Wet asphalt, Paper Alchemy, Cascade, and Tidal glaze demonstrate reusable Relic passes and baked fields. Sibling and hosted showcase demos (Arrow over Black Sand, Pocket Tokyo, Pillars of Creation, and Sunspire Citadel) are linked from [`examples/catalog.json`](examples/catalog.json) and [`examples/README.md`](examples/README.md) without copying their engines into this repository.
 
 ## Studio lighting in Blood
 
@@ -52,8 +52,6 @@ Pool and Statue are standalone WebGPU studies with custom networks. Tide, Cloud,
 [Wet asphalt](examples/asphalt/README.md) uses the relief field as a roadbed for rain, tire wakes and reflected traffic. Pause a pass to inspect the depth and flow underneath each car.
 
 [Try Tidal glaze](examples/relief/README.md) from this checkout. Drag the light across a Blood reference and a typed neural shader, inspect the predicted normal, height and roughness maps, then adapt the WGSL or Pulse recipe. The example reports angular error and shows where the repeating tile breaks down.
-
-[Change the finish](examples/metal-fit/README.md) with the optional Metal material fitter. It updates the roughness coefficients of Tidal Glaze, checks them on withheld texels and can compare an updatable Core ML model. The WebGPU viewer reuses the same geometry and lighting for both.
 
 ## Set a quality floor and a GPU time budget
 

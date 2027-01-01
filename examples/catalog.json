@@ -136,6 +136,22 @@
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/tide"
     },
     {
+      "id": "cascade",
+      "title": "Cascade",
+      "summary": "Orbit six ribbons of tumbling cubes, prisms and spheres lit by a small neural field.",
+      "alt": "Purple, gold and orange blocks and beads stream in looping ribbons across a pale sky.",
+      "thumb": "./examples/thumbs/cascade.webp",
+      "embed": "./examples/cascade/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/cascade",
+      "credits": [
+        {
+          "before": "Inspired by ",
+          "name": "Pollen by @luisbizarro",
+          "url": "https://webgpu.toys/pollen"
+        }
+      ]
+    },
+    {
       "id": "pocket-tokyo",
       "title": "Pocket Tokyo",
       "summary": "Dive through a glass marble into Shinjuku after rain.",
@@ -170,26 +186,6 @@
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/relief",
       "requires": "./dist/relief/reference.bin",
       "setup": "Bake this one first. The steps are in its source."
-    },
-    {
-      "id": "deformation",
-      "title": "Material studies",
-      "summary": "Pull a sheet of brushed titanium or paper, then let it spring back.",
-      "alt": "A curved sheet of brushed titanium catches three bands of light.",
-      "thumb": "./examples/thumbs/deformation.webp",
-      "embed": "./examples/deformation/",
-      "source": "https://github.com/theclaymethod/relic/tree/main/examples/deformation"
-    },
-    {
-      "id": "metal-fit",
-      "title": "Changing the glaze",
-      "summary": "The same ceramic before and after refitting its 80 roughness weights on Apple silicon.",
-      "alt": "Two panels of green glazed ceramic with different finishes under one light.",
-      "thumb": "./examples/thumbs/metal-fit.webp",
-      "embed": "./examples/metal-fit/",
-      "source": "https://github.com/theclaymethod/relic/tree/main/examples/metal-fit",
-      "requires": "./.scratch/metal-fit/result.json",
-      "setup": "Fit this one on your Mac first. The steps are in its source."
     },
     {
       "id": "sdf-singularity",
