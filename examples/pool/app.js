@@ -1,3 +1,4 @@
+import {macroLens} from '../../web/macro-lens.js'
 import './controls.bundle.js'
 const $=s=>document.querySelector(s)
 const canvas=$('canvas'), message=$('#message'), radio=$('ui-radio-group')
@@ -266,6 +267,7 @@ async function start(){
     vertex:{module,entryPoint:vertex},fragment:{module,entryPoint:fragment,targets:[{format}]},
     primitive:{cullMode},multisample:{count:4},
     depthStencil:{format:'depth32float',depthWriteEnabled:depth,depthCompare:depth?'greater':'greater-equal'}})
+  const lens=await macroLens(gpu,format)
   const screen=scenic('screen','shade',false)
   const carve=scenic('carve','chisel',true), blades=scenic('grow','leaf',true)
   const bind=(p,resources)=>bindOnly(p,p===smooth?resources:{0:uniforms,...resources})
@@ -397,7 +399,7 @@ async function start(){
     const {eye,forward,right,up}=camera()
     const a=state.az*rad,b=state.el*rad,c=Math.cos(b)
     const sun=[Math.sin(a)*c,Math.sin(b),Math.cos(a)*c,c/Math.sqrt(1.335**2-c*c)]
-    values.set([...eye,.49,...forward,0,...right,canvas.width,...up,canvas.height,
+    values.set([...eye,.49,...forward,Math.hypot(...eye.map((x,i)=>x-state.target[i])),...right,canvas.width,...up,canvas.height,
       ...sun,state.depth,state.amp,1/state.clarity,mode,...impulse,tick])
     queue.writeBuffer(uniforms.buffer,0,values)
     const enc=gpu.createCommandEncoder()
@@ -439,7 +441,7 @@ async function start(){
       pass.dispatchWorkgroupsIndirect(sown.buffer,4);pass.end()
     }
     const pass=enc.beginRenderPass({
-      colorAttachments:[{view:msaa.createView(),resolveTarget:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'discard',clearValue:[0,0,0,1]}],
+      colorAttachments:[{view:msaa.createView(),resolveTarget:lens.target(canvas.width,canvas.height),loadOp:'clear',storeOp:'discard',clearValue:[0,0,0,1]}],
       depthStencilAttachment:{view:depth.createView(),depthLoadOp:'clear',depthStoreOp:'discard',depthClearValue:0}})
     if(garden){
       pass.setPipeline(carve);pass.setBindGroup(0,carveGroup);pass.draw(72*40*6,9)
@@ -448,6 +450,7 @@ async function start(){
     }
     pass.setPipeline(screen);pass.setBindGroup(0,sceneGroups[phase]);pass.draw(3)
     pass.end()
+    lens.develop(enc,ctx.getCurrentTexture().createView())
     const submittedMode=mode
     queue.submit([enc.finish()])
     // Two frames may overlap on the GPU, so one slow frame does not skip a refresh.

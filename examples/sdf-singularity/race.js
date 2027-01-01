@@ -278,7 +278,9 @@ function step(dt) {
   state.velocity = approach(state.velocity, drive, state.hot ? 5 : 3.6)
   const calm = reducedMotion.matches ? .5 : 1
   spring('kick', calm * boosting, boosting ? 10 : 6, .92, dt)
-  spring('pull', calm * boosting * .94, 5.5, .87, dt)
+  // Draft, gate exits and overdrive change the gap even off the boost key.
+  const pacePull = Math.max(0, Math.min(1, (speed() - 835) / 880))
+  spring('pull', calm * (.61 * boosting + .69 * pacePull), 5.5, .87, dt)
   state.travel += speed() * dt / 21.6
   collide(dt)
   state.bank = approach(state.bank, slide ? state.lean : 0, 16, dt)

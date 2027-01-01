@@ -64,7 +64,7 @@ and press Replay. The camera travels 1.35 m. Focus follows the headlamp,
 moves to the road where its reflection lands, then returns to the next car.
 **Track car** skips the puddle. **Manual** measures forward depth in metres.
 Aperture controls the blur radius. Lower the bloom threshold to admit more
-highlights. Shutter, dolly, focus and bloom start off. Pause clears shutter
+highlights. Focus starts on Rack car to puddle. Shutter, dolly and bloom start off. Pause clears shutter
 motion so a still frame stays sharp.
 
 See the [WebGPU integration and measurements](../../web/weather.md) for

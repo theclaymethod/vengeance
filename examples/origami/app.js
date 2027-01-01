@@ -1,3 +1,4 @@
+import {macroLens} from '../../web/macro-lens.js'
 import {openCanvas, loadShader} from '../../web/gpu.js'
 import {fold} from '../../web/origami.js'
 
@@ -19,6 +20,7 @@ function fail(error) {
 async function start() {
   const {device, format, context:ctx} = await openCanvas(canvas, fail)
   const module = await loadShader(device, './paper.wgsl')
+  const lens=await macroLens(device,format)
   const vertices=device.createBuffer({size:fold(0).byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST})
   const uniform=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
   const depth='depth32float'
@@ -90,7 +92,7 @@ async function start() {
     light.setVertexBuffer(0,vertices)
     light.draw(mesh.length/5)
     light.end()
-    const scene=encoder.beginRenderPass({colorAttachments:[{view:color.createView(),resolveTarget:ctx.getCurrentTexture().createView(),
+    const scene=encoder.beginRenderPass({colorAttachments:[{view:color.createView(),resolveTarget:lens.target(canvas.width,canvas.height),
       loadOp:'clear',clearValue:[0,0,0,1],storeOp:'discard'}],depthStencilAttachment:attachment(z.createView())})
     scene.setPipeline(table)
     scene.setBindGroup(0,background)
@@ -100,6 +102,7 @@ async function start() {
     scene.setVertexBuffer(0,vertices)
     scene.draw(mesh.length/5)
     scene.end()
+    lens.develop(encoder,ctx.getCurrentTexture().createView())
     device.queue.submit([encoder.finish()])
     range.value=Math.round(t*1000)
     range.setAttribute('aria-label',label(left)+' to '+label(right))

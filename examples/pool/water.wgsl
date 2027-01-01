@@ -279,13 +279,15 @@ fn fresnel(c:f32,t:f32,ratio:f32)->f32 {
     let rp=(c-ratio*t)/(c+ratio*t);
     return .5*(rs*rs+rp*rp);
 }
+var<private> subjectDepth:f32;
 fn scene(o:vec3f,v:vec3f)->vec3f{
     let hit= -o.y/v.y;
+    subjectDepth=select(100.,hit,hit>0.);
     let p=o+hit*v;
     let inside=max(abs(p.x),abs(p.z))<3.;
     if(o.y<0.){
         let h=basin(o,v);
-        if(v.y<=0. || h.d<hit || !inside){return water(o,v,h.d,h.col);}
+        if(v.y<=0. || h.d<hit || !inside){subjectDepth=h.d;return water(o,v,h.d,h.col);}
         let n=-normal(p.xz);
         let rd=reflect(v,n);
         let r=normalize(vec3f(rd.x,-max(.001,abs(rd.y)),rd.z));
@@ -303,7 +305,7 @@ fn scene(o:vec3f,v:vec3f)->vec3f{
     // The coping rises above the mean plane. A foreground lip can cover water.
     if(!inside || edgeOf(p.xz)> -STONE_TOP/(-v.y)){
         let deck=deckHit(p.xz,v,hit);
-        if(deck.y>=0.){return paving(deck,v);}
+        if(deck.y>=0.){subjectDepth=distance(deck,o);return paving(deck,v);}
     }
     let n=normal(p.xz);
     let r=reflect(v,n);
@@ -321,5 +323,7 @@ fn scene(o:vec3f,v:vec3f)->vec3f{
     let v=normalize(f.forward.xyz+f.eye.w*(uv.x*f.right.xyz*f.right.w/f.up.w+uv.y*f.up.xyz));
     let rgb=max(vec3f(0),scene(f.eye.xyz,v));
     let color=1.-exp(-rgb*1.39);
-    return vec4f(pow(color,vec3f(.494)),1.);
+    let z=max(.1,subjectDepth*dot(v,f.forward.xyz));
+    let coc=smoothstep(.035,.37,abs(1./z-1./f.forward.w));
+    return vec4f(pow(color,vec3f(.494)),coc);
 }

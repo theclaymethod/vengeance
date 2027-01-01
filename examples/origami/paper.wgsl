@@ -41,7 +41,7 @@ fn hash(p:vec2f)->f32 {
  let r=length(s.uv-vec2f(-.3,.36));
  let light=shadow(s.world,.009,.0005);
  let c=mix(vec3f(.17,.29,.31),vec3f(.035,.081,.112),smoothstep(.0,1.65,r));
- return vec4f(c*(.41+.59*light)+.018*(hash(s.clip.xy)-.5),1.);
+ return vec4f(c*(.41+.59*light)+.018*(hash(s.clip.xy)-.5),.64);
 }
 // Value noise in [-.5,.5] with its analytic gradient in yz.
 fn pulp(p:vec2f)->vec3f {
@@ -215,5 +215,5 @@ fn paperHit(q:Footprint,v:vec3f,l:vec3f,front:bool)->vec3f {
  let diffuse=base*light*(.98+.11*s.world.y-.065*s.world.x);
  let detail=.05*grain.x+.034*laid.x+.026*crossed.x+.022*cloud.x+.022*fold.z+.14*rim;
  let color=diffuse+fill+1.82*key*ggx*smith*fresnel+detail+vec3f(.01,.026,.05)*(1.-lit);
- return vec4f(color,1.);
+ return vec4f(color,.72*smoothstep(.055,.48,abs(s.world.z)));
 }

@@ -214,19 +214,20 @@ async function start() {
     post('shrink', hdr), post('lift', hdr), post('film', format)])
 
   // ---- Screen targets ----
+  const focus = buffer(new Float32Array(4), U.UNIFORM)
   let targets
   function resize(w, h) {
     targets?.owned.forEach(t => t.destroy())
     canvas.width = w; canvas.height = h
     const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1), levels = Math.min(6, 1 + Math.floor(Math.log2(Math.max(hw, hh)))), attach = T.RENDER_ATTACHMENT, sampled = attach | T.TEXTURE_BINDING
-    const colour = texture([w, h], hdr, attach, {sampleCount: 4}), z = texture([w, h], depth, attach, {sampleCount: 4}), flatImage = texture([w, h], hdr, sampled)
+    const colour = texture([w, h], hdr, attach, {sampleCount: 4}), z = texture([w, h], depth, sampled, {sampleCount: 4}), flatImage = texture([w, h], hdr, sampled)
     const halo = texture([hw, hh], hdr, sampled, {mipLevelCount: levels}), mirror = texture([hw, hh], hdr, sampled, {mipLevelCount: levels}), mirrorZ = texture([hw, hh], depth, attach)
     const mips = t => [...Array(levels)].map((_, baseMipLevel) => t.createView({baseMipLevel, mipLevelCount: 1}))
     const chain = views => views.slice(1).map((view, i) => ({view, group: group(shrink.getBindGroupLayout(0), {0: views[i], 1: linear})}))
     const haloMips = mips(halo), mirrorMips = mips(mirror)
     targets = {owned: [colour, z, flatImage, halo, mirror, mirrorZ], colour: colour.createView(), z: z.createView(), flat: flatImage.createView(), mirror: mirrorMips[0], mirrorZ: mirrorZ.createView(), halo: haloMips[0],
       haloChain: chain(haloMips), mirrorChain: chain(mirrorMips), world: figures.map(f => group(world, worldMap(f, mirror.createView()))),
-      lift: group(lift.getBindGroupLayout(0), {0: flatImage.createView(), 1: linear}), show: group(show.getBindGroupLayout(0), {0: flatImage.createView(), 1: linear, 2: halo.createView()})}
+      lift: group(lift.getBindGroupLayout(0), {0: flatImage.createView(), 1: linear}), show: group(show.getBindGroupLayout(0), {0: flatImage.createView(), 1: linear, 2: halo.createView(), 3: z.createView(), 4: focus})}
   }
 
   // ---- State ----
@@ -261,6 +262,7 @@ async function start() {
     // Keep the sash clear of the controls in the full view.
     const lift = params.has('clean') ? 0 : Math.min(1, Math.max(0, distance - 3)) * 0.11
     const at = [x, y, z], eye = around(at, distance * fit, az * rad, el * rad)
+    device.queue.writeBuffer(focus, 0, new Float32Array([distance * fit, 0.05, 30, 0]))
     const view = multiply(lens(angleOfView, aspect, 0.05, 30, lift), look(eye, at))
     // In the shot the rim lamp stays behind the figure, wherever the camera goes.
     const behind = az + 120 - 57, back = 57 + (behind - 360 * Math.round(behind / 360)) * follow
@@ -350,7 +352,7 @@ async function start() {
     }
     for (const mip of targets.mirrorChain) quad(mip.view, shrink, mip.group)
 
-    const main = encoder.beginRenderPass({colorAttachments: [colour(targets.colour, targets.flat)], depthStencilAttachment: z(targets.z)})
+    const main = encoder.beginRenderPass({colorAttachments: [colour(targets.colour, targets.flat)], depthStencilAttachment: z(targets.z, true)})
     figures.forEach((f, i) => {
       main.setBindGroup(0, targets.world[i])
       const [gown, sash] = f.sheets
