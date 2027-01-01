@@ -38,18 +38,13 @@ priv fn timings(bundles:Vec<Artifact>,mut report:Plan)
     for bundle in bundles {
         pipelines.push(d.compute(d.shader(bundle.metal)?,"tiled")?)
         let bytes = frame_input(bundle,true,0.43,0.57)
-        let input = d.buffer(bytes.len())?
-        d.write(input,bytes)?
-        inputs.push(input)
+        inputs.push(upload(mut d,bytes)?)
     }
     let count = groups(1920,report.pitch)*groups(1080,report.pitch)*64
     for round in 0..9 {
         for j in 0..bundles.len() {
             let i = if round%2 == 0 { j } else { bundles.len()-1-j }
-            d.frame([.Compute(.{
-                pipeline:pipelines[i], threads: .{ x:count, y:1, z:1 }, group: .{ x:64, y:1, z:1 },
-                bind: [vgpu_metal.storage("inputs",inputs[i]),vgpu_metal.storage("pixels",output)]
-            })])?
+            submit_pixels(mut d,pipelines[i],inputs[i],output,count)?
             d.wait()?
             if round >= 2 { report.trials[i].times_ms.push(d.gpu_ms) }
         }
@@ -199,9 +194,7 @@ pub fn Relic.plan(move b:Relic,min_psnr:f64,max_ms:f64)
         }
         if anchor == 0 { break }
     }
-    timings(bundles,mut report) catch {
-        vgpu_metal.Error { code, at, message, fix } => { std.sys.Stdio.eprintln("$code $at $message $fix"); fail GpuError {} }
-    }
+    timings(bundles,mut report) catch { e => { std.sys.Stdio.eprintln(e.text()); fail GpuError {} } }
     frontier(mut report)?
     std.sys.Stdio.write_out("Pareto frontier on ${report.device} · ${b.pitch} px grid · quadrants TL/TR/BL/BR\n")?
     for trial in report.trials {

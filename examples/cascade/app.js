@@ -1,4 +1,4 @@
-import {loadRelic} from '../../web/relic.js'
+import {openCanvas, loadScene} from '../../web/gpu.js'
 import {meshes} from './meshes.js'
 
 const canvas=document.querySelector('canvas')
@@ -11,17 +11,8 @@ function fail(error){
   console.error(error)
 }
 async function start(){
-  const adapter=await navigator.gpu?.requestAdapter({powerPreference:'high-performance'})
-  if(!adapter){document.querySelector('output').textContent='WebGPU required';return}
-  const device=await adapter.requestDevice()
-  device.onuncapturederror=e=>fail(e.error)
-  device.lost.then(fail)
-  const ctx=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat()
-  ctx.configure({device,format})
-  const net=await loadRelic('model/relic.json',device)
-  const module=device.createShaderModule({code:net.tally+'\n'+await (await fetch('scene.wgsl')).text()})
-  const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
-  if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
+  const {device, format, context:ctx} = await openCanvas(canvas, fail, {powerPreference:'high-performance'})
+  const {net, module, bind, compute} = await loadScene(device, 'model/relic.json', 'scene.wgsl')
   const U=GPUBufferUsage,N=393216,stride=32,samples=4
   const grid=[120,60,40],shadowSize=2048,drawn=7
   const buffer=(size,usage,data)=>{
@@ -43,7 +34,6 @@ async function start(){
   const shadow=device.createTexture({size:[shadowSize,shadowSize],format:'depth32float',
     usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING}).createView()
   const comparison=device.createSampler({compare:'less',minFilter:'linear',magFilter:'linear'})
-  const compute=entryPoint=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})
   const buffers=[
     {arrayStride:24,attributes:[0,1].map(i=>({shaderLocation:i,offset:i*12,format:'float32x3'}))},
     {arrayStride:stride,stepMode:'instance',attributes:[[0,'float32x4'],[16,'snorm16x4'],[24,'unorm8x4'],[28,'float32']]
@@ -58,8 +48,6 @@ async function start(){
     device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'backdrop'},
       fragment:{module,entryPoint:'studio',targets:[{format}]},multisample:{count:samples},
       depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}})])
-  const bind=(pipe,entries)=>device.createBindGroup({layout:pipe.getBindGroupLayout(0),
-    entries:Object.entries(entries).map(([k,v])=>({binding:+k,resource:v instanceof GPUBuffer?{buffer:v}:v}))})
   const sim=bind(pour,{1:uniform,2:bodies,3:commands,4:cells})
   const lighting=bind(transport,{0:net.uniform,1:uniform,4:cells,5:field})
   const casting=bind(cast,{1:uniform})

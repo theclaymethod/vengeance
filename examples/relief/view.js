@@ -1,4 +1,6 @@
-import {loadRelic} from '../../web/relic.js'
+import {createGlaze} from './glaze.js'
+import {bindGroup} from '../../web/gpu.js'
+import {loadRelic, openDevice} from '../../web/relic.js'
 
 const $ = id => document.getElementById(id)
 const bundle = '../../dist/relief/'
@@ -10,9 +12,7 @@ async function get(path) {
 }
 
 async function show() {
-  const adapter = await navigator.gpu?.requestAdapter()
-  if (!adapter) throw Error('WebGPU required')
-  const device = await adapter.requestDevice()
+  const device = await openDevice()
   let stopped = false
   function stop(message) {
     stopped = true
@@ -21,74 +21,36 @@ async function show() {
   }
   device.onuncapturederror = e => stop(e.error.message)
   device.lost.then(() => stop('WebGPU device lost. Reload to resume.'))
-  const [field,m,raw,shader] = await Promise.all([
+  const [field,m,raw] = await Promise.all([
     loadRelic(bundle+'relic.json',device),
     get(bundle+'metrics.json').then(r => r.json()),
-    get(bundle+'reference.bin').then(r => r.arrayBuffer()),
-    get('./glaze.wgsl').then(r => r.text())
+    get(bundle+'reference.bin').then(r => r.arrayBuffer())
   ])
   if (field.meta.crc32 !== m.weightsCRC || field.meta.teacher_crc32 !== m.teacherCRC ||
       raw.byteLength !== m.size*m.size*16 || !field.tally || !field.code.startsWith(field.tally)) {
     throw Error('Mismatched relief bundle. Run the recipe below, then reload.')
   }
-  const module = device.createShaderModule({code:field.tally+'\n'+shader})
-  const info = await module.getCompilationInfo()
-  const error = info.messages.find(m => m.type === 'error')
-  if (error) throw Error('WGSL line '+error.lineNum+' · '+error.message)
-  const format = navigator.gpu.getPreferredCanvasFormat()
-  const [compute,draw] = await Promise.all([
-    device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'bake'}}),
-    device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'vertex'},
-      fragment:{module,entryPoint:'fragment',targets:[{format}]}})
-  ])
-  const bind = (pipeline,start,...resources) => device.createBindGroup({
-    layout:pipeline.getBindGroupLayout(0),
-    entries:resources.map((resource,i) => ({binding:start+i,resource}))
-  })
   const atlas = device.createTexture({size:[m.size,m.size,2],format:'rgba16float',
     usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING})
+  const {module, views, illuminate} = await createGlaze(device,field.tally,atlas)
+  const compute = await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'bake'}})
   const reference = device.createBuffer({size:raw.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})
   device.queue.writeBuffer(reference,0,raw)
   const encoder = device.createCommandEncoder()
   const pass = encoder.beginComputePass()
   pass.setPipeline(compute)
-  pass.setBindGroup(0,bind(compute,0,{buffer:field.uniform},{buffer:reference},atlas.createView()))
+  pass.setBindGroup(0,bindGroup(device,compute,[field.uniform,reference,atlas.createView()]))
   pass.dispatchWorkgroups(m.size/8,m.size/8)
   pass.end()
   device.queue.submit([encoder.finish()])
   reference.destroy()
   field.uniform.destroy()
 
-  const light = device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
-  const sampler = device.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'repeat',addressModeV:'repeat'})
-  const scene = bind(draw,3,atlas.createView(),sampler,{buffer:light})
-  const views = Array.from(document.querySelectorAll('canvas'),canvas => {
-    const ctx = canvas.getContext('webgpu')
-    if (!ctx) throw Error('WebGPU required')
-    ctx.configure({device,format})
-    return ctx
-  })
   const angle = $('angle'), elevation = $('elevation'), repeats = $('repeats')
   function render() {
     if (stopped || document.hidden) return
     const a = angle.valueAsNumber*Math.PI/180, b = elevation.valueAsNumber*Math.PI/180
-    device.queue.writeBuffer(light,0,new Float32Array([
-      Math.cos(a)*Math.cos(b),Math.sin(a)*Math.cos(b),Math.sin(b),repeats.valueAsNumber
-    ]))
-    const enc = device.createCommandEncoder()
-    views.forEach((ctx,i) => {
-      const c = ctx.canvas
-      const scale = Math.min(devicePixelRatio,2,device.limits.maxTextureDimension2D/Math.max(c.clientWidth,c.clientHeight))
-      const w = Math.max(1,Math.round(c.clientWidth*scale)), h = Math.max(1,Math.round(c.clientHeight*scale))
-      if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
-      const pass = enc.beginRenderPass({colorAttachments:[{
-        view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]})
-      pass.setPipeline(draw)
-      pass.setBindGroup(0,scene)
-      pass.draw(3,1,0,i)
-      pass.end()
-    })
-    device.queue.submit([enc.finish()])
+    illuminate(Math.cos(a)*Math.cos(b),Math.sin(a)*Math.cos(b),Math.sin(b),repeats.valueAsNumber)
   }
   let frame
   function update() {

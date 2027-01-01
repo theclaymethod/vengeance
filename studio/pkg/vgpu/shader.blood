@@ -1,7 +1,7 @@
 /// WGSL in, named bindings out. bnaga parses and validates before the driver sees anything.
 namespace vgpu
 
-priv struct Entry { name: str, stage: bnaga.ShaderStage, workgroup: [u32; 3], slots: Vec<Slot> }
+priv struct Entry { name: str, workgroup: [u32; 3], slots: Vec<Slot> }
 
 pub struct Shader { priv module: bgpu.ShaderModule, priv entries: Vec<Entry> }
 
@@ -62,7 +62,7 @@ priv fn reflect(m: bnaga.Module, info: bnaga.ModuleInfo) -> Vec<Entry> fails { E
             if info.entry_points[i].global_uses[g] == 0 { continue }
             if slot_of(m, m.globals[g], e.name)? is .Some(s) { slots.push(s.clone()) }
         }
-        out.push(Entry { name: e.name.clone(), stage: e.stage, workgroup: [e.workgroup_size.x, e.workgroup_size.y, e.workgroup_size.z], slots })
+        out.push(Entry { name: e.name.clone(), workgroup: [e.workgroup_size.x, e.workgroup_size.y, e.workgroup_size.z], slots })
     }
     out
 }

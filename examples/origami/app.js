@@ -1,3 +1,4 @@
+import {openCanvas, loadShader} from '../../web/gpu.js'
 import {fold} from '../../web/origami.js'
 
 const $ = selector => document.querySelector(selector)
@@ -16,19 +17,8 @@ function fail(error) {
   $('output').textContent=error.message
 }
 async function start() {
-  const adapter=await navigator.gpu?.requestAdapter()
-  if (!adapter) throw Error('WebGPU required')
-  const device=await adapter.requestDevice()
-  device.onuncapturederror=e=>fail(e.error)
-  device.lost.then(()=>fail(Error('GPU connection lost. Reload to resume.')))
-  const ctx=canvas.getContext('webgpu')
-  const format=navigator.gpu.getPreferredCanvasFormat()
-  ctx.configure({device,format})
-  const res=await fetch('./paper.wgsl')
-  if(!res.ok) throw Error('Could not load the paper shader')
-  const module=device.createShaderModule({code:await res.text()})
-  const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==="error")
-  if(errors.length)throw Error(errors.map(m=>m.lineNum+" "+m.message).join("\n"))
+  const {device, format, context:ctx} = await openCanvas(canvas, fail)
+  const module = await loadShader(device, './paper.wgsl')
   const vertices=device.createBuffer({size:fold(0).byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST})
   const uniform=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
   const depth='depth32float'

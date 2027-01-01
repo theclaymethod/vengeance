@@ -1,20 +1,11 @@
-import {loadRelic} from '../../web/relic.js'
+import {openCanvas, loadScene} from '../../web/gpu.js'
 
 const canvas=document.querySelector('canvas')
 const fail=e=>{document.querySelector('output').textContent=e.message;console.error(e)}
 async function start(){
-  const adapter=await navigator.gpu?.requestAdapter()
-  if(!adapter){document.querySelector('output').textContent='WebGPU required';return}
-  const device=await adapter.requestDevice()
-  device.onuncapturederror=e=>fail(e.error)
-  const ctx=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat()
-  ctx.configure({device,format})
-  const net=await loadRelic('model/relic.json',device)
-  const module=device.createShaderModule({code:net.tally+'\n'+await (await fetch('scene.wgsl')).text()})
-  const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
-  if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
+  const {device, format, context:ctx} = await openCanvas(canvas, fail)
+  const {net, module, bind} = await loadScene(device, 'model/relic.json', 'scene.wgsl')
   const uniform=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
-  const bind=(pipe,map)=>device.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:Object.entries(map).map(([binding,v])=>({binding:+binding,resource:v instanceof GPUBuffer?{buffer:v}:v}))})
   const linear=device.createSampler({minFilter:'linear',magFilter:'linear'})
   const field=device.createTexture({size:[256,128],format:'rgba16float',usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING}).createView()
   const bake=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'focus'}})

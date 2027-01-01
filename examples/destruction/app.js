@@ -1,22 +1,13 @@
+import {openCanvas, loadScene} from '../../web/gpu.js'
 import {frameHistory} from './frame.js'
 import {fracture} from './fracture.js'
-import {loadRelic} from '../../web/relic.js'
 
 const canvas=document.querySelector('canvas')
 const fail=e=>{document.querySelector('output').textContent=e.message;console.error(e)}
 async function start(){
-  const adapter=await navigator.gpu?.requestAdapter()
-  if(!adapter){document.querySelector('output').textContent='WebGPU required';return}
-  const device=await adapter.requestDevice()
-  device.onuncapturederror=e=>fail(e.error)
-  const ctx=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat()
-  ctx.configure({device,format})
-  const net=await loadRelic('model/relic.json',device)
-  const module=device.createShaderModule({code:net.tally+'\n'+await (await fetch('scene.wgsl')).text()})
-  const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
-  if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
+  const {device, format, context:ctx} = await openCanvas(canvas, fail)
+  const {net, module, bind, compute} = await loadScene(device, 'model/relic.json', 'scene.wgsl')
   const uniform=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
-  const bind=(pipe,map)=>device.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:Object.entries(map).map(([binding,v])=>({binding:+binding,resource:v instanceof GPUBuffer?{buffer:v}:v}))})
   const linear=device.createSampler({minFilter:'linear',magFilter:'linear'})
   const {mesh,bodies,count}=fracture()
   const upload=(array,usage)=>{
@@ -30,7 +21,6 @@ async function start(){
   const centers=device.createBuffer({size:count*16,usage:GPUBufferUsage.STORAGE})
   const response=device.createBuffer({size:count*16,usage:GPUBufferUsage.STORAGE})
   const volume=device.createTexture({size:[48,32,40],dimension:'3d',format:'rgba16float',usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING}).createView()
-  const compute=entryPoint=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})
   const particleCount=12288
   const particles=device.createBuffer({size:particleCount*64,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.VERTEX})
   const [burst,spray,motion,transport,pipe]=await Promise.all([compute('burst'),device.createRenderPipelineAsync({

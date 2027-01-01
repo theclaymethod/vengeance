@@ -385,22 +385,12 @@ pub fn Device.timed_frame(mut d: Device, passes: Vec<Pass>) -> Vec<Span> needs {
     d.wait()?
     let spans = d.encode(passes, .Some(timer))?
     let raw = d.read_buffer(timer.resolved, MAX_TIMED * 16, "Device.timed_frame")?
-    let ticks = little_endian_u64s(raw)
     if spans == 0 { return [] }
+    let ticks = [std.bytes.load_u64_le(raw, i * 8) for i in 0..(spans * 2)]
     let first = ticks[0]
     for i in 0..spans { first = std.num.min(first, ticks[i * 2]) }
     let ms = timer.period_ns / 1_000_000.0
     [Span { start_ms: (ticks[i * 2] - first).to_f64() * ms, end_ms: (ticks[i * 2 + 1] - first).to_f64() * ms } for i in 0..spans]
-}
-
-priv fn little_endian_u64s(raw: Vec<u8>) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for i in 0..raw.len() / 8 {
-        let x: u64 = 0
-        for b in 0..8 { x = x | raw[i * 8 + b].to_u64() << (b * 8).to_u32() }
-        out.push(x)
-    }
-    out
 }
 
 priv fn stamps(timer: Option<Timer>, span: u64) -> Option<bgpu.PassTimestampWrites> {

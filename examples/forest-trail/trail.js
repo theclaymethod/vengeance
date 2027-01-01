@@ -1,4 +1,5 @@
-import {loadRelic} from '../../web/relic.js'
+import {configureCanvas, shaderSource} from '../../web/gpu.js'
+import {loadRelic, openDevice} from '../../web/relic.js'
 import {grove,ground,path,pebble} from './grove.js'
 import {buildTruck,Truck} from './truck.js'
 
@@ -138,14 +139,12 @@ class Chase{
 }
 
 async function start(){
-  const adapter=await navigator.gpu?.requestAdapter()
-  if(!adapter)throw Error('WebGPU required')
-  const device=await adapter.requestDevice()
+  const device = await openDevice()
   let lost=false
   device.lost.then(info=>{lost=true;if(info.reason!=='destroyed')status.textContent='The graphics device was lost. Reload to keep driving.'})
-  const context=canvas.getContext('webgpu'), format=navigator.gpu.getPreferredCanvasFormat()
-  context.configure({device,format,alphaMode:'opaque'})
-  const source=name=>fetch(`./${name}.wgsl`).then(r=>r.text())
+  const format=navigator.gpu.getPreferredCanvasFormat()
+  const context=configureCanvas(canvas,device,format)
+  const source=name=>shaderSource(`./${name}.wgsl`)
   const names=Object.keys(LIGHTS)
   const [fields,ridge,common,...parts]=await Promise.all([
     Promise.all(names.map(name=>loadRelic(`./model/${name}/relic.json`,device))),

@@ -1,4 +1,4 @@
-import {loadRelic} from '../../web/relic.js'
+import {openCanvas, loadScene} from '../../web/gpu.js'
 
 const canvas=document.querySelector('canvas'), message=document.querySelector('output')
 let stopped=false
@@ -9,24 +9,12 @@ function fail(error){
 }
 
 async function start(){
-  const adapter=await navigator.gpu?.requestAdapter()
-  if(!adapter){message.textContent='WebGPU required';return}
-  const device=await adapter.requestDevice()
-  device.onuncapturederror=e=>fail(e.error)
-  device.lost.then(()=>fail(Error('WebGPU device lost. Reload to resume.')))
-  const context=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat()
-  context.configure({device,format})
-  const net=await loadRelic('../../web/volume/model/relic.json',device)
-  const module=device.createShaderModule({code:net.tally+'\n'+await (await fetch('sky.wgsl')).text()})
-  const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
-  if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
-  const compute=entryPoint=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})
+  const {device, format, context} = await openCanvas(canvas, fail)
+  const {net, module, bind, compute} = await loadScene(device, '../../web/volume/model/relic.json', 'sky.wgsl')
   const render=(entryPoint,target)=>device.createRenderPipelineAsync({layout:'auto',
     vertex:{module,entryPoint:'full'},fragment:{module,entryPoint,targets:[{format:target}]}})
   const [phase,form,march]=await Promise.all([
     compute('phase'),compute('form'),render('march',format)])
-  const bind=(pipeline,resources)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
-    entries:Object.entries(resources).map(([key,resource])=>({binding:+key,resource}))})
   const field=size=>device.createTexture({size,dimension:'3d',format:'rgba16float',
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING}).createView()
   const light=field([64,64,16]),bank=field([144,72,144])

@@ -214,6 +214,20 @@ priv fn check_bundle(b:Relic,dir:str,shared:bool)
     }
 }
 
+priv fn write_runtime(dir:str, wasm:[u8], wgsl:str, metal:str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$dir/runtime.wasm",wasm)?
+    save("$dir/shader.wgsl",wgsl)?
+    save("$dir/shader.metal",metal)?
+}
+
+priv fn matches_runtime(dir:str, wasm:[u8], wgsl:str, metal:str) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed }
+{
+    std.sys.Fs.read("$dir/runtime.wasm")? == wasm &&
+        std.sys.Fs.read_text("$dir/shader.wgsl")? == wgsl &&
+        std.sys.Fs.read_text("$dir/shader.metal")? == metal
+}
+
 priv fn persist(b:Relic,bundle:Artifact,cert:Certificate,wasm:[u8])
     needs { vgpu_metal.Metal,std.sys.Fs,std.sys.Stdio } fails { GpuError,std.sys.IoError,std.Malformed }
 {
@@ -233,9 +247,7 @@ priv fn persist(b:Relic,bundle:Artifact,cert:Certificate,wasm:[u8])
         if !adapting { std.sys.Fs.write_atomic("$dir/../weights.int8.bin",bundle.weights[0..end])? }
     } else { std.sys.Fs.write_atomic("$dir/weights.int8.bin",bundle.weights[0..end])? }
     if adapting || b.shared { std.sys.Fs.write_atomic("$dir/adapter.int8.bin",bundle.weights[end..cert.packed_bytes])? }
-    std.sys.Fs.write_atomic("$dir/runtime.wasm",wasm)?
-    save("$dir/shader.wgsl",bundle.wgsl)?
-    save("$dir/shader.metal",bundle.metal)?
+    write_runtime(dir,wasm,bundle.wgsl,bundle.metal)?
     integrations(dir,b.exports,bundle.wgsl,bundle.metal,false,false)?
     save("$dir/certificate.json",std.json.encode(cert))?
     save("$dir/relic.json",bundle.manifest)?
@@ -278,9 +290,7 @@ pub fn replay(dir:str) -> str needs { vgpu_metal.Metal, std.sys.Fs, std.sys.Stdi
     let code = if !m.room.is_empty() { room_source(kind,scene_path(m.room)?)? } else { screen_source(kind,"scene.json",b.planned)? }
     let wasm = runtime()?
     let bundle = emit(ir,w,code,wasm,b)
-    if text != bundle.manifest || std.sys.Fs.read("$dir/runtime.wasm")? != wasm ||
-        std.sys.Fs.read_text("$dir/shader.wgsl")? != bundle.wgsl ||
-        std.sys.Fs.read_text("$dir/shader.metal")? != bundle.metal {
+    if text != bundle.manifest || !matches_runtime(dir,wasm,bundle.wgsl,bundle.metal)? {
         reject("Stale or modified bundle. Re-bake the project.")?
     }
     let cert = certify(bundle,code,wasm)?

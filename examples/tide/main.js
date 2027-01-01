@@ -1,3 +1,4 @@
+import {openCanvas, loadShader, bindGroup} from '../../web/gpu.js'
 import {createTide} from '../../web/tide.js'
 import {createVolumeLight} from '../../web/volume.js'
 
@@ -11,38 +12,22 @@ function fail(error){
   $('output').hidden=false
 }
 async function main(){
-  const adapter=await navigator.gpu?.requestAdapter()
-  if(!adapter)throw Error('WebGPU required')
-  const device=await adapter.requestDevice()
-  const context=canvas.getContext('webgpu')
-  if(!context)throw Error('WebGPU required')
-  device.lost.then(()=>fail(Error('GPU connection lost. Reload to resume.')))
-  device.onuncapturederror=e=>fail(e.error)
-  const format=navigator.gpu.getPreferredCanvasFormat()
-  context.configure({device,format})
+  const {device, format, context} = await openCanvas(canvas, fail)
   const tide=await createTide(device)
   const density=device.createTexture({size:[64,64,64],dimension:'3d',format:'rgba16float',
     usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING})
   const volume=await createVolumeLight(device,density)
-  async function module(path,prefix=''){
-    const res=await fetch(path)
-    if(!res.ok)throw Error('Missing '+path)
-    return device.createShaderModule({code:prefix+await res.text()})
-  }
   const draw=(module,vertex,fragment)=>device.createRenderPipelineAsync({layout:'auto',
     vertex:{module,entryPoint:vertex},fragment:{module,entryPoint:fragment,targets:[{format}]}})
-  const coast=await module('shade.wgsl',tide.common+'\nstruct Frame {size:vec2f,time:f32,drive:f32}\n')
-  const cloudShader=await module('cloud.wgsl')
+  const coast=await loadShader(device,'shade.wgsl',tide.common+'\nstruct Frame {size:vec2f,time:f32,drive:f32}\n')
+  const cloudShader=await loadShader(device,'cloud.wgsl')
   const [shore,sky,fill]=await Promise.all([draw(coast,'quad','shade'),draw(cloudShader,'full','cloud'),
     device.createComputePipelineAsync({layout:'auto',compute:{module:cloudShader,entryPoint:'fill'}})])
-  const bind=(pipeline,start,...items)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
-    entries:items.map((resource,i)=>({binding:i+start,resource}))})
+  const bind = (pipeline,start,...resources) => bindGroup(device,pipeline,resources,start)
   const frame={buffer:device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
   const layers=tide.foam.map(layer=>bind(shore,0,tide.lattice,tide.repeat,tide.bed,tide.sampler,tide.state.createView(),frame,layer))
   const fog=bind(fill,0,tide.lattice,tide.repeat,density.createView(),frame)
-  const lighting=device.createBindGroup({layout:sky.getBindGroupLayout(0),
-    entries:[tide.lattice,tide.repeat,null,frame,volume.cache.createView(),tide.sampler,density.createView()]
-      .flatMap((resource,binding)=>resource?[{binding,resource}]:[])})
+  const lighting=bind(sky,0,tide.lattice,tide.repeat,null,frame,volume.cache.createView(),tide.sampler,density.createView())
   let paused=matchMedia('(prefers-reduced-motion: reduce)').matches
   const cloud=$('[value=cloud]')
   const contacts=[null,null]

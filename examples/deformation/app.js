@@ -1,3 +1,4 @@
+import {openCanvas, loadShader} from '../../web/gpu.js'
 import {createDeformer, createPicker} from '../../web/deform.js'
 
 const canvas = document.querySelector('canvas')
@@ -14,14 +15,7 @@ function fail(error) {
 }
 
 async function start() {
-  const adapter = await navigator.gpu?.requestAdapter()
-  if (!adapter) throw Error('WebGPU required')
-  const device = await adapter.requestDevice()
-  device.lost.then(()=>fail(Error('GPU connection lost. Reload to resume.')))
-  device.onuncapturederror = e => fail(e.error)
-  const context = canvas.getContext('webgpu')
-  const format = navigator.gpu.getPreferredCanvasFormat()
-  context.configure({device,format})
+  const {device, format, context} = await openCanvas(canvas, fail)
 
   const data = new Float32Array(40)
   const uniform = device.createBuffer({size:data.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
@@ -39,9 +33,7 @@ async function start() {
   device.queue.writeBuffer(grid,0,new Uint16Array(indices))
 
   async function material(file, options) {
-    const res = await fetch(file)
-    if (!res.ok) throw Error('Could not load '+file)
-    const module = device.createShaderModule({code:await res.text()})
+    const module = await loadShader(device, file)
     function pipeline(vertex,fragment,pick=false) {
       return device.createRenderPipelineAsync({
         layout:pipelineLayout,

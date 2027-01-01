@@ -1,4 +1,4 @@
-import {loadRelic} from '../../web/relic.js'
+import {openCanvas, loadScene} from '../../web/gpu.js'
 const $=s=>document.querySelector(s), canvas=$('canvas'), status=$('output')
 let stopped=false
 function fail(e){
@@ -14,26 +14,15 @@ async function start(){
  const fixed=params.has('fixed')
  const stopAt=Number(params.get('frames'))
  let frames=0
- const adapter=await navigator.gpu?.requestAdapter()
- if(!adapter){document.body.classList.add('fail');status.textContent='WebGPU required';return}
- const timed=adapter.features.has('timestamp-query')
- const device=await adapter.requestDevice({requiredFeatures:timed?['timestamp-query']:[]})
- device.onuncapturederror=e=>fail(e.error)
- device.lost.then(()=>fail(Error('Graphics device lost. Reload to resume.')))
- const ctx=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat()
- ctx.configure({device,format})
- const net=await loadRelic('../../web/volume/model/relic.json',device)
- const module=device.createShaderModule({code:net.tally+'\n'+await (await fetch('fire.wgsl')).text()})
- const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error')
- if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'))
- const compute=entryPoint=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})
+ const {device, format, context:ctx} = await openCanvas(canvas, fail, {timestamps:true})
+ const timed = device.features.has('timestamp-query')
+ const {net, module, bind, compute} = await loadScene(device, '../../web/volume/model/relic.json', 'fire.wgsl')
  const render=(vs,fs,blend)=>device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:vs},fragment:{module,entryPoint:fs,targets:[{format:fs==='film'?format:'rgba16float',blend}]}})
  const [shrink,film,sim,lit,scene,embers]=await Promise.all([render('full','shrink'),render('full','film'),compute('advect'),compute('illuminate'),render('full','view'),render('sparks','coal',{color:{srcFactor:'one',dstFactor:'one'},alpha:{}})])
  const linear=device.createSampler({minFilter:'linear',magFilter:'linear'})
  const volume=n=>[0,1].map(()=>device.createTexture({size:[n,n,n],dimension:'3d',format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING}).createView())
  const gas=volume(64),lights=[volume(32),volume(32)]
  const uniforms=[0,1].map(()=>device.createBuffer({size:80,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}))
- const bind=(pipeline,map)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:Object.entries(map).map(([k,v])=>({binding:+k,resource:v instanceof GPUBuffer?{buffer:v}:v}))})
  // Deterministic lattice, interpolated by the device's trilinear sampler.
  const lattice=new Uint8Array(64**3*4)
  let seed=4281

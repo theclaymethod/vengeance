@@ -1,14 +1,11 @@
+import {shaderSource, bindGroup} from './gpu.js'
 // Tide from neural-physics-lab 22e5127. See tide/LICENSE.
 export const tideSize = [576,384]
 export const tideHz = 90
 
 export async function createTide(device) {
   const [common,coast,weights,step,noise] = await Promise.all(
-    ['common','coast','weights','step','noise'].map(async name => {
-      const response=await fetch(new URL('./tide/'+name+'.wgsl',import.meta.url))
-      if(!response.ok) throw Error('Missing Tide shader: '+name)
-      return response.text()
-    }))
+    ['common','coast','weights','step','noise'].map(name => shaderSource(new URL('./tide/'+name+'.wgsl', import.meta.url))))
   const resources=[]
   function allocate(texture){
     const t=device.createTexture(texture)
@@ -21,8 +18,7 @@ export async function createTide(device) {
   const sampler=device.createSampler({minFilter:'linear',magFilter:'linear'})
   const repeat=device.createSampler({minFilter:'linear',magFilter:'linear',
     addressModeU:'repeat',addressModeV:'repeat',addressModeW:'repeat'})
-  const bind=(pipeline,...items)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
-    entries:items.map((resource,binding)=>({binding,resource}))})
+  const bind = (pipeline,...items) => bindGroup(device,pipeline,items)
   const shader=code=>device.createShaderModule({code})
   const solve=shader(common+weights+step)
   const compute=(module,entryPoint)=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})

@@ -178,9 +178,7 @@ pub fn Relic.bakeStruct(b:Relic,path:str)
     save(".relic/${m.teacher_crc32}.blood",code)?
     std.sys.Fs.write_atomic(".relic/${m.teacher_crc32}.holdout",raw)?
     std.sys.Fs.write_atomic("$dir/weights.int8.bin",w)?
-    std.sys.Fs.write_atomic("$dir/runtime.wasm",wasm)?
-    save("$dir/shader.wgsl",wgsl)?
-    save("$dir/shader.metal",metal)?
+    write_runtime(dir,wasm,wgsl,metal)?
     save("$dir/relic.json",std.json.encode(m))?
     save("$dir/certificate.json",std.json.encode(cert))?
     save(".scratch/struct.json",std.json.encode(cert))?
@@ -206,8 +204,7 @@ pub fn replayStruct(dir:str) needs { std.sys.Fs,std.sys.Stdio,vgpu_metal.Metal }
     let metal = field_shader(m,true)
     m.exports = saved.exports.clone()
     identify(mut m,w,wasm,wgsl,code)
-    if std.json.encode(m) != text || std.sys.Fs.read("$dir/runtime.wasm")? != wasm ||
-        std.sys.Fs.read_text("$dir/shader.wgsl")? != wgsl || std.sys.Fs.read_text("$dir/shader.metal")? != metal {
+    if std.json.encode(m) != text || !matches_runtime(dir,wasm,wgsl,metal)? {
         reject("Stale struct bundle. Re-bake with --struct")?
     }
     integrations(dir,m.exports,wgsl,metal,true,true)?

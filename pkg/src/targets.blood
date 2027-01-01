@@ -64,13 +64,9 @@ priv fn integrations(dir:str,requested:Vec<str>,wgsl:str,metal:str,typed:bool,ve
 }
 
 priv fn validate_pulse(code:str) needs { vgpu_metal.Metal,std.sys.Stdio } fails { GpuError } {
-    pulse_pipeline(code) catch {
-        vgpu_metal.Error { code:id, at, message, fix } => { std.sys.Stdio.eprintln("$id $at $message $fix"); fail GpuError {} }
-    }
-}
-
-priv fn pulse_pipeline(code:str) needs { vgpu_metal.Metal } fails { vgpu_metal.Error } {
-    let d = vgpu_metal.Device.open()?
-    defer d.close()
-    let _ = d.compute(d.shader(code)?,"pulseField")?
+    try {
+        let d = vgpu_metal.Device.open()?
+        defer d.close()
+        let _ = d.compute(d.shader(code)?,"pulseField")?
+    } catch { e => { std.sys.Stdio.eprintln(e.text()); fail GpuError {} } }
 }

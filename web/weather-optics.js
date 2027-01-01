@@ -1,12 +1,11 @@
+import {loadShader, bindGroup} from './gpu.js'
 export const dof=(focus,aperture)=>({focus,aperture})
 export const bloom=(threshold,intensity)=>({threshold,intensity})
 
 // Resolve one pre-grade street render into the display target. Store positive
 // camera-space depth in alpha, in the same units as the focus distance.
 export async function createOptics(device,format){
-  const response=await fetch(new URL('./weather-optics.wgsl',import.meta.url))
-  if(!response.ok)throw Error('Cannot load weather-optics.wgsl: '+response.status)
-  const module=device.createShaderModule({code:await response.text()})
+  const module = await loadShader(device, new URL('./weather-optics.wgsl',import.meta.url))
   const pipeline=(entryPoint,format)=>device.createRenderPipelineAsync({
     layout:'auto',vertex:{module,entryPoint:'fullscreen'},
     fragment:{module,entryPoint,targets:[{format}]}
@@ -20,8 +19,7 @@ export async function createOptics(device,format){
   let scene,glow,target,bright,extractGroup,resolveGroup
   const image=(w,h)=>device.createTexture({size:[w,h],format:'rgba16float',
     usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING})
-  const bind=(pipe,resources)=>device.createBindGroup({layout:pipe.getBindGroupLayout(0),
-    entries:resources.map((resource,binding)=>({resource,binding}))})
+  const bind = (pipe,resources) => bindGroup(device,pipe,resources)
   function resize(w,h){
     if(scene?.width===w&&scene.height===h)return
     scene?.destroy()

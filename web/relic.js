@@ -41,13 +41,16 @@ function checkDevice(device) {
   if (deviceLost.get(device)) throw Error('WebGPU device lost. Reload the field on a new device.')
 }
 
+export async function openDevice({powerPreference, timestamps = false} = {}) {
+  const adapter = await navigator.gpu?.requestAdapter({powerPreference})
+  if (!adapter) throw Error('WebGPU required')
+  const requiredFeatures = timestamps && adapter.features.has('timestamp-query') ? ['timestamp-query'] : []
+  return adapter.requestDevice({requiredFeatures})
+}
+
 export async function loadRelic(path, device) {
   const ownedDevice = !device
-  if (!device) {
-    const adapter = await navigator.gpu?.requestAdapter()
-    if (!adapter) throw Error('WebGPU required')
-    device = await adapter.requestDevice()
-  }
+  if (!device) device = await openDevice()
   let uniform
   try {
   checkDevice(device)

@@ -1,3 +1,4 @@
+import {openCanvas, shaderSource, bindGroup} from '../../web/gpu.js'
 import {createOptics,dof,bloom} from '../../web/weather-optics.js'
 import {dolly,focusDistance} from '../../web/weather-camera.js'
 import {createShutter} from '../../web/weather-shutter.js'
@@ -19,21 +20,9 @@ function fail(e){
   $('output').hidden=false
 }
 async function main(){
-  const adapter=await navigator.gpu?.requestAdapter()
-  if(!adapter)throw Error('WebGPU required')
-  const device=await adapter.requestDevice()
-  device.lost.then(()=>fail(Error('GPU connection lost. Reload to resume.')))
-  device.onuncapturederror=e=>fail(e.error)
-  const context=canvas.getContext('webgpu')
-  if(!context)throw Error('WebGPU required')
-  const format=navigator.gpu.getPreferredCanvasFormat()
-  context.configure({device,format})
+  const {device, format, context} = await openCanvas(canvas, fail)
   const [field,fleet]=await Promise.all([loadRelic('./relief/relic.json',device),slopCity(device)])
-  async function source(name){
-    const res=await fetch(name+'.wgsl')
-    if(!res.ok)throw Error('Missing '+name+' shader')
-    return res.text()
-  }
+  const source = name => shaderSource(name + ".wgsl")
   const [common,water,traffic,weather,resolve,road]=await Promise.all(
     ['common','water','traffic','../../web/weather','../../web/weather-shutter','road'].map(source))
   const shader=code=>device.createShaderModule({code:common+'\n'+code})
@@ -77,8 +66,7 @@ async function main(){
         color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},
         alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}}}]}})
   ])
-  const bind=(pipeline,start,...resources)=>device.createBindGroup({
-    layout:pipeline.getBindGroupLayout(0),entries:resources.flatMap((resource,i)=>resource?[{binding:start+i,resource}]:[])})
+  const bind = (pipeline,start,...resources) => bindGroup(device,pipeline,resources,start)
   const texture=size=>device.createTexture({size,format:'rgba16float',
     usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC}).createView()
   const relief=texture([256,256])

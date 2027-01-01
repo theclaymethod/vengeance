@@ -1,4 +1,5 @@
-import {loadRelic} from '../../web/relic.js'
+import {createGlaze} from '../relief/glaze.js'
+import {loadRelic, openDevice} from '../../web/relic.js'
 
 const $ = id => document.getElementById(id)
 const dir = '../../.scratch/metal-fit/'
@@ -9,9 +10,7 @@ function fail(error) {
 }
 
 async function show() {
-  const adapter = await navigator.gpu?.requestAdapter()
-  if (!adapter) throw Error('WebGPU required')
-  const device = await adapter.requestDevice()
+  const device = await openDevice()
   device.onuncapturederror = e => fail(e.error)
   device.lost.then(() => fail(Error('WebGPU device lost. Reload to resume.')))
   async function get(path) {
@@ -53,42 +52,13 @@ async function show() {
     }
     if(name!=='original') select.add(new Option(title[name],name))
   }
-  const source = await (await get('../relief/glaze.wgsl')).text()
-  const module = device.createShaderModule({code:field.tally+'\n'+source})
-  const format = navigator.gpu.getPreferredCanvasFormat()
-  const pipeline = await device.createRenderPipelineAsync({layout:'auto',
-    vertex:{module,entryPoint:'vertex'},fragment:{module,entryPoint:'fragment',targets:[{format}]}})
   const atlas = device.createTexture({size:[256,256,2],format:'rgba16float',
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
-  const light = device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
-  const group = device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
-    {binding:3,resource:atlas.createView()},{binding:4,resource:device.createSampler({
-      minFilter:'linear',magFilter:'linear',addressModeU:'repeat',addressModeV:'repeat'})},
-    {binding:5,resource:{buffer:light}}]})
-  const canvases = [...document.querySelectorAll('canvas')].map(canvas=>{
-    const ctx = canvas.getContext('webgpu')
-    if(!ctx) throw Error('WebGPU required')
-    ctx.configure({device,format})
-    return ctx
-  })
+  const {views, illuminate} = await createGlaze(device,field.tally,atlas)
   function draw(){
     if(document.hidden || $('viewer').hidden) return
     const a = Number($('sun').value)*Math.PI/180
-    device.queue.writeBuffer(light,0,new Float32Array([.8*Math.cos(a),.8*Math.sin(a),.6,2.3]))
-    const enc = device.createCommandEncoder()
-    canvases.forEach((ctx,i)=>{
-      const c=ctx.canvas
-      const scale=Math.min(devicePixelRatio,2,device.limits.maxTextureDimension2D/Math.max(c.clientWidth,c.clientHeight))
-      const w=Math.max(1,Math.round(c.clientWidth*scale)),h=Math.max(1,Math.round(c.clientHeight*scale))
-      if(c.width!==w || c.height!==h){c.width=w;c.height=h}
-      const pass=enc.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),
-        loadOp:'clear',storeOp:'store'}]})
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0,group)
-      pass.draw(3,1,0,i)
-      pass.end()
-    })
-    device.queue.submit([enc.finish()])
+    illuminate(.8*Math.cos(a),.8*Math.sin(a),.6,2.3)
   }
   function upload(name,z){
     device.queue.writeTexture({texture:atlas,origin:[0,0,z]},new Float16Array(maps[name]),
@@ -112,7 +82,7 @@ async function show() {
   $('sun').oninput=draw
   document.addEventListener('visibilitychange',draw)
   const resize=new ResizeObserver(draw)
-  canvases.forEach(ctx=>resize.observe(ctx.canvas))
+  views.forEach(ctx=>resize.observe(ctx.canvas))
   change()
 }
 show().catch(fail)

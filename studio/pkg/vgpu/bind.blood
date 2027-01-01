@@ -131,11 +131,9 @@ priv fn slot_names(slots: Vec<Slot>) -> str { std.text.join([s.name.clone() for 
 /// Lays `fields` out as the shader's struct, refusing missing, misspelled or mistyped members.
 priv fn pack_fields(slot: Slot, fields: Vec<Field>, at: str) -> Vec<u8> fails { Error } {
     let out = Vec.filled<u8>(slot.bytes, 0)
+    let names = [m.name.clone() for m in slot.members]
     for f in fields {
-        let known = false
-        for m in slot.members { if m.name == f.name { known = true } }
-        if !known {
-            let names: Vec<str> = [m.name.clone() for m in slot.members]
+        if !names.contains(f.name) {
             fail Error { code: .FieldUnknown, at: "$at.${slot.name}", message: "the shader struct has no member '${f.name}'", fix: "use one of: ${std.text.join(names, ", ")}" }
         }
     }
