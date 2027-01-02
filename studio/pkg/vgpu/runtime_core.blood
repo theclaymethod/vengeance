@@ -1,0 +1,686 @@
+/// Standalone Blood 0.0.30 core runtime for Relic WebGPU browser shims.
+/// Compiles natively (`blood check`) and to zero-import `web/relic-core.wasm`
+/// (`blood build --target wasm32-unknown-unknown --emit cdylib --opt s`).
+namespace runtime_core
+
+// ============================================================================
+// 1. Mobile render scale & adaptive hysteresis controller (`web/mobile-perf.js`)
+// ============================================================================
+
+@export("is_mobile_viewport")
+pub fn is_mobile_viewport(inner_w: f64, inner_h: f64, coarse: u32, touch_pts: u32) -> u32 {
+    if inner_w > 0.0 && inner_w <= 768.0 { return 1 }
+    if coarse != 0 { return 1 }
+    if touch_pts > 0 {
+        let w = if inner_w > 0.0 { inner_w } else { 9999.0 }
+        let h = if inner_h > 0.0 { inner_h } else { 9999.0 }
+        if w.min(h) <= 900.0 { return 1 }
+    }
+    0
+}
+
+@export("mobile_render_scale")
+pub fn mobile_render_scale(
+    is_mobile: u32,
+    native_dpr_in: f64,
+    css_w_in: f64,
+    css_h_in: f64,
+    max_mobile_pixels: f64,
+    mobile_dpr_min: f64,
+    mobile_dpr_max: f64,
+    desktop_dpr_max: f64,
+    scale_in: f64,
+    align_even: u32,
+    mut out: [f64],
+) -> u32 {
+    if out.len() < 8 { return 0 }
+    let native_dpr = if native_dpr_in.is_finite() && native_dpr_in > 1.0 { native_dpr_in } else { 1.0 }
+    let css_w = if css_w_in.is_finite() && css_w_in > 0.0 { css_w_in.round().max(1.0) } else { 390.0 }
+    let css_h = if css_h_in.is_finite() && css_h_in > 0.0 { css_h_in.round().max(1.0) } else { 844.0 }
+    let dyn_scale = if scale_in.is_finite() { scale_in.clamp(0.25, 1.0) } else { 1.0 }
+
+    let dpr: f64 = if is_mobile != 0 {
+        let base_mobile_dpr = native_dpr.min(mobile_dpr_min.max(mobile_dpr_max.min(native_dpr)))
+        let d = base_mobile_dpr * dyn_scale
+        let raw_pixels = css_w * d * css_h * d
+        if max_mobile_pixels > 0.0 && raw_pixels > max_mobile_pixels {
+            d = d * (max_mobile_pixels / raw_pixels).sqrt()
+        }
+        d.min(mobile_dpr_max).max(0.35)
+    } else {
+        native_dpr.min(desktop_dpr_max) * dyn_scale
+    }
+
+    let width_u = (css_w * dpr).floor().max(1.0).to_u64()
+    let height_u = (css_h * dpr).floor().max(1.0).to_u64()
+    if align_even != 0 {
+        let we = (width_u / 2) * 2
+        let he = (height_u / 2) * 2
+        width_u = if we < 2 { 2 } else { we }
+        height_u = if he < 2 { 2 } else { he }
+    }
+
+    let pixels = (width_u * height_u).to_f64()
+    let native_pixels = css_w * native_dpr * css_h * native_dpr
+
+    out[0] = dpr
+    out[1] = width_u.to_f64()
+    out[2] = height_u.to_f64()
+    out[3] = pixels
+    out[4] = native_pixels / pixels.max(1.0)
+    out[5] = if is_mobile != 0 { 1.0 } else { 4.0 }
+    out[6] = if is_mobile != 0 { 0.55 } else { 1.0 }
+    out[7] = native_dpr
+    1
+}
+
+// Adaptive state layout (`st[0..15]`):
+//  0: targetMs, 1: minScale, 2: maxScale, 3: emaAlpha, 4: highRatio, 5: lowRatio,
+//  6: downStep, 7: upStep, 8: upHoldFrames, 9: cooldownFrames,
+//  10: currentScale, 11: emaMs, 12: hasSample, 13: belowCount, 14: cooldown
+priv fn clamp_scale(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@export("adaptive_reset")
+pub fn adaptive_reset(mut st: [f64], next_scale: f64) -> f64 {
+    if st.len() < 15 { return 1.0 }
+    let s = clamp_scale(next_scale, st[1], st[2])
+    st[10] = s
+    st[11] = st[0]
+    st[12] = 0.0
+    st[13] = 0.0
+    st[14] = 0.0
+    s
+}
+
+@export("adaptive_update")
+pub fn adaptive_update(mut st: [f64], frame_ms: f64) -> f64 {
+    if st.len() < 15 { return 1.0 }
+    let current = st[10]
+    if !frame_ms.is_finite() || frame_ms < 0.0 { return current }
+
+    let target_ms = st[0]
+    let min_scale = st[1]
+    let max_scale = st[2]
+    let ema_alpha = st[3]
+    let high_ratio = st[4]
+    let low_ratio = st[5]
+    let down_step = st[6]
+    let up_step = st[7]
+    let up_hold = st[8]
+    let cooldown_frames = st[9]
+
+    let ema = if st[12] != 0.0 { st[11] + (frame_ms - st[11]) * ema_alpha } else { frame_ms }
+    st[11] = ema
+    st[12] = 1.0
+
+    if st[14] > 0.0 {
+        st[14] = st[14] - 1.0
+        return current
+    }
+
+    let high = target_ms * high_ratio
+    let low = target_ms * low_ratio
+
+    if ema > high {
+        st[13] = 0.0
+        let denom = if target_ms > 0.25 { target_ms } else { 0.25 }
+        let overshoot = ((ema - target_ms) / denom).min(2.0)
+        let mult = if overshoot > 1.0 { overshoot } else { 1.0 }
+        let next = clamp_scale(current - down_step * mult, min_scale, max_scale)
+        if (next - current).abs() > 1e-4 {
+            st[10] = next
+            st[14] = cooldown_frames
+            return next
+        }
+    } else if ema < low {
+        let below = st[13] + 1.0
+        if below >= up_hold {
+            let next = clamp_scale(current + up_step, min_scale, max_scale)
+            st[13] = 0.0
+            if (next - current).abs() > 1e-4 {
+                st[10] = next
+                st[14] = cooldown_frames
+                return next
+            }
+        } else {
+            st[13] = below
+        }
+    } else {
+        st[13] = 0.0
+    }
+
+    st[10]
+}
+
+// ============================================================================
+// 2. IEEE-754 binary16 & Relic INT8 weight decoding (`web/f16-weights.js`)
+// ============================================================================
+
+@export("f32_to_f16")
+pub fn f32_to_f16(val: f32) -> u32 {
+    let x = val.to_bits()
+    let sign = (x >> 16) & 0x8000u32
+    let exp = (x >> 23) & 0xffu32
+    let frac = x & 0x7fffffu32
+
+    if exp == 0xffu32 {
+        if frac == 0u32 { return sign | 0x7c00u32 }
+        return sign | 0x7e00u32 | (frac >> 13)
+    }
+
+    let new_exp = exp.to_i32() - 127 + 15
+    if new_exp >= 31 {
+        return sign | 0x7c00u32
+    }
+    if new_exp <= 0 {
+        if new_exp < -10 { return sign }
+        let m = frac | 0x800000u32
+        let shift = (14 - new_exp).to_u32()
+        let half = 1u32 << (shift - 1u32)
+        let rounded = (m + half - 1u32 + ((m >> shift) & 1u32)) >> shift
+        return sign | rounded
+    }
+
+    let lsb = (frac >> 13) & 1u32
+    let rounded = frac + 0xfffu32 + lsb
+    if (rounded & 0x800000u32) != 0u32 {
+        let bump_exp = new_exp + 1
+        if bump_exp >= 31 { return sign | 0x7c00u32 }
+        return sign | (bump_exp.to_u32() << 10)
+    }
+    sign | (new_exp.to_u32() << 10) | (rounded >> 13)
+}
+
+@export("f16_to_f32")
+pub fn f16_to_f32(bits: u32) -> f32 {
+    let sign = (bits & 0x8000u32) << 16
+    let exp = (bits >> 10) & 0x1fu32
+    let frac = bits & 0x3ffu32
+
+    if exp == 0u32 {
+        if frac == 0u32 {
+            return std.f32.from_bits(sign)
+        }
+        let m = frac
+        let e: i32 = -14
+        while (m & 0x400u32) == 0u32 {
+            m = m << 1
+            e -= 1
+        }
+        m = m & 0x3ffu32
+        return std.f32.from_bits(sign | ((e + 127).to_u32() << 23) | (m << 13))
+    }
+    if exp == 31u32 {
+        return std.f32.from_bits(sign | 0x7f800000u32 | (frac << 13))
+    }
+    std.f32.from_bits(sign | ((exp + 112u32) << 23) | (frac << 13))
+}
+
+@export("decode_int8_to_f16")
+pub fn decode_int8_to_f16(src: [u8], mut out: [u16]) -> u32 {
+    let n = src.len()
+    let padded = ((n + 3) / 4) * 4
+    if out.len() < padded { return 0 }
+    for i in 0..n {
+        let v = (src[i].to_f32() - 128.0) / 160.0
+        out[i] = f32_to_f16(v).to_u16()
+    }
+    for i in n..padded {
+        out[i] = 0u16
+    }
+    padded.to_u32()
+}
+
+@export("decode_int8_to_f32")
+pub fn decode_int8_to_f32(src: [u8], mut out: [f32]) -> u32 {
+    let n = src.len()
+    if out.len() < n { return 0 }
+    for i in 0..n {
+        out[i] = (src[i].to_f32() - 128.0) / 160.0
+    }
+    for i in n..out.len() {
+        out[i] = 0.0
+    }
+    out.len().to_u32()
+}
+
+@export("decode_int8_scaled")
+pub fn decode_int8_scaled(src: [u8], zero_point: f32, scale: f32, mut out: [f32]) -> u32 {
+    let n = src.len()
+    if out.len() < n { return 0 }
+    for i in 0..n {
+        out[i] = (src[i].to_f32() - zero_point) * scale
+    }
+    n.to_u32()
+}
+
+// ============================================================================
+// 3. Homogeneous MoE Expert Bank layout + reference eval (`web/expert-bank.js`)
+// ============================================================================
+
+priv fn write_layout_meta(k: u32, expert_bytes: u32, mut out: [u32]) {
+    out[0] = k
+    out[1] = expert_bytes
+    if expert_bytes == 840u32 {
+        out[2] = 20u32
+        out[3] = 5u32
+        out[4] = 210u32
+        out[5] = 3360u32
+        out[6] = 8u32
+    } else {
+        out[2] = 24u32
+        out[3] = 6u32
+        out[4] = 276u32
+        out[5] = 4416u32
+        out[6] = 6u32
+    }
+}
+
+@export("resolve_bank_layout")
+pub fn resolve_bank_layout(byte_len: u32, hint_expert_bytes: u32, hint_k: u32, mut out: [u32]) -> i32 {
+    if byte_len == 0u32 || out.len() < 7 { return -1 }
+    if hint_expert_bytes != 0u32 {
+        if hint_expert_bytes != 840u32 && hint_expert_bytes != 1104u32 { return -2 }
+        if byte_len % hint_expert_bytes != 0u32 { return -3 }
+        let count = byte_len / hint_expert_bytes
+        if count < 2u32 || count > 8u32 { return -4 }
+        if hint_k != 0u32 && count != hint_k { return -5 }
+        write_layout_meta(count, hint_expert_bytes, mut out)
+        return 0
+    }
+
+    let match840 = byte_len % 840u32 == 0u32
+    let k840 = byte_len / 840u32
+    let ok840 = match840 && k840 >= 2u32 && k840 <= 8u32 && (hint_k == 0u32 || k840 == hint_k)
+
+    let match1104 = byte_len % 1104u32 == 0u32
+    let k1104 = byte_len / 1104u32
+    let ok1104 = match1104 && k1104 >= 2u32 && k1104 <= 8u32 && (hint_k == 0u32 || k1104 == hint_k)
+
+    if ok840 && ok1104 { return -6 }
+    if ok840 {
+        write_layout_meta(k840, 840u32, mut out)
+        return 0
+    }
+    if ok1104 {
+        write_layout_meta(k1104, 1104u32, mut out)
+        return 0
+    }
+    -7
+}
+
+priv fn run_body_pass(
+    weights: [f32],
+    base_f: u64,
+    body_vec4: u64,
+    film_vec4: u64,
+    g: u64,
+    n: u64,
+    src: [f32; 24],
+    t: f32,
+) -> [f32; 24] {
+    let dst: [f32; 24] = [0.0; 24]
+    for j in 0..g {
+        let z0: f32 = 0.0
+        let z1: f32 = 0.0
+        let z2: f32 = 0.0
+        let z3: f32 = 0.0
+        for i in 0..g {
+            let vi = i * 4
+            for lane in 0..4u64 {
+                let v = src[vi + lane]
+                let w_off = base_f + (body_vec4 + i * n + lane * g + j) * 4
+                z0 = z0 + v * weights[w_off]
+                z1 = z1 + v * weights[w_off + 1]
+                z2 = z2 + v * weights[w_off + 2]
+                z3 = z3 + v * weights[w_off + 3]
+            }
+        }
+        let g_off = base_f + (film_vec4 + j) * 4
+        let b_off = base_f + (film_vec4 + g + j) * 4
+        z0 = z0 * (1.0 + t * weights[g_off]) + t * weights[b_off]
+        z1 = z1 * (1.0 + t * weights[g_off + 1]) + t * weights[b_off + 1]
+        z2 = z2 * (1.0 + t * weights[g_off + 2]) + t * weights[b_off + 2]
+        z3 = z3 * (1.0 + t * weights[g_off + 3]) + t * weights[b_off + 3]
+        let oj = j * 4
+        dst[oj] = if z0 > 0.0 { z0 } else { 0.0 }
+        dst[oj + 1] = if z1 > 0.0 { z1 } else { 0.0 }
+        dst[oj + 2] = if z2 > 0.0 { z2 } else { 0.0 }
+        dst[oj + 3] = if z3 > 0.0 { z3 } else { 0.0 }
+    }
+    dst
+}
+
+@export("eval_expert")
+pub fn eval_expert(
+    weights: [f32],
+    expert_bytes: u32,
+    exp_id: u32,
+    p0: f32,
+    p1: f32,
+    p2: f32,
+    p3: f32,
+    freq: f32,
+    mut out: [f32],
+) -> u32 {
+    if out.len() < 3 { return 0 }
+    let g: u64 = if expert_bytes == 840u32 { 5 } else if expert_bytes == 1104u32 { 6 } else { return 0 }
+    let n: u64 = g * 4
+    let stride_vec4: u64 = if expert_bytes == 840u32 { 210 } else { 276 }
+    let base_f = exp_id.to_u64() * stride_vec4 * 4
+    if base_f + stride_vec4 * 4 > weights.len() { return 0 }
+
+    let r0 = p0 * 2.0 - 1.0
+    let r1 = p1 * 2.0 - 1.0
+    let r2 = p2 * 2.0 - 1.0
+    let r3 = p3 * 2.0 - 1.0
+
+    let x: [f32; 16] = [
+        r0, r1, r2, r3,
+        (r0 * freq).sin(), (r1 * freq).sin(), (r2 * freq).sin(), (r3 * freq).sin(),
+        (r0 * freq).cos(), (r1 * freq).cos(), (r2 * freq).cos(), (r3 * freq).cos(),
+        1.0, r0 * r1, r2 * r3, r0 * r3,
+    ]
+
+    let a: [f32; 24] = [0.0; 24]
+    for j in 0..g {
+        let z0: f32 = 0.0
+        let z1: f32 = 0.0
+        let z2: f32 = 0.0
+        let z3: f32 = 0.0
+        for i in 0..4u64 {
+            let vi = i * 4
+            for lane in 0..4u64 {
+                let v = x[vi + lane]
+                let w_off = base_f + (i * n + lane * g + j) * 4
+                z0 = z0 + v * weights[w_off]
+                z1 = z1 + v * weights[w_off + 1]
+                z2 = z2 + v * weights[w_off + 2]
+                z3 = z3 + v * weights[w_off + 3]
+            }
+        }
+        let oj = j * 4
+        a[oj] = if z0 > 0.0 { z0 } else { 0.0 }
+        a[oj + 1] = if z1 > 0.0 { z1 } else { 0.0 }
+        a[oj + 2] = if z2 > 0.0 { z2 } else { 0.0 }
+        a[oj + 3] = if z3 > 0.0 { z3 } else { 0.0 }
+    }
+
+    let body_vec4 = 16 * g
+    let film_vec4 = (16 + n) * g
+    let head_vec4 = (16 + n + 2) * g
+
+    let b = run_body_pass(weights, base_f, body_vec4, film_vec4, g, n, a, r3)
+    let c = run_body_pass(weights, base_f, body_vec4, film_vec4, g, n, b, -r3)
+
+    let o0: f32 = 0.0
+    let o1: f32 = 0.0
+    let o2: f32 = 0.0
+    for i in 0..g {
+        let vi = i * 4
+        for lane in 0..4u64 {
+            let v = c[vi + lane]
+            let w_off = base_f + (head_vec4 + i * 4 + lane) * 4
+            o0 = o0 + v * weights[w_off]
+            o1 = o1 + v * weights[w_off + 1]
+            o2 = o2 + v * weights[w_off + 2]
+        }
+    }
+    out[0] = o0
+    out[1] = o1
+    out[2] = o2
+    1
+}
+
+@export("eval_expert_blend")
+pub fn eval_expert_blend(
+    weights: [f32],
+    expert_bytes: u32,
+    exp_a: u32,
+    exp_b: u32,
+    blend: f32,
+    p0: f32,
+    p1: f32,
+    p2: f32,
+    p3: f32,
+    freq: f32,
+    mut out: [f32],
+) -> u32 {
+    if out.len() < 3 { return 0 }
+    let t = blend.clamp(0.0, 1.0)
+    if exp_a == exp_b || t <= 0.0 {
+        return eval_expert(weights, expert_bytes, exp_a, p0, p1, p2, p3, freq, mut out)
+    }
+    if t >= 1.0 {
+        return eval_expert(weights, expert_bytes, exp_b, p0, p1, p2, p3, freq, mut out)
+    }
+    let va: [f32; 3] = [0.0; 3]
+    let vb: [f32; 3] = [0.0; 3]
+    if eval_expert(weights, expert_bytes, exp_a, p0, p1, p2, p3, freq, mut va) == 0 { return 0 }
+    if eval_expert(weights, expert_bytes, exp_b, p0, p1, p2, p3, freq, mut vb) == 0 { return 0 }
+    let inv = 1.0 - t
+    out[0] = va[0] * inv + vb[0] * t
+    out[1] = va[1] * inv + vb[1] * t
+    out[2] = va[2] * inv + vb[2] * t
+    1
+}
+
+// ============================================================================
+// 4. Multi-scale floating origin, scale bands & uniform packing (`web/multiscale.js`)
+// ============================================================================
+
+const LOG10_2: f64 = 0.3010299956639812
+
+@export("split_f64")
+pub fn split_f64(v: f64, mut out: [f32]) -> u32 {
+    if out.len() < 2 { return 0 }
+    let hi = v.to_f32()
+    let lo = (v - hi.to_f64()).to_f32()
+    out[0] = hi
+    out[1] = lo
+    1
+}
+
+@export("quintic_smoothstep")
+pub fn quintic_smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let diff = edge1 - edge0
+    let span = if diff > 1e-6 { diff } else { 1e-6 }
+    let raw = (x - edge0) / span
+    let t = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+priv fn cubic_smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let diff = edge1 - edge0
+    let span = if diff > 1e-6 { diff } else { 1e-6 }
+    let raw = (x - edge0) / span
+    let t = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw }
+    t * t * (3.0 - 2.0 * t)
+}
+
+@export("ms_footprint_gate")
+pub fn ms_footprint_gate(footprint_m: f64, feature_freq: f64) -> f64 {
+    let fp = if footprint_m.is_finite() && footprint_m > 0.0 { footprint_m } else { 0.0 }
+    let fq = if feature_freq.is_finite() && feature_freq > 0.0 { feature_freq } else { 0.0 }
+    1.0 - cubic_smoothstep(0.35, 1.2, fp * fq)
+}
+
+@export("ms_footprint_roughness")
+pub fn ms_footprint_roughness(base_rough: f64, normal_var: f64, footprint_m: f64, feature_freq: f64) -> f64 {
+    let gate = ms_footprint_gate(footprint_m, feature_freq)
+    let r = if base_rough.is_finite() { base_rough.clamp(0.0, 1.0) } else { 0.0 }
+    let v = if normal_var.is_finite() && normal_var > 0.0 { normal_var } else { 0.0 }
+    let sq = (r * r + v * (1.0 - gate)).clamp(0.0, 1.0)
+    sq.sqrt()
+}
+
+@export("origin_sync")
+pub fn origin_sync(ox: f64, oy: f64, oz: f64, cx: f64, cy: f64, cz: f64, mut out_f32: [f32]) -> u32 {
+    if out_f32.len() < 9 { return 0 }
+    let hx = ox.to_f32()
+    let hy = oy.to_f32()
+    let hz = oz.to_f32()
+    out_f32[0] = hx
+    out_f32[1] = hy
+    out_f32[2] = hz
+    out_f32[3] = (ox - hx.to_f64()).to_f32()
+    out_f32[4] = (oy - hy.to_f64()).to_f32()
+    out_f32[5] = (oz - hz.to_f64()).to_f32()
+    out_f32[6] = (cx - ox).to_f32()
+    out_f32[7] = (cy - oy).to_f32()
+    out_f32[8] = (cz - oz).to_f32()
+    1
+}
+
+@export("origin_update")
+pub fn origin_update(mut orig_cam: [f64], threshold: f64, mut out_f32: [f32]) -> u32 {
+    if orig_cam.len() < 6 || out_f32.len() < 9 { return 0 }
+    let ox = orig_cam[0]
+    let oy = orig_cam[1]
+    let oz = orig_cam[2]
+    let cx = orig_cam[3]
+    let cy = orig_cam[4]
+    let cz = orig_cam[5]
+    let dx = cx - ox
+    let dy = cy - oy
+    let dz = cz - oz
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt()
+    let rebased: u32 = 0
+    if dist > threshold {
+        ox = cx
+        oy = cy
+        oz = cz
+        orig_cam[0] = ox
+        orig_cam[1] = oy
+        orig_cam[2] = oz
+        rebased = 1
+    }
+    let _ = origin_sync(ox, oy, oz, cx, cy, cz, mut out_f32)
+    rebased
+}
+
+@export("origin_world_to_local")
+pub fn origin_world_to_local(ox: f64, oy: f64, oz: f64, x: f64, y: f64, z: f64, mut out_f32: [f32]) -> u32 {
+    if out_f32.len() < 3 { return 0 }
+    out_f32[0] = (x - ox).to_f32()
+    out_f32[1] = (y - oy).to_f32()
+    out_f32[2] = (z - oz).to_f32()
+    1
+}
+
+@export("origin_local_to_world")
+pub fn origin_local_to_world(ox: f64, oy: f64, oz: f64, lx: f64, ly: f64, lz: f64, mut out_f64: [f64]) -> u32 {
+    if out_f64.len() < 3 { return 0 }
+    out_f64[0] = ox + lx
+    out_f64[1] = oy + ly
+    out_f64[2] = oz + lz
+    1
+}
+
+@export("compute_scale_bands_3")
+pub fn compute_scale_bands_3(
+    alt_in: f64,
+    dist_in: f64,
+    tr0: f64,
+    tr1: f64,
+    tr2: f64,
+    tr3: f64,
+    mut out: [f64],
+) -> u32 {
+    if out.len() < 5 { return 0 }
+    let alt = if alt_in.is_finite() { alt_in.abs() } else { 0.0 }
+    let dist = if dist_in.is_finite() { dist_in.abs() } else { alt }
+    let scale_m = alt.max(dist).max(1e-6)
+    let log10_scale = scale_m.log2() * LOG10_2
+
+    let t1 = quintic_smoothstep(tr0, tr1, log10_scale)
+    let t2 = quintic_smoothstep(tr2, tr3, log10_scale)
+    let micro = 1.0 - t1
+    let meso = t1 * (1.0 - t2)
+    let regional = t1 * t2
+
+    out[0] = micro
+    out[1] = meso
+    out[2] = regional
+    out[3] = scale_m
+    out[4] = log10_scale
+
+    if micro >= meso && micro >= regional { 0 } else if meso >= regional { 1 } else { 2 }
+}
+
+@export("compute_scale_bands_n")
+pub fn compute_scale_bands_n(
+    alt_in: f64,
+    dist_in: f64,
+    max_ms: [f64],
+    trans_decades: [f64],
+    mut out_w: [f64],
+    mut out_meta: [f64],
+) -> u32 {
+    let n = max_ms.len()
+    if n < 2 || trans_decades.len() < n - 1 || out_w.len() < n || out_meta.len() < 2 { return 0 }
+    let alt = if alt_in.is_finite() { alt_in.abs() } else { 0.0 }
+    let dist = if dist_in.is_finite() { dist_in.abs() } else { alt }
+    let scale_m = alt.max(dist).max(1e-6)
+    let log10_scale = scale_m.log2() * LOG10_2
+
+    let prefix: f64 = 1.0
+    for i in 0..(n - 1) {
+        let center = max_ms[i].max(1e-6).log10()
+        let half_span = trans_decades[i] * 0.5
+        let t = quintic_smoothstep(center - half_span, center + half_span, log10_scale)
+        out_w[i] = prefix * (1.0 - t)
+        prefix = prefix * t
+    }
+    out_w[n - 1] = prefix
+
+    let dom: u64 = 0
+    for i in 1..n {
+        if out_w[i] > out_w[dom] { dom = i }
+    }
+    out_meta[0] = scale_m
+    out_meta[1] = log10_scale
+    dom.to_u32()
+}
+
+@export("pack_multiscale_uniforms")
+pub fn pack_multiscale_uniforms(
+    mut out: [f32],
+    ox_hi: f32,
+    oy_hi: f32,
+    oz_hi: f32,
+    rebase_count: f32,
+    ox_lo: f32,
+    oy_lo: f32,
+    oz_lo: f32,
+    alt_m: f32,
+    w_micro: f32,
+    w_meso: f32,
+    w_regional: f32,
+    log10_scale: f32,
+    dist_m: f32,
+    scale_m: f32,
+    threshold_m: f32,
+    aux: f32,
+) -> u32 {
+    if out.len() < 16 { return 0 }
+    out[0] = ox_hi
+    out[1] = oy_hi
+    out[2] = oz_hi
+    out[3] = rebase_count
+    out[4] = ox_lo
+    out[5] = oy_lo
+    out[6] = oz_lo
+    out[7] = alt_m
+    out[8] = w_micro
+    out[9] = w_meso
+    out[10] = w_regional
+    out[11] = log10_scale
+    out[12] = dist_m
+    out[13] = scale_m
+    out[14] = threshold_m
+    out[15] = aux
+    1
+}
