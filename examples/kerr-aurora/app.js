@@ -1,6 +1,6 @@
-// Kerr Photon Ring + Lensed Volumetric Aurora (WebGPU + Relic Mode 2 INT8 Neural Field)
-// Kerr-Schild metric, camera tetrad, Page-Thorne disk profile, and Planck LUT adapted from
-// https://github.com/bcjordan/astro-sim (MIT License).
+// Planetary Polar Aurora & Kerr Photon Ring (WebGPU + Relic Mode 2 INT8 Neural Field)
+// Inspired by EarthOrbitRecipe, Kerr-Schild metric, camera tetrad, Page-Thorne disk profile,
+// and Planck LUT in https://github.com/bcjordan/astro-sim (MIT License).
 
 const WEIGHT_BYTES = 3848;
 const LUT_X = 64;
@@ -152,8 +152,7 @@ function norm3(v) {
   return [v[0] / l, v[1] / l, v[2] / l];
 }
 
-function cameraTetrad(pos, lookAt, a, rollRad = 0.0) {
-  const g = kerrSchildMetric(pos, -a);
+function orthonormalBasis(pos, lookAt, rollRad = 0.0) {
   const fwd = norm3([lookAt[0] - pos[0], lookAt[1] - pos[1], lookAt[2] - pos[2]]);
   let upRef = [0, 0, 1];
   if (Math.abs(fwd[2]) > 0.999) upRef = [0, 1, 0];
@@ -161,10 +160,16 @@ function cameraTetrad(pos, lookAt, a, rollRad = 0.0) {
   let up = cross3(right, fwd);
   const cr = Math.cos(rollRad);
   const sr = Math.sin(rollRad);
-  const rRot = [cr * right[0] + sr * up[0], cr * right[1] + sr * up[1], cr * right[2] + sr * up[2]];
-  const uRot = [cr * up[0] - sr * right[0], cr * up[1] - sr * right[1], cr * up[2] - sr * right[2]];
-  right = rRot;
-  up = uRot;
+  return {
+    fwd,
+    right: [cr * right[0] + sr * up[0], cr * right[1] + sr * up[1], cr * right[2] + sr * up[2]],
+    up: [cr * up[0] - sr * right[0], cr * up[1] - sr * right[1], cr * up[2] - sr * right[2]],
+  };
+}
+
+function cameraTetrad(pos, lookAt, a, rollRad = 0.0) {
+  const g = kerrSchildMetric(pos, -a);
+  const { fwd, right, up } = orthonormalBasis(pos, lookAt, rollRad);
 
   const basis = [[1.0 / Math.sqrt(-g[0][0]), 0.0, 0.0, 0.0]];
   for (const v of [fwd, right, up]) {
@@ -193,55 +198,69 @@ function cameraTetrad(pos, lookAt, a, rollRad = 0.0) {
 const canvas = document.querySelector('canvas');
 const statusEl = document.querySelector('output');
 const navEl = document.querySelector('nav');
+const btnPlanetary = document.getElementById('mode-planetary');
+const btnKerr = document.getElementById('mode-kerr');
 const btnSpin = document.getElementById('spin');
-const btnView = document.getElementById('view');
 
 const state = {
-  spin: 0.99,
-  targetSpin: 0.99,
-  rOut: 15.0,
-  diskThickness: 0.024,
-  opacity: 0.27,
-  gain: 3.15,
-  peakKelvin: 8400.0,
-  clump: 4.2,
-  time: 14.0,
-  period: 120.0,
-  farRadius: 140.0,
-  rAsymp: 24.0,
-  maxSteps: 84,
-  auroraGain: 1.42,
-  diskGain: 1.0,
-  // Camera spherical coordinates
-  distance: 35.5,
-  targetDistance: 35.5,
-  inclinationDeg: 81.0,
-  targetInclinationDeg: 81.0,
-  azimuthDeg: 14.0,
-  targetAzimuthDeg: 14.0,
-  rollDeg: -5.5,
-  fovDeg: 42.0,
-  lookAt: [0.0, 0.0, -0.2],
-  exposure: 1.05,
-  bloomStrength: 0.26,
-  bloomThreshold: 0.90,
-  viewMode: 'aurora', // 'aurora' | 'horizon'
+  mode: 'planetary', // 'planetary' | 'kerr'
+  time: 8.0,
+
+  // Mode 1: Planetary Polar Aurora (Earth from low orbit)
+  planet: {
+    distance: 10.8,
+    targetDistance: 10.8,
+    inclinationDeg: 55.0,
+    targetInclinationDeg: 55.0,
+    azimuthDeg: 24.0,
+    targetAzimuthDeg: 24.0,
+    rollDeg: -6.5,
+    fovDeg: 44.0,
+    auroraGain: 1.75,
+    earthRot: 0.42,
+    sunDir: norm3([-0.46, 0.82, -0.34]),
+    exposure: 1.15,
+    bloomStrength: 0.25,
+    bloomThreshold: 0.82,
+  },
+
+  // Mode 2: Pure Relativistic Kerr Photon Ring (zero aurora)
+  kerr: {
+    spin: 0.99,
+    targetSpin: 0.99,
+    rOut: 15.0,
+    diskThickness: 0.023,
+    opacity: 0.28,
+    gain: 3.35,
+    peakKelvin: 8500.0,
+    clump: 4.35,
+    period: 120.0,
+    farRadius: 140.0,
+    rAsymp: 24.0,
+    maxSteps: 86,
+    diskGain: 1.0,
+    distance: 28.0,
+    targetDistance: 28.0,
+    inclinationDeg: 82.5,
+    targetInclinationDeg: 82.5,
+    azimuthDeg: 14.0,
+    targetAzimuthDeg: 14.0,
+    rollDeg: -5.0,
+    fovDeg: 40.0,
+    lookAt: [0.0, 0.0, -0.15],
+    exposure: 1.08,
+    bloomStrength: 0.27,
+    bloomThreshold: 0.88,
+  },
 };
 
+if (query.get('mode') === 'kerr' || query.get('view') === 'horizon') {
+  state.mode = 'kerr';
+}
 if (query.has('spin')) {
   const s = Math.max(0.0, Math.min(0.998, parseFloat(query.get('spin')) || 0.99));
-  state.spin = s;
-  state.targetSpin = s;
-}
-if (query.get('view') === 'horizon') {
-  state.viewMode = 'horizon';
-  state.distance = 17.5;
-  state.targetDistance = 17.5;
-  state.inclinationDeg = 83.5;
-  state.targetInclinationDeg = 83.5;
-  state.azimuthDeg = -18.0;
-  state.targetAzimuthDeg = -18.0;
-  state.auroraGain = 1.25;
+  state.kerr.spin = s;
+  state.kerr.targetSpin = s;
 }
 
 function showStatus(msg) {
@@ -278,8 +297,9 @@ async function init() {
   ctx.configure({ device, format: canvasFormat, alphaMode: 'opaque' });
 
   // Fetch shaders and Relic Mode 2 INT8 neural weights in parallel
-  const [neuralSrc, geoSrc, optSrc, weightsBuf] = await Promise.all([
+  const [neuralSrc, earthSrc, geoSrc, optSrc, weightsBuf] = await Promise.all([
     fetch('kerr_aurora.wgsl', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('kerr_aurora.wgsl'); return r.text(); }),
+    fetch('earth_aurora.wgsl', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('earth_aurora.wgsl'); return r.text(); }),
     fetch('kerr_geodesic.wgsl', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('kerr_geodesic.wgsl'); return r.text(); }),
     fetch('optics_hdr.wgsl', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('optics_hdr.wgsl'); return r.text(); }),
     fetch('kerr_aurora.int8.bin', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('kerr_aurora.int8.bin'); return r.arrayBuffer(); }),
@@ -296,6 +316,7 @@ async function init() {
   }
 
   const neuralMod = device.createShaderModule({ code: neuralSrc, label: 'kerr_aurora_neural' });
+  const earthMod = device.createShaderModule({ code: earthSrc, label: 'earth_aurora' });
   const geoMod = device.createShaderModule({ code: geoSrc, label: 'kerr_geodesic' });
   const optMod = device.createShaderModule({ code: optSrc, label: 'optics_hdr' });
 
@@ -303,6 +324,10 @@ async function init() {
   const lutPipeline = device.createComputePipeline({
     layout: 'auto',
     compute: { module: neuralMod, entryPoint: 'bake_neural_lut' },
+  });
+  const planetaryPipeline = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module: earthMod, entryPoint: 'trace_planetary' },
   });
   const bakeDiscPipeline = device.createComputePipeline({
     layout: 'auto',
@@ -358,6 +383,11 @@ async function init() {
       { binding: 1, resource: { buffer: weightsGpu } },
       { binding: 2, resource: neuralLutView },
     ],
+  });
+
+  const earthUniformBuf = device.createBuffer({
+    size: 96, // 6 * 16 B
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
   const geoUniformBuf = device.createBuffer({
@@ -419,6 +449,7 @@ async function init() {
   let radTex = null;
   let bloomTexA = null;
   let bloomTexB = null;
+  let planetaryBG = null;
   let bakeDiscBG0 = null;
   let traceBG = null;
   let bakeDiscBG1 = null;
@@ -443,8 +474,8 @@ async function init() {
     canvas.width = w;
     canvas.height = h;
 
-    // Render geodesic field at crisp internal resolution capped for locked 60 FPS at 1080p+
-    const maxPixels = 896 * 504;
+    // Crisp internal resolution capped for locked 60 FPS at 1920x1080+
+    const maxPixels = 1024 * 576;
     const scale = w * h > maxPixels ? Math.sqrt(maxPixels / (w * h)) : 1.0;
     traceW = Math.max(160, Math.round(w * scale));
     traceH = Math.max(160, Math.round(h * scale));
@@ -476,6 +507,17 @@ async function init() {
     const viewA = bloomTexA.createView();
     const viewB = bloomTexB.createView();
 
+    planetaryBG = device.createBindGroup({
+      layout: planetaryPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: earthUniformBuf } },
+        { binding: 1, resource: { buffer: bbBuf } },
+        { binding: 2, resource: neuralLutView },
+        { binding: 3, resource: lutSamp },
+        { binding: 4, resource: radView },
+      ],
+    });
+
     traceBG = device.createBindGroup({
       layout: tracePipeline.getBindGroupLayout(0),
       entries: [
@@ -492,9 +534,7 @@ async function init() {
 
     bakeDiscBG0 = device.createBindGroup({
       layout: bakeDiscPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: geoUniformBuf } },
-      ],
+      entries: [{ binding: 0, resource: { buffer: geoUniformBuf } }],
     });
 
     bakeDiscBG1 = device.createBindGroup({
@@ -552,13 +592,13 @@ async function init() {
     });
   }
 
-  function writeOpticsUniform(buf, blurDx, blurDy) {
+  function writeOpticsUniform(buf, blurDx, blurDy, cfg) {
     const ab = new ArrayBuffer(64);
     const f = new Float32Array(ab);
     const u = new Uint32Array(ab);
-    f[0] = state.exposure;
-    f[1] = state.bloomStrength;
-    f[2] = state.bloomThreshold;
+    f[0] = cfg.exposure;
+    f[1] = cfg.bloomStrength;
+    f[2] = cfg.bloomThreshold;
     f[3] = 4.0;
     f[4] = blurDx;
     f[5] = blurDy;
@@ -568,7 +608,6 @@ async function init() {
     u[9] = traceH;
     u[10] = bloomW;
     u[11] = bloomH;
-    u[12] = 0; // bgra8unorm/rgba8unorm swapchain uses linear->sRGB or direct sRGB: set 1 for sRGB OETF
     u[12] = canvasFormat.endsWith('srgb') ? 0 : 1;
     device.queue.writeBuffer(buf, 0, ab);
   }
@@ -576,15 +615,15 @@ async function init() {
   function renderFrame() {
     resize();
 
-    const a = Math.max(0.0, Math.min(0.998, state.spin));
-    const rh = kerrHorizon(a);
-    const rin = kerrIsco(a);
-    const rout = state.rOut;
+    const kCfg = state.kerr;
+    const pCfg = state.planet;
+    const a = Math.max(0.0, Math.min(0.998, kCfg.spin));
 
+    // Bake Relic Mode 2 INT8 3D neural LUT (shared by both Planetary Aurora and Kerr Photon Ring)
     const needSpinRebuild = Math.abs(a - bakedSpin) > 1e-4;
     if (needSpinRebuild) {
       bakedSpin = a;
-      const heat = pageThorneHeatTable(a, rout, HEAT_N);
+      const heat = pageThorneHeatTable(a, kCfg.rOut, HEAT_N);
       device.queue.writeBuffer(heatBuf, 0, heat);
 
       const lutBuf = new ArrayBuffer(32);
@@ -597,64 +636,7 @@ async function init() {
       device.queue.writeBuffer(lutUniformBuf, 0, lutBuf);
     }
 
-    // Camera position from spherical orbit
-    const inc = (state.inclinationDeg * Math.PI) / 180.0;
-    const az = (state.azimuthDeg * Math.PI) / 180.0;
-    const roll = (state.rollDeg * Math.PI) / 180.0;
-    const eye = [
-      state.distance * Math.sin(inc) * Math.cos(az),
-      state.distance * Math.sin(inc) * Math.sin(az),
-      state.distance * Math.cos(inc),
-    ];
-    const tet = cameraTetrad(eye, state.lookAt, a, roll);
-
-    const sy = Math.tan(((state.fovDeg * 0.5) * Math.PI) / 180.0);
-    const sx = sy * (traceW / traceH);
-
-    // Pack Params uniform (192 B = 12 vec4)
-    const ab = new ArrayBuffer(192);
-    const f = new Float32Array(ab);
-    const u = new Uint32Array(ab);
-    f.set([eye[0], eye[1], eye[2], sx], 0);
-    f.set(tet.t, 4);
-    f.set(tet.r, 8);
-    f.set(tet.u, 12);
-    f.set(tet.f, 16);
-    f.set([sy, state.rAsymp, state.auroraGain, state.diskGain], 20);
-    f.set([a, rh, rin, rout], 24);
-    f.set([state.diskThickness, state.opacity, state.gain, state.peakKelvin], 28);
-    f.set([state.clump, state.time, state.period, state.farRadius], 32);
-
-    const lrMin = Math.log(Math.max(rin * 0.85, 1.0)) * 13.0 - 1.2;
-    const lrMax = Math.log(rout * 1.15) * 13.0 + 1.2;
-    f.set([lrMin, 1.0 / Math.max(lrMax - lrMin, 1.0), 1.0, 2.0], 36);
-
-    u[40] = traceW;
-    u[41] = traceH;
-    u[42] = state.maxSteps;
-    u[43] = 2; // bit1 = starfield enabled
-    u[44] = DISC_W;
-    u[45] = DISC_H;
-    u[46] = HEAT_N;
-    u[47] = 0;
-    device.queue.writeBuffer(geoUniformBuf, 0, ab);
-
-    writeOpticsUniform(optUniformExtract, 0.0, 0.0);
-    writeOpticsUniform(optUniformBlurH, 1.45, 0.0);
-    writeOpticsUniform(optUniformBlurV, 0.0, 1.45);
-    writeOpticsUniform(optUniformComp, 0.0, 0.0);
-
     const enc = device.createCommandEncoder();
-
-    if (!discBaked) {
-      discBaked = true;
-      const pass = enc.beginComputePass();
-      pass.setPipeline(bakeDiscPipeline);
-      pass.setBindGroup(0, bakeDiscBG0);
-      pass.setBindGroup(1, bakeDiscBG1);
-      pass.dispatchWorkgroups(Math.ceil(DISC_W / 16), Math.ceil(DISC_H / 16));
-      pass.end();
-    }
 
     if (needSpinRebuild) {
       const pass = enc.beginComputePass();
@@ -664,8 +646,112 @@ async function init() {
       pass.end();
     }
 
-    // 1. Kerr geodesic + volumetric aurora trace
-    {
+    const activeOpt = state.mode === 'planetary' ? pCfg : kCfg;
+    writeOpticsUniform(optUniformExtract, 0.0, 0.0, activeOpt);
+    writeOpticsUniform(optUniformBlurH, 1.45, 0.0, activeOpt);
+    writeOpticsUniform(optUniformBlurV, 0.0, 1.45, activeOpt);
+    writeOpticsUniform(optUniformComp, 0.0, 0.0, activeOpt);
+
+    if (state.mode === 'planetary') {
+      const inc = (pCfg.inclinationDeg * Math.PI) / 180.0;
+      const az = (pCfg.azimuthDeg * Math.PI) / 180.0;
+      const roll = (pCfg.rollDeg * Math.PI) / 180.0;
+      const eye = [
+        pCfg.distance * Math.sin(inc) * Math.cos(az),
+        pCfg.distance * Math.sin(inc) * Math.sin(az),
+        pCfg.distance * Math.cos(inc),
+      ];
+      // Frame the curved polar limb in the lower half of the viewport with tall aurora curtains above;
+      // smoothly center the globe when zoomed out, and pull back slightly on narrow portrait screens
+      const aspect = traceW / traceH;
+      const portraitPad = aspect < 1.0 ? Math.min(2.6, (1.0 - aspect) * 4.4) : 0.0;
+      const effDist = pCfg.distance + portraitPad;
+      const eyeEff = [
+        effDist * Math.sin(inc) * Math.cos(az),
+        effDist * Math.sin(inc) * Math.sin(az),
+        effDist * Math.cos(inc),
+      ];
+      const closeFactor = Math.max(0.0, Math.min(1.0, (15.5 - pCfg.distance) / 5.0));
+      const lookZ = 5.45 * closeFactor * (pCfg.inclinationDeg < 90 ? 1.0 : -1.0);
+      const { fwd, right, up } = orthonormalBasis(eyeEff, [0.0, 0.0, lookZ], roll);
+
+      const sy = Math.tan(((pCfg.fovDeg * 0.5) * Math.PI) / 180.0);
+      const sx = sy * aspect;
+
+      const ab = new ArrayBuffer(96);
+      const f = new Float32Array(ab);
+      const u = new Uint32Array(ab);
+      f.set([eyeEff[0], eyeEff[1], eyeEff[2], sx], 0);
+      f.set([right[0], right[1], right[2], sy], 4);
+      f.set([up[0], up[1], up[2], state.time], 8);
+      f.set([fwd[0], fwd[1], fwd[2], pCfg.auroraGain], 12);
+      f.set([pCfg.sunDir[0], pCfg.sunDir[1], pCfg.sunDir[2], pCfg.earthRot + state.time * 0.004], 16);
+      u[20] = traceW;
+      u[21] = traceH;
+      u[22] = 0;
+      u[23] = 0;
+      device.queue.writeBuffer(earthUniformBuf, 0, ab);
+
+      const pass = enc.beginComputePass();
+      pass.setPipeline(planetaryPipeline);
+      pass.setBindGroup(0, planetaryBG);
+      pass.dispatchWorkgroups(Math.ceil(traceW / 8), Math.ceil(traceH / 8));
+      pass.end();
+    } else {
+      const rh = kerrHorizon(a);
+      const rin = kerrIsco(a);
+      const rout = kCfg.rOut;
+
+      const inc = (kCfg.inclinationDeg * Math.PI) / 180.0;
+      const az = (kCfg.azimuthDeg * Math.PI) / 180.0;
+      const roll = (kCfg.rollDeg * Math.PI) / 180.0;
+      const eye = [
+        kCfg.distance * Math.sin(inc) * Math.cos(az),
+        kCfg.distance * Math.sin(inc) * Math.sin(az),
+        kCfg.distance * Math.cos(inc),
+      ];
+      const tet = cameraTetrad(eye, kCfg.lookAt, a, roll);
+
+      const sy = Math.tan(((kCfg.fovDeg * 0.5) * Math.PI) / 180.0);
+      const sx = sy * (traceW / traceH);
+
+      const ab = new ArrayBuffer(192);
+      const f = new Float32Array(ab);
+      const u = new Uint32Array(ab);
+      f.set([eye[0], eye[1], eye[2], sx], 0);
+      f.set(tet.t, 4);
+      f.set(tet.r, 8);
+      f.set(tet.u, 12);
+      f.set(tet.f, 16);
+      f.set([sy, kCfg.rAsymp, 0.0, kCfg.diskGain], 20); // aurora_gain strictly 0.0 in Kerr mode
+      f.set([a, rh, rin, rout], 24);
+      f.set([kCfg.diskThickness, kCfg.opacity, kCfg.gain, kCfg.peakKelvin], 28);
+      f.set([kCfg.clump, state.time, kCfg.period, kCfg.farRadius], 32);
+
+      const lrMin = Math.log(Math.max(rin * 0.85, 1.0)) * 13.0 - 1.2;
+      const lrMax = Math.log(rout * 1.15) * 13.0 + 1.2;
+      f.set([lrMin, 1.0 / Math.max(lrMax - lrMin, 1.0), 1.0, 2.0], 36);
+
+      u[40] = traceW;
+      u[41] = traceH;
+      u[42] = kCfg.maxSteps;
+      u[43] = 2; // starfield enabled
+      u[44] = DISC_W;
+      u[45] = DISC_H;
+      u[46] = HEAT_N;
+      u[47] = 0;
+      device.queue.writeBuffer(geoUniformBuf, 0, ab);
+
+      if (!discBaked) {
+        discBaked = true;
+        const pass = enc.beginComputePass();
+        pass.setPipeline(bakeDiscPipeline);
+        pass.setBindGroup(0, bakeDiscBG0);
+        pass.setBindGroup(1, bakeDiscBG1);
+        pass.dispatchWorkgroups(Math.ceil(DISC_W / 16), Math.ceil(DISC_H / 16));
+        pass.end();
+      }
+
       const pass = enc.beginComputePass();
       pass.setPipeline(tracePipeline);
       pass.setBindGroup(0, traceBG);
@@ -712,7 +798,7 @@ async function init() {
     device.queue.submit([enc.finish()]);
   }
 
-  // Interactive orbit + scroll zoom
+  // Interactive orbit + scroll zoom for active mode
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
@@ -731,8 +817,11 @@ async function init() {
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
-    state.targetAzimuthDeg -= dx * 0.28;
-    state.targetInclinationDeg = Math.max(18.0, Math.min(162.0, state.targetInclinationDeg - dy * 0.24));
+    const cam = state.mode === 'planetary' ? state.planet : state.kerr;
+    cam.targetAzimuthDeg -= dx * 0.28;
+    const minInc = state.mode === 'planetary' ? 14.0 : 18.0;
+    const maxInc = state.mode === 'planetary' ? 166.0 : 162.0;
+    cam.targetInclinationDeg = Math.max(minInc, Math.min(maxInc, cam.targetInclinationDeg - dy * 0.24));
   });
   const endDrag = () => { dragging = false; };
   canvas.addEventListener('pointerup', endDrag);
@@ -740,37 +829,36 @@ async function init() {
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
     userMoved = true;
-    state.targetDistance = Math.max(12.5, Math.min(52.0, state.targetDistance * (1.0 + e.deltaY * 0.001)));
+    const cam = state.mode === 'planetary' ? state.planet : state.kerr;
+    const minD = state.mode === 'planetary' ? 7.4 : 12.5;
+    const maxD = state.mode === 'planetary' ? 19.0 : 52.0;
+    cam.targetDistance = Math.max(minD, Math.min(maxD, cam.targetDistance * (1.0 + e.deltaY * 0.001)));
   }, { passive: false });
 
   // Bottom pill controls
   function syncButtons() {
-    btnSpin.textContent = state.targetSpin > 0.5 ? 'a = 0.99' : 'a = 0.0';
-    btnSpin.setAttribute('aria-pressed', state.targetSpin > 0.5 ? 'true' : 'false');
-    btnView.textContent = state.viewMode === 'aurora' ? 'Aurora' : 'Horizon';
-    btnView.setAttribute('aria-pressed', state.viewMode === 'horizon' ? 'true' : 'false');
+    const isPlanetary = state.mode === 'planetary';
+    btnPlanetary.setAttribute('aria-pressed', isPlanetary ? 'true' : 'false');
+    btnKerr.setAttribute('aria-pressed', isPlanetary ? 'false' : 'true');
+    btnSpin.hidden = isPlanetary;
+    btnSpin.textContent = state.kerr.targetSpin > 0.5 ? 'a = 0.99' : 'a = 0.0';
+    btnSpin.setAttribute('aria-pressed', state.kerr.targetSpin > 0.5 ? 'true' : 'false');
   }
 
-  btnSpin.addEventListener('click', () => {
-    state.targetSpin = state.targetSpin > 0.5 ? 0.0 : 0.99;
+  btnPlanetary.addEventListener('click', () => {
+    state.mode = 'planetary';
+    userMoved = false;
     syncButtons();
   });
 
-  btnView.addEventListener('click', () => {
+  btnKerr.addEventListener('click', () => {
+    state.mode = 'kerr';
     userMoved = false;
-    if (state.viewMode === 'aurora') {
-      state.viewMode = 'horizon';
-      state.targetDistance = 24.0;
-      state.targetInclinationDeg = 84.5;
-      state.targetAzimuthDeg = -20.0;
-      state.auroraGain = 1.15;
-    } else {
-      state.viewMode = 'aurora';
-      state.targetDistance = 35.5;
-      state.targetInclinationDeg = 81.0;
-      state.targetAzimuthDeg = 14.0;
-      state.auroraGain = 1.35;
-    }
+    syncButtons();
+  });
+
+  btnSpin.addEventListener('click', () => {
+    state.kerr.targetSpin = state.kerr.targetSpin > 0.5 ? 0.0 : 0.99;
     syncButtons();
   });
 
@@ -778,29 +866,44 @@ async function init() {
   hideStatus();
   if (!FIXED_MODE) navEl.hidden = false;
 
-  // Deterministic cinema / verification hook
+  // Deterministic cinema / verification hook:
+  // t = 0..2.5s showcases Planetary Aurora; t = 2.5..5.0s showcases pure Kerr Photon Ring.
   window.kerrAuroraFrame = (t) => {
-    state.time = 14.0 + t * 2.8;
-    if (state.viewMode === 'horizon') {
-      state.azimuthDeg = -20.0 + t * 8.0;
-      state.inclinationDeg = 84.5 - 2.0 * Math.sin(t * 0.45);
-      state.distance = 24.0;
+    if (t < 2.5) {
+      state.mode = 'planetary';
+      state.time = 8.0 + t * 2.4;
+      state.planet.azimuthDeg = 20.0 + t * 10.0;
+      state.planet.inclinationDeg = 55.0 - 2.0 * Math.sin(t * 0.8);
+      state.planet.distance = 10.8;
     } else {
-      state.azimuthDeg = 14.0 + t * 6.5;
-      state.inclinationDeg = 81.0 + 2.5 * Math.sin(t * 0.35);
-      state.distance = 35.5;
+      const tk = t - 2.5;
+      state.mode = 'kerr';
+      state.time = 14.0 + tk * 2.8;
+      state.kerr.spin = 0.99;
+      state.kerr.targetSpin = 0.99;
+      state.kerr.azimuthDeg = 12.0 + tk * 11.0;
+      state.kerr.inclinationDeg = 82.5 - 2.0 * Math.sin(tk * 0.7);
+      state.kerr.distance = 28.0;
     }
+    syncButtons();
     renderFrame();
   };
 
-  // Expose minimal state setter for automated multi-angle verification
+  // Expose minimal state setter for automated verification
   window.__kerrAurora = {
-    setPose({ spin, distance, inclinationDeg, azimuthDeg, auroraGain, time } = {}) {
-      if (spin !== undefined) { state.spin = spin; state.targetSpin = spin; }
-      if (distance !== undefined) { state.distance = distance; state.targetDistance = distance; }
-      if (inclinationDeg !== undefined) { state.inclinationDeg = inclinationDeg; state.targetInclinationDeg = inclinationDeg; }
-      if (azimuthDeg !== undefined) { state.azimuthDeg = azimuthDeg; state.targetAzimuthDeg = azimuthDeg; }
-      if (auroraGain !== undefined) { state.auroraGain = auroraGain; }
+    setMode(mode) {
+      state.mode = mode === 'kerr' ? 'kerr' : 'planetary';
+      syncButtons();
+      renderFrame();
+    },
+    setPose({ mode, spin, distance, inclinationDeg, azimuthDeg, auroraGain, time } = {}) {
+      if (mode === 'kerr' || mode === 'planetary') state.mode = mode;
+      const cam = state.mode === 'planetary' ? state.planet : state.kerr;
+      if (spin !== undefined) { state.kerr.spin = spin; state.kerr.targetSpin = spin; }
+      if (distance !== undefined) { cam.distance = distance; cam.targetDistance = distance; }
+      if (inclinationDeg !== undefined) { cam.inclinationDeg = inclinationDeg; cam.targetInclinationDeg = inclinationDeg; }
+      if (azimuthDeg !== undefined) { cam.azimuthDeg = azimuthDeg; cam.targetAzimuthDeg = azimuthDeg; }
+      if (auroraGain !== undefined && state.mode === 'planetary') { state.planet.auroraGain = auroraGain; }
       if (time !== undefined) { state.time = time; }
       syncButtons();
       renderFrame();
@@ -808,7 +911,7 @@ async function init() {
     renderFrame,
     device,
     get info() {
-      return { width, height, traceW, traceH, weightBytes: WEIGHT_BYTES };
+      return { mode: state.mode, width, height, traceW, traceH, weightBytes: WEIGHT_BYTES };
     },
   };
 
@@ -825,15 +928,16 @@ async function init() {
     const dt = Math.min((now - lastTs) * 0.001, 0.05);
     lastTs = now;
 
-    state.time += dt * 2.6;
+    state.time += dt * 2.4;
+    const cam = state.mode === 'planetary' ? state.planet : state.kerr;
     if (!userMoved && !dragging) {
-      state.targetAzimuthDeg += dt * 3.2;
+      cam.targetAzimuthDeg += dt * (state.mode === 'planetary' ? 2.2 : 3.2);
     }
     const k = 1.0 - Math.exp(-dt * 6.5);
-    state.spin += (state.targetSpin - state.spin) * k;
-    state.distance += (state.targetDistance - state.distance) * k;
-    state.inclinationDeg += (state.targetInclinationDeg - state.inclinationDeg) * k;
-    state.azimuthDeg += (state.targetAzimuthDeg - state.azimuthDeg) * k;
+    state.kerr.spin += (state.kerr.targetSpin - state.kerr.spin) * k;
+    cam.distance += (cam.targetDistance - cam.distance) * k;
+    cam.inclinationDeg += (cam.targetInclinationDeg - cam.inclinationDeg) * k;
+    cam.azimuthDeg += (cam.targetAzimuthDeg - cam.azimuthDeg) * k;
 
     renderFrame();
     rafId = requestAnimationFrame(tick);

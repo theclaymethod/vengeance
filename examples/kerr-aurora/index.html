@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Kerr Aurora · Relic</title>
+<title>Planetary Aurora &amp; Kerr Photon Ring · Relic</title>
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -45,7 +45,7 @@
     left: 50%;
     bottom: max(18px, env(safe-area-inset-bottom));
     transform: translateX(-50%);
-    max-width: calc(100vw - 24px);
+    max-width: calc(100vw - 20px);
     padding: 5px;
     border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.16);
@@ -64,7 +64,7 @@
     border: 0;
     border-radius: 999px;
     min-height: 44px;
-    padding: 0 20px;
+    padding: 0 18px;
     background: rgba(255, 255, 255, 0.08);
     color: #eef4fa;
     font: inherit;
@@ -73,8 +73,9 @@
     white-space: nowrap;
     transition: background 140ms ease, transform 110ms ease;
   }
+  button[hidden] { display: none; }
   button[aria-pressed="true"] {
-    background: rgba(88, 224, 168, 0.22);
+    background: rgba(88, 224, 168, 0.24);
     color: #ecfff7;
   }
   @media (hover: hover) {
@@ -99,16 +100,17 @@
   @media (max-width: 560px) {
     a.credit { display: none; }
   }
-  @media (max-width: 380px) {
-    nav { padding: 4px; border-radius: 26px; }
-    button { padding: 0 15px; font-size: 14px; }
+  @media (max-width: 440px) {
+    nav { padding: 4px; border-radius: 24px; gap: 4px; }
+    button { min-height: 40px; padding: 0 13px; font-size: 13px; }
   }
 </style>
-<canvas aria-label="Kerr black hole photon ring and gravitationally lensed volumetric aurora. Drag to orbit, scroll to zoom."></canvas>
+<canvas aria-label="Interactive WebGPU viewer switching between Earth polar aurora from low orbit and a relativistic Kerr black hole photon ring. Drag to orbit, scroll to zoom."></canvas>
 <output>Loading WebGPU…</output>
 <nav hidden>
-  <button id="spin" type="button" aria-pressed="true">a = 0.99</button>
-  <button id="view" type="button" aria-pressed="false">Aurora</button>
+  <button id="mode-planetary" type="button" aria-pressed="true">Planetary Aurora</button>
+  <button id="mode-kerr" type="button" aria-pressed="false">Kerr Photon Ring</button>
+  <button id="spin" type="button" aria-pressed="true" hidden>a = 0.99</button>
 </nav>
 <a class="credit" href="https://github.com/bcjordan/astro-sim" target="_blank" rel="noopener">Inspired by @bcjordan/astro-sim</a>
 <script type="module" src="../../web/nav.js"></script>
