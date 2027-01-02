@@ -205,14 +205,14 @@ const RING = array<vec2i, 6>(vec2i(1, 0), vec2i(1, 1), vec2i(0, 1), vec2i(-1, 0)
 @group(0) @binding(2) var<storage, read> before: array<Motion>;
 @group(0) @binding(3) var<storage, read_write> gusts: array<vec4f>;
 @group(0) @binding(4) var grain: texture_3d<f32>;
-@group(0) @binding(5) var tile: sampler;
+@group(0) @binding(5) var grainSampler: sampler;
 
 // Eddies ride the mean flow. Stone slows the lowest half metre, and cloth heaped on it shelters itself.
 @compute @workgroup_size(64) fn stir(@builtin(global_invocation_id) g: vec3u) {
   if (i32(g.x) >= COUNT) { return; }
   let k = knots[g.x]; let p = k.p + before[g.x].u;
-  let broad = textureSampleLevel(grain, tile, (p * 1.5 - air.drift * 1.5) / 64.0, 0.0).xyz - 0.5;
-  let small = textureSampleLevel(grain, tile, (p * 5.0 - air.drift * 5.0) / 64.0 + 0.37, 0.0).xyz - 0.5;
+  let broad = textureSampleLevel(grain, grainSampler, (p * 1.5 - air.drift * 1.5) / 64.0, 0.0).xyz - 0.5;
+  let small = textureSampleLevel(grain, grainSampler, (p * 5.0 - air.drift * 5.0) / 64.0 + 0.37, 0.0).xyz - 0.5;
   let calm = mix(0.35, 1.0, smoothstep(-0.05, 0.5, p.z)) * (1.0 - select(0.25, 0.72, i32(g.x) >= SPLIT) * k.lie);
   gusts[g.x] = vec4f((air.flow + air.speed * (broad * vec3f(2.0, 2.4, 1.2) + small * 1.5)) * calm, 0.0);
 }
@@ -304,7 +304,7 @@ fn eye(k: f32) -> mat3x3f { return mat3x3f(k, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, k
 // is felt at the pin in the same step. ----
 
 @group(0) @binding(5) var<storage, read_write> line: array<vec4f>;
-@group(0) @binding(6) var<storage, read_write> pull: array<f32>;
+@group(0) @binding(6) var<storage, read_write> reelPull: array<f32>;
 
 @compute @workgroup_size(1) fn reel(@builtin(workgroup_id) g: vec3u) {
   let silk = i32(g.x) >= GOWN.x;
@@ -328,7 +328,7 @@ fn eye(k: f32) -> mat3x3f { return mat3x3f(k, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, k
       let pivot = free + loose + 0.12 - side * above.w * side;
       now.w = 1.0 / pivot; t = (over - side * carried) * now.w; on = 1.0;
     }
-    line[i] = now; pull[i] = t;
+    line[i] = now; reelPull[i] = t;
     above = now; carried = t; gripped = on; p = q; free = loose;
   }
   // A little give in the thread and three quarters of each correction keep links at their limit from taking turns.
@@ -337,7 +337,7 @@ fn eye(k: f32) -> mat3x3f { return mat3x3f(k, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, k
     let i = first + r * wide;
     let n = line[i];
     let w = select(1.0, 0.0, knots[i + wide].held > 1.5);
-    let t = select(0.0, max(pull[i] + n.w * w * dot(n.xyz, under) * below, 0.0), n.w > 0.0);
+    let t = select(0.0, max(reelPull[i] + n.w * w * dot(n.xyz, under) * below, 0.0), n.w > 0.0);
     after[i + wide].u += 0.75 * w * (under * below - n.xyz * t);
     below = t; under = n.xyz;
   }
@@ -525,13 +525,13 @@ fn gate(open: bool) {
   gate(bad > 0u);
 }
 
-@group(0) @binding(0) var<storage, read_write> start: array<vec4f>;
+@group(0) @binding(0) var<storage, read_write> commitStart: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> result: array<Motion>;
 @compute @workgroup_size(64) fn commit(@builtin(global_invocation_id) g: vec3u) {
   if (i32(g.x) >= COUNT) { return; }
   result[g.x].u = stride[g.x].xyz;
   result[g.x].v *= kept[g.x].x;
-  start[g.x] = stride[g.x];
+  commitStart[g.x] = stride[g.x];
 }
 
 // ---- Carry the motion to the full drape with a cubic B-spline. ----

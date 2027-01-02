@@ -16,7 +16,7 @@ struct Glow { key: vec4f, rest: vec4f }
 @group(0) @binding(4) var compare: sampler_comparison;
 @group(0) @binding(5) var grain: texture_3d<f32>;
 @group(0) @binding(6) var tile: sampler;
-@group(0) @binding(7) var<storage, read> bounce: array<f32>;
+@group(0) @binding(7) var<storage, read> bounceLight: array<f32>;
 @group(0) @binding(8) var ground: texture_2d<f32>;
 @group(0) @binding(9) var linear: sampler;
 @group(0) @binding(10) var mirrorMap: texture_2d<f32>;
@@ -216,7 +216,7 @@ fn bounced(i: u32, side: u32) -> f32 {
   let u = select(min(x, vec2u(cols - 1u)), x % cols, sheet.wrap == 1u);
   let v = min(vec2u(b.y, b.y + 1u), vec2u(rows - 1u)) * cols;
   let at = sheet.probes + side * cols * rows;
-  return mix(mix(bounce[at + v.x + u.x], bounce[at + v.x + u.y], f.x), mix(bounce[at + v.y + u.x], bounce[at + v.y + u.y], f.x), f.y);
+  return mix(mix(bounceLight[at + v.x + u.x], bounceLight[at + v.x + u.y], f.x), mix(bounceLight[at + v.y + u.x], bounceLight[at + v.y + u.y], f.x), f.y);
 }
 fn turning(a: Vertex, b: Vertex) -> f32 { return length(b.n - a.n) / max(length(b.p - a.p), 0.002); }
 @vertex fn drape(@builtin(vertex_index) i: u32) -> Drape {
