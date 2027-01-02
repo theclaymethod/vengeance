@@ -4,7 +4,7 @@
       "id": "forest-trail",
       "title": "Relic × Aether Forest Trail",
       "tier": "showcase",
-      "summary": "Drive a little truck through autumn mud and puddles, carving ruts as you go.",
+      "summary": "Drive a 4×4 through wet autumn clay—then shrink down to a 1/10 macro RC crawler with shallow tilt-shift bokeh.",
       "alt": "A slate-teal 4WD wagon with a loaded roof rack follows muddy ruts through a misty autumn forest.",
       "thumb": "./examples/thumbs/forest-trail.webp",
       "embed": "./examples/forest-trail/",
@@ -16,6 +16,63 @@
           "url": "https://foresttrail.pages.dev/"
         }
       ]
+    },
+    {
+      "id": "low-orbit",
+      "title": "Low Orbit",
+      "tier": "showcase",
+      "summary": "Race six orbital karts across a translucent rainbow glass deck above Earth’s nightside beneath a 2 KB neural aurora sky.",
+      "alt": "Astronaut karts race along a glowing rainbow glass track above Earth's city lights and green aurorae.",
+      "thumb": "./examples/thumbs/low-orbit.webp",
+      "embed": "./examples/low-orbit/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/low-orbit",
+      "credits": [
+        {
+          "before": "Adapted from ",
+          "name": "Low Orbit by anstap (MIT)",
+          "url": "https://github.com/anstap/low-orbit"
+        }
+      ]
+    },
+    {
+      "id": "rainforest-ravine",
+      "title": "Rainforest Ravine",
+      "tier": "showcase",
+      "summary": "Drift through a mist-filled waterfall ravine lit by a neural global-illumination field and live volumetric spray.",
+      "alt": "A sunlit emerald waterfall cascades down mossy canyon cliffs into a misty rainforest river.",
+      "thumb": "./examples/thumbs/rainforest-ravine.webp",
+      "embed": "./examples/rainforest-ravine/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/rainforest-ravine"
+    },
+    {
+      "id": "breaking-surf",
+      "title": "Breaking Surf",
+      "tier": "showcase",
+      "summary": "Ride inside a hollow golden-hour wave as a 4.9 KB neural FLIP field curls the lip and births translucent foam.",
+      "alt": "View from inside a curling turquoise ocean barrel backlit by golden sunlight and white spray.",
+      "thumb": "./examples/thumbs/breaking-surf.webp",
+      "embed": "./examples/breaking-surf/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/breaking-surf"
+    },
+    {
+      "id": "wet-dog",
+      "title": "Wet Dog Shake",
+      "tier": "showcase",
+      "summary": "One shake, and soaked blue-merle curls explode dry in a backlit halo of water driven by a 3.8 KB neural fur field.",
+      "alt": "A fluffy blue-merle Bernedoodle in a plaid bandana shakes off rain with floppy ears flying and water droplets bursting outward.",
+      "thumb": "./examples/thumbs/wet-dog.webp",
+      "embed": "./examples/wet-dog/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/wet-dog"
+    },
+    {
+      "id": "dune-collapse",
+      "title": "Dune Collapse",
+      "tier": "showcase",
+      "summary": "One footstep brings down the ridge—a 2.4 KB neural granular-MPM field drives the sand avalanche and backlit grain spray.",
+      "alt": "A golden desert dune crest collapses into a cascading sand avalanche under low raking sunlight.",
+      "thumb": "./examples/thumbs/dune-collapse.webp",
+      "embed": "./examples/dune-collapse/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/dune-collapse"
     },
     {
       "id": "origami",

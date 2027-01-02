@@ -9,14 +9,19 @@
   window.cancelAnimationFrame = key => queue.delete(key)
   const $ = s => document.querySelector(s)
   const ready = {
-    cascade: () => window.scene, 'spectral-glass': () => window.scene,
-    'forest-trail': () => window.forestFrame, maverick: () => window.ready, 'maverick-rear': () => window.ready,
+    'breaking-surf': () => window.surfFrame,
+    cascade: () => window.scene, 'dune-collapse': () => window.duneFrame,
+    'spectral-glass': () => window.scene,
+    'forest-trail': () => window.forestFrame, 'low-orbit': () => window.lowOrbitFrame,
+    maverick: () => window.ready, 'maverick-rear': () => window.ready,
     origami: () => $('input')?.oninput && queue.size, pool: () => [...queue.values()].some(fn => fn.name === 'run'),
+    'rainforest-ravine': () => window.rainforestFrame,
     relief: () => $('#size')?.textContent, 'sdf-singularity': () => window.race,
     'slop-city': () => window.drive, collapse: () => window.drive, swing: () => window.drive, wingsuit: () => window.drive, 'wingsuit-collapse': () => window.drive,
     statue: () => window.__ready, 'the-relay': () => window.__RELAY_CONTROL__,
     tide: () => $('button')?.onclick && queue.size, asphalt: () => $('#replay')?.onclick && queue.size,
-    'velvet-silk': () => window.velvet && $('output').hidden, 'wormhole-tokyo': () => window.pose,
+    'velvet-silk': () => window.velvet && $('output').hidden, 'wet-dog': () => window.dogFrame,
+    'wormhole-tokyo': () => window.pose,
   }
   const waitForScene = () => ready[shot]() ? schedule(draw) : setTimeout(waitForScene, 20)
   addEventListener('DOMContentLoaded', waitForScene)
@@ -24,7 +29,12 @@
     const t = frame / 60, u = frame / (frames - 1), ease = .5 - .5 * Math.cos(Math.PI * u), canvas = $('canvas')
     switch (shot) {
       case 'asphalt': if (!frame) { $('#dolly').checked = true; $('#replay').click() } break
+      case 'breaking-surf': surfFrame(t); break
       case 'cascade': scene.draw(t); break
+      case 'dune-collapse': duneFrame(t); break
+      case 'low-orbit': lowOrbitFrame(t); break
+      case 'rainforest-ravine': rainforestFrame(t); break
+      case 'wet-dog': dogFrame(t); break
       case 'spectral-glass': canvas.onpointermove({clientY: innerHeight * (.5 + .18 * Math.sin(t))}); scene.draw(t); break
       case 'forest-trail': forestFrame(t); break
       case 'maverick': case 'maverick-rear':
