@@ -4,7 +4,7 @@
 
 geo   writes dog_mesh.bin and dog_locks.bin next to this file.
 maps  writes the coat and flow+AO bakes. Independent of geo, so both can run at once.
-ref   renders .scratch/wet-dog-ref2/blender_ref.png with Cycles hair from the same lock data.
+ref   renders .scratch/wet-dog-ref4/blender_ref.png with Cycles hair from the same lock data.
 face  renders a portrait of the same scene.
 """
 
@@ -26,7 +26,7 @@ from mathutils.kdtree import KDTree
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-SCRATCH = ROOT / ".scratch" / "wet-dog-ref2"
+SCRATCH = ROOT / ".scratch" / "wet-dog-ref4"
 sys.path.insert(0, str(HERE))
 
 import dog_groom as G  # noqa: E402
@@ -87,16 +87,27 @@ def positions(ob):
     return to_app(v.reshape(-1, 3))
 
 
-def sculpt_body(grid):
-    ob = volume_mesh("body", grid, S.CELL, S.LO)
+def on_flap(ob):
+    v = np.zeros(len(ob.data.vertices), np.float32)
+    if "flap" in ob.data.attributes:
+        ob.data.attributes["flap"].data.foreach_get("value", v)
+    return v > 0.5
+
+
+def sculpt_body(skin, flaps):
+    ob, ears = volume_mesh("body", skin, S.CELL, S.LO), volume_mesh("ears", flaps, S.CELL, S.LO)
+    for part, flap in ((ob, 0.0), (ears, 1.0)):
+        part.data.attributes.new("flap", "FLOAT", "POINT").data.foreach_set("value", np.full(len(part.data.vertices), flap, np.float32))
     activate(ob)
+    ears.select_set(True)
+    bpy.ops.object.join()
     smooth = ob.modifiers.new("relax", "CORRECTIVE_SMOOTH")
     smooth.iterations, smooth.factor, smooth.use_only_smooth = 3, 0.5, True
     bpy.ops.object.modifier_apply(modifier="relax")
     p = positions(ob)
     face = G.smoothstep(0.42, 0.47, S.to_head(S.folded(p))[:, 2]) * (p[:, 1] > 0.55)
     paws = G.smoothstep(0.06, 0.03, p[:, 1])
-    r = G.rig(p)
+    r = G.rig(p, on_flap(ob))
     thin = np.maximum(r["is_ear"], r["is_tail"]).astype(float)
     group = ob.vertex_groups.new(name="coarse")
     keep = np.round(np.clip(1 - 0.85 * face - 0.5 * paws - 0.8 * thin, 0.05, 1) * 10).astype(int)
@@ -143,6 +154,23 @@ def sphere_patch(center, radius, fwd, lat0, lat1, nu, nv):
             k = j * (nu + 1) + i
             f += [(k, k + nu + 1, k + 1), (k + 1, k + nu + 1, k + nu + 2)]
     return v, f, np.stack([(t / np.pi).ravel(), (a / (2 * np.pi)).ravel()], -1)
+
+
+def eyelid(center, fwd, side, nu=48, nv=9):
+    """Almond ring from the lid margin out to the socket. uv = (ring, azimuth); scene.wgsl re-poses it to blink."""
+    fwd = fwd / np.linalg.norm(fwd)
+    out = np.cross([0, 1, 0], fwd) * side
+    out /= np.linalg.norm(out)
+    ring, a = np.meshgrid(np.linspace(0, 1, nv + 1), np.linspace(0, 2 * np.pi, nu + 1), indexing="ij")
+    r = (0.0092 + 0.0068 * ring) * S.HEAD_SCALE
+    local = np.stack([r * np.cos(a), r * np.sin(a) * 0.8, 0.0075 * S.HEAD_SCALE + 0 * r], -1).reshape(-1, 3)
+    v = center + local @ np.stack([out, np.cross(fwd, out) * side, fwd])
+    f = []
+    for j in range(nv):
+        for i in range(nu):
+            k = j * (nu + 1) + i
+            f += [(k, k + nu + 1, k + 1), (k + 1, k + nu + 1, k + nu + 2)]
+    return v, f, np.stack([ring.ravel(), (a / (2 * np.pi)).ravel()], -1)
 
 
 def sew_bandana(field):
@@ -222,7 +250,7 @@ def mesh_arrays(ob):
     st = st.reshape(-1, 2)
     key = np.concatenate([vi[:, None], np.round(st * 1e5).astype(np.int64)], 1)
     _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    return positions(ob)[vi[first]], to_app(nrm.reshape(-1, 3))[vi[first]], st[first], inv.reshape(-1)[tri]
+    return positions(ob)[vi[first]], to_app(nrm.reshape(-1, 3))[vi[first]], st[first], inv.reshape(-1)[tri], on_flap(ob)[vi[first]]
 
 
 def scatter_roots(ob):
@@ -244,19 +272,21 @@ def scatter_roots(ob):
     pts = (p[tri] * w[..., None]).sum(1)
     n = (nrm[tri] * w[..., None]).sum(1)
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
-    r = G.rig(pts)
+    flap = on_flap(ob)[tri[:, 0]]
+    r = G.rig(pts, flap)
     h = S.to_head(S.folded(pts))
     eye = (h - S.HEAD_EYE) @ S.basis(S.EYE_FWD).T
-    clear_eye = (np.hypot((eye[:, 0] + 0.0015) / 0.0182, eye[:, 1] / 0.0142) > 1) | (eye[:, 2] < -0.002)
+    clear_eye = (np.hypot(eye[:, 0] / 0.0130, (eye[:, 1] + 0.0008) / 0.0098) > 1) | (eye[:, 2] < -0.002)
     nose = (pts - S.NOSE) / (np.array([0.0215, 0.0165, 0.0190]) * S.NOSE_SCALE)
     clear_nose = np.linalg.norm(nose, axis=-1) > 1
     lip = S.lip_line(h) > 0.0030
     sole = (pts[:, 1] > 0.004) & (n[:, 1] > -0.75) | (pts[:, 1] > 0.06)
-    ok = clear_eye & clear_nose & lip & sole & (G.lip_spot(pts) < 0.3)
-    pts, n = pts[ok], n[ok]
+    buried = np.where(flap, S.skin_sdf(pts), 1.0) < -0.001
+    ok = ~buried & clear_eye & clear_nose & lip & sole & (G.lip_spot(pts) < 0.3)
+    pts, n, flap = pts[ok], n[ok], flap[ok]
     gap = G.spacing(pts, {k: v[ok] for k, v in r.items()})
     cell = np.floor(pts / (gap * 0.55)[:, None]).astype(np.int64)
-    _, first = np.unique(np.concatenate([cell, np.round(gap * 1e4).astype(np.int64)[:, None]], 1), axis=0, return_index=True)
+    _, first = np.unique(np.concatenate([cell, np.round(gap * 1e4).astype(np.int64)[:, None], flap[:, None]], 1), axis=0, return_index=True)
     first = rng.permutation(first)
     kd = KDTree(len(first))
     for i, q in enumerate(pts[first]):
@@ -266,10 +296,10 @@ def scatter_roots(ob):
     for i, j in enumerate(first):
         if alive[i]:
             for _, k, _ in kd.find_range(pts[j], gap[j] * 0.92):
-                if k > i:
+                if k > i and flap[first[k]] == flap[j]:
                     alive[k] = False
     keep = first[alive]
-    return pts[keep], n[keep], gap[keep]
+    return pts[keep], n[keep], gap[keep], flap[keep]
 
 
 def sky_exposure(ob, p, n, rays=40, reach=0.45):
@@ -374,8 +404,8 @@ def u8(v):
 def pack_mesh(parts):
     """u32 header [DOG1, parts, vertices, indices, (first index, count, base vertex) x parts]; 24-byte vertices; u16 indices."""
     verts, idx, ranges, base = [], [], [], 0
-    for p, n, uv, tri in parts:
-        r = G.rig(p)
+    for p, n, uv, tri, flap in parts:
+        r = G.rig(p, flap)
         rec = np.zeros(len(p), dtype=[("p", "<u2", 4), ("n", "i1", 4), ("uv", "<f2", 2), ("w", "u1", 4), ("s", "u1", 4)])
         rec["p"][:, :3] = np.round(np.clip((p - S.LO) / (S.HI - S.LO), 0, 1) * 65535)
         rec["n"][:, :3] = np.round(n * 127)
@@ -396,7 +426,7 @@ def pack_mesh(parts):
 def pack_locks(L):
     """u32 header [LOCK, count, guide points, 0]; u16 root[3]; i16 guide offsets[3 x 7]; u8 meta[16]."""
     N = len(L["root"])
-    r = G.rig(L["root"])
+    r = G.rig(L["root"], L["flap"])
     side = np.sign(L["root"][:, 0])
     root = np.round(np.clip((L["root"] - S.LO) / (S.HI - S.LO), 0, 1) * 65535).astype("<u2")
     off = np.round(np.clip((L["guides"][:, 1:] - L["guides"][:, :1]) / GUIDE_SCALE, -1, 1) * 32767).astype("<i2")
@@ -589,17 +619,16 @@ def main():
         d.use = d.type == "METAL"
     sc.cycles.device = "GPU"
 
-    grid = S.sample_grid()
-    field = S.Field(grid)
-    log("volume", grid.shape)
-    body, nose = sculpt_body(grid), sculpt_nose()
-    bandana = sew_bandana(field)
+    skin, flaps = S.sample_grid(S.skin_sdf), S.sample_grid(S.flap_sdf)
+    log("volume", skin.shape)
+    body, nose = sculpt_body(skin, flaps), sculpt_nose()
+    bandana = sew_bandana(S.Field(S.smin(skin, flaps, 0.008)))
     eyes, lids = [], []
-    for side, iris in ((-1, G.srgb(126, 72, 38)), (1, G.srgb(150, 142, 104))):
+    for side, iris in ((-1, G.srgb(142, 84, 42)), (1, G.srgb(150, 166, 178))):
         c, f = S.EYE * np.array([side, 1, 1]), S.EYE_FWD * np.array([side, 1, 1])
         v, t, uv = sphere_patch(c, S.EYE_R, f, 0.0, 1.9, 48, 30)
         eyes.append((add_mesh("eye", v, t, uv), iris))
-        v, t, uv = sphere_patch(c, S.EYE_R + 0.0012, np.array([0.0, 1.0, 0.0]), 0.0, 1.72, 36, 12)
+        v, t, uv = eyelid(c, f, side)
         lids.append(add_mesh("lid", v, t, uv))
         lids[-1].hide_render = True
 
@@ -608,7 +637,7 @@ def main():
     if not {"geo", "ref", "face"} & set(ARGS):
         return
 
-    root, normal, gap = scatter_roots(body)
+    root, normal, gap, flap = scatter_roots(body)
     log(len(root), "locks")
     cloth = positions(bandana)
     used = np.zeros(len(cloth), bool)
@@ -621,12 +650,12 @@ def main():
     def under_cloth(p):
         return G.smoothstep(0.0265, 0.0400, np.array([kd.find(q)[2] for q in p]))
 
-    r = G.rig(root)
-    guides, length, curl, wave = G.grow_locks(root, normal, r, field, rng, under_cloth)
+    r = G.rig(root, flap)
+    guides, length, curl, wave = G.grow_locks(root, normal, r, S.Field(skin), S.Field(flaps), rng, under_cloth)
     inner = r["is_ear"] & (normal[:, 0] * np.sign(root[:, 0]) < -0.3)
     L = dict(
-        root=root, normal=normal, guides=guides, length=length, curl=curl, wave=wave, radius=gap * 0.66,
-        color=np.clip(G.coat_color(root + rng.normal(0, 0.0012, root.shape)) * rng.uniform(0.86, 1.14, (len(root), 1)) * np.where(inner, 0.35, 1.0)[:, None], 0, 1),
+        flap=flap, root=root, normal=normal, guides=guides, length=length, curl=curl, wave=wave, radius=gap * 0.66,
+        color=np.clip(G.coat_color(root + rng.normal(0, 0.0012, root.shape), r) * rng.uniform(0.86, 1.14, (len(root), 1)) * np.where(inner, 0.62, 1.0)[:, None], 0, 1),
         ao=sky_exposure(body, root, normal),
     )
     log("groomed")

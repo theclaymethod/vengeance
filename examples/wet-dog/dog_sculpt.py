@@ -82,13 +82,13 @@ def resample(path, *values, n=14):
     return [curve(v) for v in (path, *values)]
 
 
-HEAD_EYE = np.array([0.0425, 0.7460, 0.4720])
-HEAD_EYE_R = 0.0148
+HEAD_EYE = np.array([0.0415, 0.7500, 0.4745])
+HEAD_EYE_R = 0.0126
 EYE_FWD = np.array([0.24, 0.02, 0.971])
 EYE = from_head(HEAD_EYE)
 EYE_R = HEAD_EYE_R * HEAD_SCALE
-NOSE_SCALE = 1.34
-NOSE = from_head(np.array([0.0, 0.7120, 0.5770]))
+NOSE_SCALE = 1.40
+NOSE = from_head(np.array([0.0, 0.7140, 0.5810]))
 
 
 def smin(a, b, k):
@@ -165,28 +165,28 @@ def tail_sdf(p):
 
 def lip_line(p):
     """Distance to the closed mouth, folded to x >= 0."""
-    bow = cone(p, (0.0, 0.6815, 0.566), (0.034, 0.673, 0.520), 0.0, 0.0)
-    return np.minimum(bow, cone(p, (0.034, 0.673, 0.520), (0.046, 0.686, 0.462), 0.0, 0.0))
+    bow = cone(p, (0.0, 0.6770, 0.572), (0.042, 0.667, 0.522), 0.0, 0.0)
+    return np.minimum(bow, cone(p, (0.042, 0.667, 0.522), (0.056, 0.682, 0.462), 0.0, 0.0))
 
 
 def head_sdf(p):
     """p is already folded to x >= 0."""
-    d = ell(p, (0, 0.752, 0.372), (0.070, 0.066, 0.086))
-    d = smin(d, ell(p, (0.020, 0.772, 0.425), (0.046, 0.034, 0.046)), 0.030)
-    d = smin(d, ell(p, (0.040, 0.7685, 0.462), (0.020, 0.0105, 0.016)), 0.016)
-    d = smin(d, ell(p, (0.056, 0.716, 0.415), (0.034, 0.042, 0.055)), 0.036)
-    d = smin(d, cone(p, (0, 0.726, 0.440), (0, 0.709, 0.548), 0.047, 0.031), 0.022)
-    d = smin(d, ell(p, (0.021, 0.694, 0.534), (0.026, 0.025, 0.037)), 0.016)
-    d = smin(d, ell(p, (0.026, 0.690, 0.490), (0.024, 0.028, 0.044)), 0.020)
-    d = smin(d, cone(p, (0, 0.668, 0.420), (0, 0.664, 0.532), 0.034, 0.016), 0.012)
-    d = smin(d, ell(p, (0.0, 0.712, 0.560), (0.020, 0.017, 0.016)), 0.010)
-    crease = np.minimum(lip_line(p) - 0.0022, cone(p, (0.0, 0.702, 0.580), (0.0, 0.6815, 0.568), 0.0016, 0.0016))
+    d = ell(p, (0, 0.757, 0.368), (0.076, 0.072, 0.088))
+    d = smin(d, ell(p, (0.020, 0.775, 0.425), (0.049, 0.036, 0.046)), 0.030)
+    d = smin(d, ell(p, (0.040, 0.7705, 0.4675), (0.022, 0.0105, 0.0150)), 0.016)
+    d = smin(d, ell(p, (0.058, 0.714, 0.415), (0.038, 0.046, 0.055)), 0.036)
+    d = smin(d, cone(p, (0, 0.718, 0.440), (0, 0.709, 0.550), 0.041, 0.036), 0.018)
+    d = smin(d, ell(p, (0.025, 0.694, 0.532), (0.033, 0.029, 0.039)), 0.016)
+    d = smin(d, ell(p, (0.033, 0.688, 0.492), (0.032, 0.031, 0.044)), 0.020)
+    d = smin(d, cone(p, (0, 0.664, 0.420), (0, 0.660, 0.536), 0.036, 0.021), 0.012)
+    d = smin(d, ell(p, (0.0, 0.713, 0.563), (0.022, 0.018, 0.016)), 0.010)
+    crease = np.minimum(lip_line(p) - 0.0022, cone(p, (0.0, 0.702, 0.584), (0.0, 0.6770, 0.573), 0.0016, 0.0016))
     d = smax(d, -crease, 0.006)
     q = p - HEAD_EYE.astype(np.float32)
     r = np.linalg.norm(q, axis=-1)
-    d = smin(d, r - (HEAD_EYE_R + 0.0030), 0.010)
+    d = smin(d, r - (HEAD_EYE_R + 0.0022), 0.010)
     local = q @ basis(EYE_FWD).astype(np.float32).T
-    almond = np.sqrt((local[..., 0] / 0.0142) ** 2 + ((local[..., 1] + 0.0016 + 0.10 * local[..., 0]) / 0.0100) ** 2)
+    almond = np.sqrt((local[..., 0] / 0.0130) ** 2 + (local[..., 1] / 0.0106) ** 2)
     opening = np.where(local[..., 2] > 0, (almond - 1.0) * 0.0080, 1.0)
     d = smax(d, -opening, 0.0030)
     return d
@@ -223,7 +223,7 @@ def legs_sdf(p):
     f = smin(f, ell(p, (0.084, 0.292, 0.090), (0.016, 0.022, 0.017)), 0.018)
     f = smin(f, ell(p, (0.086, 0.128, 0.138), (0.0235, 0.024, 0.0240)), 0.016)
     f = smin(f, cone(p, (0.086, 0.118, 0.138), (0.086, 0.040, 0.158), 0.0210, 0.0225), 0.014)
-    f = smin(f, paw_sdf(p, FRONT_PAW), 0.014)
+    f = smin(f, paw_sdf(p, FRONT_PAW, 1.16), 0.016)
 
     h = ell(p, (0.065, 0.418, -0.262), (0.041, 0.116, 0.084), basis((0, 0.30, 1)))
     h = smin(h, cone(p, (0.073, 0.372, -0.228), (0.090, 0.292, -0.180), 0.055, 0.037), 0.042)
@@ -231,7 +231,7 @@ def legs_sdf(p):
     h = smin(h, cone(p, (0.086, 0.320, -0.305), (0.091, 0.168, -0.362), 0.028, 0.0080), 0.030)
     h = smin(h, ell(p, (0.091, 0.160, -0.354), (0.017, 0.023, 0.022)), 0.014)
     h = smin(h, cone(p, (0.091, 0.155, -0.348), (0.093, 0.042, -0.320), 0.0190, 0.0205), 0.014)
-    h = smin(h, paw_sdf(p, HIND_PAW, 0.96), 0.014)
+    h = smin(h, paw_sdf(p, HIND_PAW, 1.10), 0.016)
     return f, h
 
 
@@ -241,7 +241,13 @@ def folded(p):
     return q
 
 
-def body_sdf(pts):
+def flap_sdf(pts):
+    """Both ear flaps, closed on their own so they can swing clear of the skull."""
+    return ear_sdf(to_head(folded(pts.astype(np.float32)))) * HEAD_SCALE
+
+
+def skin_sdf(pts):
+    """Everything but the ear flaps."""
     build = to_build(pts.astype(np.float32))
     q = folded(build)
     front, hind = legs_sdf(q)
@@ -249,15 +255,14 @@ def body_sdf(pts):
     d = smin(d, hind, 0.050)
     h = to_head(folded(pts))
     d = smin(d, head_sdf(h) * HEAD_SCALE, 0.035)
-    d = smin(d, ear_sdf(h) * HEAD_SCALE, 0.008)
     return smin(d, tail_sdf(build), 0.022)
 
 
-def sample_grid(step=4, band=0.026):
+def sample_grid(sdf, step=4, band=0.026):
     """Exact distances within `band` of the skin, interpolated from a coarse lattice elsewhere."""
     n = np.ceil((HI - LO) / CELL / step).astype(int) * step + 1
     ax = [LO[i] + CELL * np.arange(n[i], dtype=np.float32) for i in range(3)]
-    out = body_sdf(np.stack(np.meshgrid(*(a[::step] for a in ax), indexing="ij"), -1))
+    out = sdf(np.stack(np.meshgrid(*(a[::step] for a in ax), indexing="ij"), -1))
     for k in range(3):
         i = np.minimum(np.arange(n[k]) // step, out.shape[k] - 2)
         f = (np.arange(n[k]) / step - i).astype(np.float32).reshape([-1 if j == k else 1 for j in range(3)])
@@ -265,7 +270,7 @@ def sample_grid(step=4, band=0.026):
     near = np.argwhere(np.abs(out) < band)
 
     def refine(idx):
-        out[tuple(idx.T)] = body_sdf(LO + CELL * idx.astype(np.float32))
+        out[tuple(idx.T)] = sdf(LO + CELL * idx.astype(np.float32))
 
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(refine, np.array_split(near, 32)))
