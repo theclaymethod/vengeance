@@ -4,6 +4,7 @@
   "cascade": ["cascade", 300, "?fixed", "Orbit the collision of the two particle waves"],
   "dune-collapse": ["dune-collapse", 300, "?fixed", "Trigger the dune crest avalanche and track the backlit grain spray"],
   "forest-trail": ["forest-trail", 300, "?film", "Track the truck from full-size 4x4 down into macro 1/10 RC crawler mode"],
+  "kerr-aurora": ["kerr-aurora", 300, "?fixed", "Orbit the spinning Kerr photon ring as lensed aurora curtains shimmer around the horizon"],
   "low-orbit": ["low-orbit", 300, "?cinema", "Chase the orbital kart pack across the glass rainbow deck beneath the neural aurora sky"],
   "maverick": ["maverick", 510, "?replay", "Chase the jet down the canyon into afterburner"],
   "maverick-rear": ["maverick", 300, "?replay", "Look back across the ridges as the jet climbs"],

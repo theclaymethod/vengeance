@@ -75,6 +75,23 @@
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/dune-collapse"
     },
     {
+      "id": "kerr-aurora",
+      "title": "Kerr Aurora",
+      "tier": "showcase",
+      "summary": "Orbit a spinning Kerr black hole as emerald and crimson aurora curtains bend around its Doppler-beamed photon ring.",
+      "alt": "A spinning black hole with an asymmetric golden photon ring framed by gravitationally lensed green and crimson aurora ribbons.",
+      "thumb": "./examples/thumbs/kerr-aurora.webp",
+      "embed": "./examples/kerr-aurora/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/kerr-aurora",
+      "credits": [
+        {
+          "before": "Inspired by ",
+          "name": "astro-sim by @bcjordan (MIT)",
+          "url": "https://github.com/bcjordan/astro-sim"
+        }
+      ]
+    },
+    {
       "id": "origami",
       "title": "Paper Alchemy",
       "tier": "showcase",

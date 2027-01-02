@@ -12,7 +12,7 @@
     'breaking-surf': () => window.surfFrame,
     cascade: () => window.scene, 'dune-collapse': () => window.duneFrame,
     'spectral-glass': () => window.scene,
-    'forest-trail': () => window.forestFrame, 'low-orbit': () => window.lowOrbitFrame,
+    'forest-trail': () => window.forestFrame, 'kerr-aurora': () => window.kerrAuroraFrame, 'low-orbit': () => window.lowOrbitFrame,
     maverick: () => window.ready, 'maverick-rear': () => window.ready,
     origami: () => $('input')?.oninput && queue.size, pool: () => [...queue.values()].some(fn => fn.name === 'run'),
     'rainforest-ravine': () => window.rainforestFrame,
@@ -32,6 +32,7 @@
       case 'breaking-surf': surfFrame(t); break
       case 'cascade': scene.draw(t); break
       case 'dune-collapse': duneFrame(t); break
+      case 'kerr-aurora': kerrAuroraFrame(t); break
       case 'low-orbit': lowOrbitFrame(t); break
       case 'rainforest-ravine': rainforestFrame(t); break
       case 'wet-dog': dogFrame(t); break
