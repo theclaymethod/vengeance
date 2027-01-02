@@ -1,0 +1,276 @@
+// Zero-import Blood 0.0.30 WASM Warrior Rig + Billowing Hero Cape Cloth Physics
+// Exports `step_warrior(out_ptr, out_len, time, punch_phase, roar_phase, wind_gust) -> capsule_count`
+// Writes up to 44 tapered capsules (12 f32 each: a.xyz, r0, b.xyz, r1, col.rgb, mat_id)
+// into linear WASM memory for direct upload to WebGPU.
+
+@derive(Copy)
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64
+}
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+fn vadd(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+fn vsub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+fn vscale(a: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+fn vlerp(a: Vec3, b: Vec3, t: f64) -> Vec3 {
+    Vec3 {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t
+    }
+}
+
+fn vdot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn fast_sin(x: f64) -> f64 {
+    let pi = 3.141592653589793
+    let two_pi = 6.283185307179586
+    let k = (x / two_pi + 0.5).to_i64().to_f64()
+    let a = x - k * two_pi
+    if a > pi { a -= two_pi }
+    if a < -pi { a += two_pi }
+    let b = 4.0 / pi
+    let c = -4.0 / (pi * pi)
+    let y = b * a + c * a * a.abs()
+    0.225 * (y * y.abs() - y) + y
+}
+
+fn fast_cos(x: f64) -> f64 {
+    fast_sin(x + 1.5707963267948966)
+}
+
+fn vlen(a: Vec3) -> f64 {
+    std.f64.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+}
+
+fn vnorm(a: Vec3) -> Vec3 {
+    let l = vlen(a)
+    if l > 1.0e-6 { vscale(a, 1.0 / l) } else { v3(0.0, 1.0, 0.0) }
+}
+
+fn clamp01(x: f64) -> f64 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+fn smooth(x: f64) -> f64 {
+    let t = clamp01(x)
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn solve_ik(a: Vec3, b: Vec3, pole: Vec3, limb_len: f64) -> Vec3 {
+    let d = vsub(b, a)
+    let dist_sq = vdot(d, d)
+    let n = vnorm(d)
+    let bend = vnorm(vsub(pole, vscale(n, vdot(pole, n))))
+    let h_sq = limb_len * limb_len - dist_sq * 0.25
+    let h = if h_sq > 0.0 { std.f64.sqrt(h_sq) } else { 0.0 }
+    vadd(vlerp(a, b, 0.5), vscale(bend, h))
+}
+
+fn emit_cap(
+    mut out: [f32],
+    mut idx: u64,
+    a: Vec3,
+    b: Vec3,
+    r0: f64,
+    r1: f64,
+    cr: f64,
+    cg: f64,
+    cb: f64,
+    mat: f64
+) {
+    if idx + 12 > out.len() { return }
+    out[idx] = a.x.to_f32()
+    out[idx + 1] = a.y.to_f32()
+    out[idx + 2] = a.z.to_f32()
+    out[idx + 3] = r0.to_f32()
+    out[idx + 4] = b.x.to_f32()
+    out[idx + 5] = b.y.to_f32()
+    out[idx + 6] = b.z.to_f32()
+    out[idx + 7] = r1.to_f32()
+    out[idx + 8] = cr.to_f32()
+    out[idx + 9] = cg.to_f32()
+    out[idx + 10] = cb.to_f32()
+    out[idx + 11] = mat.to_f32()
+    idx += 12
+}
+
+fn rot_y(p: Vec3, yaw: f64) -> Vec3 {
+    let s = fast_sin(yaw)
+    let c = fast_cos(yaw)
+    v3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c)
+}
+
+@export("step_warrior")
+pub fn step_warrior(
+    mut out: [f32],
+    time: f64,
+    punch_phase: f64,
+    roar_phase: f64,
+    wind_gust: f64
+) -> i32 {
+    if out.len() < 44 * 12 { return -1 }
+    let idx: u64 = 0
+
+    let coil = smooth(punch_phase / 0.44) * (1.0 - smooth((punch_phase - 0.46) / 0.12))
+    let strike = smooth((punch_phase - 0.46) / 0.10)
+    let follow = smooth((punch_phase - 0.56) / 0.25)
+
+    let roar_coil = smooth(roar_phase / 0.35) * (1.0 - smooth((roar_phase - 0.38) / 0.14))
+    let roar_burst = smooth((roar_phase - 0.38) / 0.14)
+
+    let breathe = fast_sin(time * 2.4) * 0.018
+    let tremble = (coil * 0.010 + roar_burst * 0.016) * fast_sin(time * 44.0)
+
+    let crouch = 0.14 * coil + 0.20 * strike + 0.16 * roar_coil + 0.06 * roar_burst
+    let lunge_z = -0.10 * coil + 0.30 * strike - 0.06 * roar_coil
+    let torso_yaw = -0.62 * coil + 0.52 * strike
+    let torso_pitch = 0.10 + 0.20 * coil + 0.30 * strike - 0.24 * roar_burst
+
+    let pelvis = v3(tremble, 0.90 - crouch + breathe * 0.4, lunge_z)
+    let spine_dir = rot_y(vnorm(v3(0.0, fast_cos(torso_pitch), fast_sin(torso_pitch))), torso_yaw)
+    let chest = vadd(pelvis, vscale(spine_dir, 0.44))
+    let neck_base = vadd(chest, vscale(spine_dir, 0.12))
+    let head_tilt = -0.04 + 0.12 * strike - 0.30 * roar_burst
+    let head_c = vadd(neck_base, v3(0.0, 0.16 * fast_cos(head_tilt), 0.06 * fast_sin(head_tilt) + 0.02 * strike))
+
+    let right_t = rot_y(v3(1.0, 0.0, 0.0), torso_yaw)
+    let fwd_t = rot_y(v3(0.0, 0.0, 1.0), torso_yaw)
+
+    // Heroic martial-artist palette: deep obsidian-navy gi, crisp white shoulder mantle,
+    // crimson hero cape & gloves/boots, burnished gold belt, blazing cyan-white fist aura
+    let suit_r = 0.055
+    let suit_g = 0.075
+    let suit_b = 0.125
+    let armor_r = 0.90
+    let armor_g = 0.91
+    let armor_b = 0.94
+    let gold_r = 0.98
+    let gold_g = 0.68
+    let gold_b = 0.14
+    let cape_r = 0.86
+    let cape_g = 0.07
+    let cape_b = 0.06
+    let skin_r = 0.80
+    let skin_g = 0.56
+    let skin_b = 0.44
+    let boot_r = 0.80
+    let boot_g = 0.10
+    let boot_b = 0.08
+
+    // 1. Sculpted athletic torso, broad shoulders, belt, neck, spherical head & swept hair
+    emit_cap(mut out, mut idx, pelvis, chest, 0.135, 0.205, suit_r, suit_g, suit_b, 0.0)
+    emit_cap(mut out, mut idx, vadd(chest, vscale(right_t, -0.18)), vadd(chest, vscale(right_t, 0.18)), 0.135, 0.135, armor_r, armor_g, armor_b, 1.0)
+    emit_cap(mut out, mut idx, vadd(pelvis, v3(0.0, 0.03, 0.0)), vadd(pelvis, v3(0.0, 0.08, 0.0)), 0.152, 0.152, gold_r, gold_g, gold_b, 1.0)
+    emit_cap(mut out, mut idx, chest, neck_base, 0.075, 0.065, skin_r, skin_g, skin_b, 0.0)
+    // Clean spherical head (tiny vertical span)
+    emit_cap(mut out, mut idx, vadd(head_c, v3(0.0, -0.02, 0.0)), vadd(head_c, v3(0.0, 0.03, 0.0)), 0.118, 0.115, skin_r, skin_g, skin_b, 0.0)
+    // Sleek wind-swept hair cap (hugging crown, no silly horns)
+    let hair_wave = 0.015 * fast_sin(time * 12.0)
+    emit_cap(mut out, mut idx, vadd(head_c, v3(0.0, 0.04, 0.01)), vadd(head_c, v3(0.0, 0.06 + hair_wave, -0.08)), 0.118, 0.095, 0.035, 0.04, 0.055, 0.0)
+    // Crimson headband collar
+    emit_cap(mut out, mut idx, vadd(neck_base, v3(0.0, -0.03, -0.02)), vadd(neck_base, v3(0.0, 0.01, -0.02)), 0.115, 0.105, cape_r, cape_g, cape_b, 0.0)
+
+    // 2. Grounded athletic legs planted firmly on basalt rock (y = 0.02)
+    let l_hip = vadd(pelvis, vscale(right_t, -0.115))
+    let r_hip = vadd(pelvis, vscale(right_t, 0.115))
+    let l_foot = v3(-0.24 - 0.06 * strike - 0.10 * roar_burst, 0.04, 0.24 + 0.24 * strike + 0.05 * roar_burst)
+    let r_foot = v3(0.26 + 0.06 * strike + 0.10 * roar_burst, 0.04, -0.22 - 0.16 * strike - 0.05 * roar_burst)
+    let l_knee = solve_ik(l_hip, l_foot, v3(-0.25, 0.45, 1.0), 0.46)
+    let r_knee = solve_ik(r_hip, r_foot, v3(0.25, 0.45, 1.0), 0.46)
+
+    emit_cap(mut out, mut idx, l_hip, l_knee, 0.104, 0.076, suit_r, suit_g, suit_b, 0.0)
+    emit_cap(mut out, mut idx, l_knee, l_foot, 0.080, 0.056, boot_r, boot_g, boot_b, 1.0)
+    emit_cap(mut out, mut idx, l_foot, vadd(l_foot, v3(-0.03, -0.01, 0.19)), 0.060, 0.046, boot_r, boot_g, boot_b, 1.0)
+
+    emit_cap(mut out, mut idx, r_hip, r_knee, 0.104, 0.076, suit_r, suit_g, suit_b, 0.0)
+    emit_cap(mut out, mut idx, r_knee, r_foot, 0.080, 0.056, boot_r, boot_g, boot_b, 1.0)
+    emit_cap(mut out, mut idx, r_foot, vadd(r_foot, v3(0.04, -0.01, 0.18)), 0.060, 0.046, boot_r, boot_g, boot_b, 1.0)
+
+    // 3. Arms — Right arm coils back then explodes straight forward (+Z) into Serious Punch!
+    let l_sh = vadd(chest, vscale(right_t, -0.24))
+    let r_sh = vadd(chest, vscale(right_t, 0.24))
+
+    let l_idle = vadd(l_sh, v3(-0.14, -0.42, 0.08))
+    let l_coil = vadd(l_sh, v3(-0.08, -0.06, 0.52))
+    let l_strike = vadd(l_sh, v3(-0.26, -0.20, -0.24))
+    let l_roar = vadd(l_sh, v3(-0.44, -0.16, 0.14))
+    let l_hand = vlerp(vlerp(l_idle, l_coil, coil), l_strike, strike)
+    if roar_burst > 0.01 { l_hand = vlerp(l_hand, l_roar, roar_burst) }
+    let l_elbow = solve_ik(l_sh, l_hand, v3(-0.8, -0.3, -0.6), 0.33)
+
+    let r_idle = vadd(r_sh, v3(0.16, -0.40, 0.06))
+    let r_coil = vadd(r_sh, v3(0.26, -0.22, -0.36))
+    let r_strike = vadd(r_sh, v3(-0.02, -0.02, 0.70))
+    let r_roar = vadd(r_sh, v3(0.44, -0.16, 0.14))
+    let r_hand = vlerp(vlerp(r_idle, r_coil, coil), r_strike, strike)
+    if roar_burst > 0.01 { r_hand = vlerp(r_hand, r_roar, roar_burst) }
+    let r_elbow = solve_ik(r_sh, r_hand, v3(0.85, -0.25, -0.6), 0.34)
+
+    emit_cap(mut out, mut idx, l_sh, l_elbow, 0.084, 0.062, suit_r, suit_g, suit_b, 0.0)
+    emit_cap(mut out, mut idx, l_elbow, l_hand, 0.066, 0.050, boot_r, boot_g, boot_b, 1.0)
+    emit_cap(mut out, mut idx, l_hand, vadd(l_hand, vscale(vnorm(vsub(l_hand, l_elbow)), 0.085)), 0.064, 0.058, boot_r, boot_g, boot_b, 1.0)
+
+    let aura = clamp01(coil * 0.75 + strike * 1.0 + roar_burst * 0.9)
+    let fist_r = boot_r + (1.6 - boot_r) * aura
+    let fist_g = boot_g + (2.4 - boot_g) * aura
+    let fist_b = boot_b + (3.6 - boot_b) * aura
+    let fist_mat = if aura > 0.2 { 2.0 } else { 1.0 }
+    emit_cap(mut out, mut idx, r_sh, r_elbow, 0.088, 0.065, suit_r, suit_g, suit_b, 0.0)
+    emit_cap(mut out, mut idx, r_elbow, r_hand, 0.070, 0.054, boot_r, boot_g, boot_b, 1.0)
+    let fist_tip = vadd(r_hand, vscale(vnorm(vsub(r_hand, r_elbow)), 0.10))
+    emit_cap(mut out, mut idx, r_hand, fist_tip, 0.074 + 0.020 * strike, 0.068 + 0.016 * strike, fist_r, fist_g, fist_b, fist_mat)
+
+    // 4. Smooth-blended Billowing Hero Cape Sheet (5 overlapping cloth strands x 4 segments = 20 capsules, mat = 3.0)
+    // Drapes gracefully down & sweeps sideways (-X, -Z) in the coastal gale, tapering to a razor-sharp cloth hem!
+    let gale = clamp01(0.35 + 0.35 * wind_gust + 0.45 * strike * (1.0 - 0.3 * follow) + 0.50 * roar_burst)
+    for strand in 0..5 {
+        let s_norm = (strand.to_f64() - 2.0) / 2.0 // -1 .. +1
+        let anchor = vadd(vadd(chest, vscale(right_t, s_norm * 0.20)), vscale(fwd_t, -0.14))
+        let prev = anchor
+        for seg in 1..=4 {
+            let u = seg.to_f64() / 4.0
+            let phase = time * (9.0 + 3.5 * gale) - u * 5.0 + s_norm * 1.1
+            let wave_y = 0.042 * u * fast_sin(phase)
+            let wave_z = 0.038 * u * fast_cos(phase * 0.85 + 0.7)
+            // Sweeps down (-Y) and sideways-left (-X) with gentle backward billow (-Z)
+            let dx = s_norm * (0.045 + 0.04 * u) - (0.14 + 0.12 * gale) * (0.65 + 0.35 * u)
+            let dy = -0.20 * (1.0 - 0.45 * gale) + 0.03 * gale * u + wave_y
+            let dz = -(0.09 + 0.08 * gale) * (0.7 + 0.3 * u) + wave_z
+            let next = vadd(prev, v3(dx, dy, dz))
+            let rad = 0.042 * (1.0 - 0.52 * u)
+            let shade = 1.0 - 0.18 * u
+            emit_cap(mut out, mut idx, prev, next, rad, rad * 0.82, cape_r * shade, cape_g * shade, cape_b * shade, 3.0)
+            prev = next
+        }
+    }
+
+    // 5. Short fluttering golden waist-sash ribbons (2 x 2 segments = 4 capsules, ~0.42m total)
+    for side in 0..2 {
+        let sgn = if side == 0 { -1.0 } else { 1.0 }
+        let s0 = vadd(pelvis, v3(sgn * 0.13, 0.02, -0.05))
+        let ph = time * 11.0 + sgn * 1.6
+        let s1 = vadd(s0, v3(sgn * 0.04 - 0.06 * gale, -0.16 + 0.03 * fast_sin(ph), -0.10 - 0.08 * gale))
+        let s2 = vadd(s1, v3(sgn * 0.05 - 0.08 * gale, -0.14 + 0.04 * fast_cos(ph), -0.12 - 0.09 * gale))
+        emit_cap(mut out, mut idx, s0, s1, 0.032, 0.026, gold_r, gold_g, gold_b, 1.0)
+        emit_cap(mut out, mut idx, s1, s2, 0.026, 0.014, gold_r, gold_g, gold_b, 1.0)
+    }
+
+    (idx / 12).to_i32()
+}
