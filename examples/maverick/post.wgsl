@@ -49,6 +49,27 @@ fn sceneDistance(pixel:vec2i)->f32{
  return min(NEAR/max(raw,1e-6),1500.);
 }
 struct Vapour{total:vec4f,near:vec4f}
+// Four-tap bilinear tent that cancels the cloud march's 2x2 ordered offset.
+fn upsampleTent(uv:vec2f)->Vapour{
+ let size=vec2f(textureDimensions(cloudTotal));
+ let q=uv*size-.5;
+ let base=floor(q);
+ let t=q-base;
+ var wx=array<f32,4>((1.-t.x)*.25,.5-t.x*.25,.25+t.x*.25,t.x*.25);
+ var wy=array<f32,4>((1.-t.y)*.25,.5-t.y*.25,.25+t.y*.25,t.y*.25);
+ let low=vec2f(wx[0]+wx[1],wy[0]+wy[1]);
+ let a=base-1.+vec2f(wx[1],wy[1])/low;
+ let b=base+1.+vec2f(wx[3],wy[3])/(1.-low);
+ var total=vec4f(0);var near=vec4f(0);
+ for(var k=0;k<4;k++){
+  let right=(k&1)==1;let down=k>1;
+  let at=(vec2f(select(a.x,b.x,right),select(a.y,b.y,down))+.5)/size;
+  let w=select(low.x,1.-low.x,right)*select(low.y,1.-low.y,down);
+  total+=textureSampleLevel(cloudTotal,linearClamp,at,0.)*w;
+  near+=textureSampleLevel(cloudNear,linearClamp,at,0.)*w;
+ }
+ return Vapour(total,near);
+}
 // A one-texel tent followed by bilinear filtering removes the march's 2x2 offset.
 // Where depth changes, texels marched against another surface are rejected.
 fn upsample(uv:vec2f)->Vapour{
@@ -66,20 +87,8 @@ fn upsample(uv:vec2f)->Vapour{
   let there=sceneDistance(vec2i(clamp((corner+.5)/size,vec2f(0),vec2f(.9999))*full));
   uneven=uneven||abs(there-here)>.08*min(there,here);
  }
+ if(!uneven){return upsampleTent(uv);}
  var total=vec4f(0);var near=vec4f(0);
- if(!uneven){
-  let low=vec2f(wx[0]+wx[1],wy[0]+wy[1]);
-  let a=base-1.+vec2f(wx[1],wy[1])/low;
-  let b=base+1.+vec2f(wx[3],wy[3])/(1.-low);
-  for(var k=0;k<4;k++){
-   let right=(k&1)==1;let down=k>1;
-   let at=(vec2f(select(a.x,b.x,right),select(a.y,b.y,down))+.5)/size;
-   let w=select(low.x,1.-low.x,right)*select(low.y,1.-low.y,down);
-   total+=textureSampleLevel(cloudTotal,linearClamp,at,0.)*w;
-   near+=textureSampleLevel(cloudNear,linearClamp,at,0.)*w;
-  }
-  return Vapour(total,near);
- }
  var sum=0.;
  for(var y=0;y<4;y++){for(var x=0;x<4;x++){
   let texel=vec2i(clamp(base+vec2f(f32(x),f32(y))-1.,vec2f(0),size-1.));
@@ -185,7 +194,8 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  let smear=rush*smoothstep(.45,1.05,radius)*.031;
  var bg=vec3f(0);
  if(smear>0.){
-  let jitter=hash(uv*977.+fract(t));
+  // Static interleaved gradient noise prevents radial blur banding without per-frame boiling.
+  let jitter=fract(52.9829189*fract(dot(i.p.xy,vec2f(.06711056,.00583715))));
   for(var k=0;k<9;k++){
    let f=(f32(k)+jitter)/9.-.5;
    bg+=textureSampleLevel(source,linearClamp,uv+shimmer-(uv-u.flow.xy)*smear*f,0.).rgb;

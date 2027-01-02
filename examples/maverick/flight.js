@@ -4,6 +4,8 @@ import { sight } from './hud.js'
 import { createEngine } from './audio.js'
 import { hornet } from './hornet.js'
 import { felon, formation } from './bandit.js'
+import { createTouchPad } from '../../web/touch-pad.js'
+import { MAVERICK_PAD_CONFIG, mapMaverickSample } from '../../web/touch-pad-maverick.js'
 
 const canvas = document.querySelector('canvas'),
   hud = document.querySelector('output')
@@ -118,6 +120,138 @@ let stick = [0, 0],
   engine,
   muted = false
 
+const padFlightActions = [
+  ...MAVERICK_PAD_CONFIG.modes.flight.actions,
+  {
+    id: 'chaff',
+    action: 'chaff',
+    key: 'KeyZ',
+    label: 'Chaff',
+    ariaLabel: 'Release chaff',
+    slot: 'top-right-inboard',
+    kind: 'tap',
+  },
+]
+const pad = createTouchPad({
+  ...MAVERICK_PAD_CONFIG,
+  modes: {
+    ...MAVERICK_PAD_CONFIG.modes,
+    flight: {
+      ...MAVERICK_PAD_CONFIG.modes.flight,
+      actions: padFlightActions,
+    },
+  },
+  onEngage() {
+    sound()
+    if (S.tour) manual()
+  },
+  onTrigger(action) {
+    sound()
+    if (action === 'missile') trigger(S, 'KeyM')
+    else if (action === 'flares') trigger(S, 'KeyX')
+    else if (action === 'chaff') trigger(S, 'KeyZ')
+  },
+})
+window.pad = pad
+let lastPadActive = null
+function syncPadActive() {
+  const active = pad.element.hidden ? 'false' : 'true'
+  if (lastPadActive === active) return
+  lastPadActive = active
+  document.documentElement.dataset.padActive = active
+}
+syncPadActive()
+const padStateCache = new Map()
+function syncPadAction(id, patch) {
+  const prev = padStateCache.get(id)
+  if (
+    prev &&
+    prev.label === patch.label &&
+    prev.disabled === patch.disabled &&
+    prev.hot === patch.hot &&
+    prev.armed === patch.armed
+  )
+    return
+  padStateCache.set(id, { ...patch })
+  pad.setActionState(id, patch)
+}
+
+let padInput = mapMaverickSample(null)
+const gpPrevButtons = new Map()
+let gpInput = {
+  stick: [0, 0],
+  stickActive: false,
+  lookYaw: 0,
+  lookPitch: 0,
+  lookActive: false,
+  boost: false,
+  brake: false,
+  cannon: false,
+  engaged: false,
+}
+
+function sampleExternalInputs() {
+  padInput = mapMaverickSample(pad.sample({ consumeLook: true }))
+  // Standard gamepad polling (left stick bank/pitch, right stick look, RT burn, LT brake, A/RB gun, B/LB missile, X flares, Y chaff)
+  let stickX = 0,
+    stickY = 0,
+    stickActive = false,
+    lookYaw = 0,
+    lookPitch = 0,
+    lookActive = false,
+    boost = false,
+    brake = false,
+    cannon = false
+  const pads = navigator.getGamepads?.() || []
+  const dead = (v, d = 0.14) => (Math.abs(v) < d ? 0 : Math.sign(v) * ((Math.abs(v) - d) / (1 - d)))
+  for (const gp of pads) {
+    if (!gp || !gp.connected) continue
+    const lx = dead(gp.axes[0] || 0)
+    const ly = dead(-(gp.axes[1] || 0))
+    if (lx || ly) {
+      stickX = lx
+      stickY = ly
+      stickActive = true
+    }
+    const rx = dead(gp.axes[2] || 0, 0.16)
+    const ry = dead(gp.axes[3] || 0, 0.16)
+    if (rx || ry) {
+      lookYaw = rx * 0.045
+      lookPitch = ry * 0.035
+      lookActive = true
+    }
+    const btn = (i) => Boolean(gp.buttons[i]?.pressed || (gp.buttons[i]?.value ?? 0) > 0.35)
+    const edge = (i, key) => {
+      const k = `${gp.index}:${i}`
+      const down = btn(i)
+      const was = gpPrevButtons.get(k) || false
+      gpPrevButtons.set(k, down)
+      if (down && !was) {
+        sound()
+        trigger(S, key)
+      }
+    }
+    if (btn(7)) boost = true
+    if (btn(6) && !boost) brake = true
+    if (btn(0) || btn(5)) cannon = true
+    edge(1, 'KeyM')
+    edge(4, 'KeyM')
+    edge(2, 'KeyX')
+    edge(3, 'KeyZ')
+  }
+  const engaged = stickActive || boost || brake || cannon
+  gpInput = { stick: [stickX, stickY], stickActive, lookYaw, lookPitch, lookActive, boost, brake, cannon, engaged }
+
+  // Apply direct 1:1 free-look deltas once per frame (independent of simulation sub-steps).
+  const yawDelta = padInput.look.yawDelta + gpInput.lookYaw
+  const pitchDelta = padInput.look.pitchDelta + gpInput.lookPitch
+  if (padInput.look.active || gpInput.lookActive) {
+    S.lookYaw = clamp((S.lookYaw ?? 0) + yawDelta, -1.45, 1.45)
+    S.lookPitch = clamp((S.lookPitch ?? 0) + pitchDelta, -0.62, 0.72)
+    S.lookHold = 0.5
+  }
+}
+
 const vertical = [0, 1, 0]
 const reject = (v, normal) => unit(add(v, normal, -dot(v, normal)))
 const rotate = (v, tangent, angle) =>
@@ -187,8 +321,12 @@ function reset(at = 40) {
     cameraRight: null,
     pull: [0, 0],
     kick: [0, 0],
+    lookYaw: 0,
+    lookPitch: 0,
+    lookHold: 0,
   })
   S.combat = null
+  pad.setThrottle(0.78)
   wake.fill(0)
   while (S.z < at) step(1 / 60)
   S.time = 0
@@ -254,9 +392,13 @@ function respawn() {
     cameraRight: [...right],
     pull: [0, 0],
     kick: [0, 0],
+    lookYaw: 0,
+    lookPitch: 0,
+    lookHold: 0,
     veil: 1,
   })
   wake.fill(0)
+  pad.setThrottle(0.78)
   S.combat = patrol(Math.floor(ahead / MISSION) * MISSION, path)
   S.combat.kills = kills
 }
@@ -373,14 +515,19 @@ function command(dt, axis, bank, rudder) {
     upright = cross(S.direction, S.right)[1]
   const keyRoll = squeeze(0, clamp(axis('KeyD', 'KeyA') + axis('ArrowRight', 'ArrowLeft'), -1, 1), dt)
   const keyPitch = squeeze(1, clamp(axis('KeyS', 'KeyW') + axis('ArrowUp', 'ArrowDown'), -1, 1), dt)
-  const touching = stick[0] !== 0 || stick[1] !== 0
+  const activeStick = padInput.stickActive
+    ? padInput.stick
+    : gpInput.stickActive
+      ? gpInput.stick
+      : stick
+  const touching = activeStick[0] !== 0 || activeStick[1] !== 0
   const busy = touching || rudder || Math.abs(keyRoll) + Math.abs(keyPitch) > 0.02
   S.rest = busy ? 0 : S.rest + dt
   // A finger sets the bank angle, so holding it still holds the turn.
   let roll = touching && !keyRoll
-    ? clamp((stick[0] * TOUCH_BANK - bank) * 1.35, -1, 1)
+    ? clamp((activeStick[0] * TOUCH_BANK - bank) * 1.35, -1, 1)
     : keyRoll * smooth((BANK_LIMIT - bank * Math.sign(keyRoll)) / 0.75)
-  let pitch = clamp(keyPitch + stick[1], -1, 1)
+  let pitch = clamp(keyPitch + activeStick[1], -1, 1)
   const toward = Math.sign(pitch * upright),
     spare = smooth((CLIMB_LIMIT - climb * toward) / 0.45)
   pitch *= 1 - (1 - spare) * Math.abs(upright)
@@ -472,15 +619,35 @@ function step(dt) {
   dt *= 1 - 0.6 * smooth(S.hitch)
   const ease = (k) => 1 - Math.exp(-dt * k)
   S.time += dt
-  S.throttle = clamp(S.throttle + axis('KeyF', 'KeyC') * dt * 0.48, 0, 1)
+  if (padInput.engaged || gpInput.engaged) {
+    if (S.tour) manual()
+  }
+  const keyThrottle = axis('KeyF', 'KeyC')
+  if (padInput.throttle !== null) {
+    S.throttle = clamp(padInput.throttle, 0, 1)
+  } else if (keyThrottle !== 0) {
+    S.throttle = clamp(S.throttle + keyThrottle * dt * 0.48, 0, 1)
+    pad.setThrottle(S.throttle)
+  }
   const leg = mod(S.z, MISSION)
   const burn =
     keys.has('ShiftLeft') ||
     keys.has('ShiftRight') ||
+    padInput.boost ||
+    gpInput.boost ||
     pointers.size > 1 ||
     (S.tour && leg > 700 && leg < 1570)
   S.boost += (Number(burn) - S.boost) * ease(S.tour ? (burn ? 10 : 5) : (burn ? 3 : 4))
-  S.brake += (Number(!S.tour && keys.has('KeyB') && !burn) - S.brake) * ease(5)
+  S.brake += (Number(!S.tour && (keys.has('KeyB') || padInput.brake || gpInput.brake) && !burn) - S.brake) * ease(5)
+  if (!padInput.look.active && !gpInput.lookActive) {
+    if ((S.lookHold ?? 0) > 0) {
+      S.lookHold = Math.max(0, S.lookHold - dt)
+    } else {
+      const decay = Math.exp(-dt * (calm.matches ? 20 : 6.5))
+      S.lookYaw = Math.abs(S.lookYaw ?? 0) < 1e-4 ? 0 : S.lookYaw * decay
+      S.lookPitch = Math.abs(S.lookPitch ?? 0) < 1e-4 ? 0 : S.lookPitch * decay
+    }
+  }
   const start = [S.x, S.y, S.z]
   S.still = calm.matches
   // The deck closes over the lane once the player has control.
@@ -567,7 +734,7 @@ function step(dt) {
   if (S.combat && !S.impact) {
     const base = Math.floor(S.z / MISSION) * MISSION
     if (base !== S.combat.base) relocate(S, base, path, ground)
-    fight(S, dt, keys.has('Space'), { ground, cover, path, period: MISSION })
+    fight(S, dt, keys.has('Space') || padInput.cannon || gpInput.cannon, { ground, cover, path, period: MISSION })
   }
   if (S.impact) crash()
   else if (location.search !== '?replay') {
@@ -723,6 +890,25 @@ function view(aspect) {
     position[1] = Math.max(position[1] + S.lift, terrainHeight(position[0], position[2]) + 1.5, 5)
     const lead = add(S.direction, S.boom, -1)
     const aim = add(add(jet, lead, 5), up, 3 + (S.wreck?.back ?? 0) * 0.14)
+    const lookYaw = S.lookYaw ?? 0
+    const lookPitch = S.lookPitch ?? 0
+    if (Math.abs(lookYaw) > 1e-4 || Math.abs(lookPitch) > 1e-4) {
+      let rel = add(position, jet, -1)
+      const relR = dot(rel, right),
+        relU = dot(rel, up),
+        relF = dot(rel, S.boom)
+      const cy = Math.cos(lookYaw),
+        sy = Math.sin(lookYaw)
+      const rx = relR * cy - relF * sy
+      const rf = relR * sy + relF * cy
+      const cp = Math.cos(lookPitch),
+        sp = Math.sin(lookPitch)
+      const ru = relU * cp - rf * sp
+      const rf2 = relU * sp + rf * cp
+      rel = add(add(right.map((v) => v * rx), up, ru), S.boom, rf2)
+      position = add(jet, rel)
+      position[1] = Math.max(position[1], terrainHeight(position[0], position[2]) + 1.5, 5)
+    }
     forward = unit(add(aim, position, -1))
     right = reject(right, forward)
     up = cross(forward, right)
@@ -908,6 +1094,7 @@ onblur = () => {
   yoke = null
   pointers.clear()
   stick = [0, 0]
+  pad.clear()
 }
 function sound() {
   if (engine || location.search === '?replay') return
@@ -916,6 +1103,7 @@ function sound() {
   engine = createEngine(context)
 }
 canvas.onpointerdown = (e) => {
+  if (!pad.element.hidden) return
   sound()
   canvas.setPointerCapture(e.pointerId)
   if (yoke === null) yoke = e.pointerId
@@ -1011,18 +1199,21 @@ async function start() {
         .replace('if(wall*facing>0.){', 'if(false && wall*facing>0.){')
     } else if (name === 'clouds') {
       out = out
-        .replace('for(var j=0;j<88;j++){', 'for(var j=0;j<24;j++){')
-        .replace('let step=3.2+max(t-60.,0.)*.026;', 'let step=10.5+max(t-60.,0.)*.085;')
+        .replace('for(var j=0;j<88;j++){', 'for(var j=0;j<36;j++){')
+        .replace(
+          'return mix(2.,3.2,smoothstep(8.,48.,t))+max(t-60.,0.)*.026;',
+          'return mix(3.2,6.8,smoothstep(10.,65.,t))+max(t-70.,0.)*.068;',
+        )
     } else if (name === 'post') {
       out = out
         .replace('let stride=(leave-enter)/44.;', 'let stride=(leave-enter)/10.;')
         .replace('for(var j=0;j<44;j++){', 'for(var j=0;j<10;j++){')
-        .replace('for(var k=0;k<9;k++){', 'for(var k=0;k<3;k++){')
-        .replace('let f=(f32(k)+jitter)/9.-.5;', 'let f=(f32(k)+jitter)/3.-.5;')
-        .replace('bg/=9.;', 'bg/=3.;')
+        .replace('for(var k=0;k<9;k++){', 'for(var k=0;k<5;k++){')
+        .replace('let f=(f32(k)+jitter)/9.-.5;', 'let f=(f32(k)+jitter)/5.-.5;')
+        .replace('bg/=9.;', 'bg/=5.;')
         .replace(
           'fn upsample(uv:vec2f)->Vapour{',
-          'fn upsample(uv:vec2f)->Vapour{return Vapour(textureSampleLevel(cloudTotal,linearClamp,uv,0.),textureSampleLevel(cloudNear,linearClamp,uv,0.));} fn upsample_full(uv:vec2f)->Vapour{'
+          'fn upsample(uv:vec2f)->Vapour{return upsampleTent(uv);} fn upsample_full(uv:vec2f)->Vapour{'
         )
     }
     return out
@@ -1470,8 +1661,8 @@ async function start() {
       jetDepth: make('depth32float', 1, mainSamples),
       jet: make(HDR),
       blast: make(HDR, 2),
-      total: make(HDR, isMobile ? 4 : 3),
-      near: make(HDR, isMobile ? 4 : 3),
+      total: make(HDR, 3),
+      near: make(HDR, 3),
       hdr: make(HDR),
       bloom: (isMobile ? [3] : [2, 3, 4, 5, 6]).map((d) => make(HDR, d)),
       shadow: shadow.createView(),
@@ -1645,6 +1836,29 @@ async function start() {
     if (flares)
       flares.disabled = S.combat.flare > 0 || S.combat.flares < 1 || S.impact
     if (chaff) chaff.disabled = S.combat.chaffCooldown > 0 || S.combat.chaff < 1 || S.impact
+    syncPadActive()
+    if (!pad.element.hidden) {
+      const decoy = document.documentElement.dataset.decoy || ''
+      syncPadAction('missile', {
+        disabled: launch.disabled,
+        armed: !launch.disabled,
+      })
+      syncPadAction('flares', {
+        label: 'Flares ' + S.combat.flares,
+        disabled: S.combat.flare > 0 || S.combat.flares < 1 || S.impact,
+        hot: decoy === 'flares',
+        armed: decoy === 'flares',
+      })
+      syncPadAction('chaff', {
+        label: 'Chaff ' + S.combat.chaff,
+        disabled: S.combat.chaffCooldown > 0 || S.combat.chaff < 1 || S.impact,
+        hot: decoy === 'chaff',
+        armed: decoy === 'chaff',
+      })
+      syncPadAction('cannon', { disabled: Boolean(S.impact) })
+      syncPadAction('boost', { disabled: Boolean(S.impact) })
+      syncPadAction('brake', { disabled: Boolean(S.impact) })
+    }
     device.queue.writeBuffer(uniform, 0, params)
     const count = S.wreck ? 0 : ribbons(vapour, V.position)
     device.queue.writeBuffer(vapourBuffer, 0, vapour)
@@ -1743,9 +1957,7 @@ async function start() {
         draw(p, 'vapour', count)
       },
     )
-    if (!isMobile || drawCount <= 2 || drawCount % 2 === 1) {
-      pass([color(T.total), color(T.near)], null, (p) => draw(p, 'clouds', 3))
-    }
+    pass([color(T.total), color(T.near)], null, (p) => draw(p, 'clouds', 3))
     if (live) pass([color(T.blast)], null, (p) => draw(p, 'burn', 3))
     pass([color(T.hdr)], null, (p) => draw(p, 'composite', 3))
     pass([color(T.bloom[0])], null, (p) => draw(p, 'threshold', 3))
@@ -1806,7 +2018,10 @@ async function start() {
   }
 
   resize()
-  onresize = resize
+  onresize = () => {
+    resize()
+    syncPadActive()
+  }
   reset()
   window.flight = S
   pilot.disabled = safety.disabled = false
@@ -1817,6 +2032,7 @@ async function start() {
       draw()
     }
     window.advance = async (frames = 1) => {
+      sampleExternalInputs()
       for (let i = 0; i < frames; i++) step(1 / 60)
       draw()
       await device.queue.onSubmittedWorkDone()
@@ -1831,6 +2047,7 @@ async function start() {
     if (last) stats.frames.push(elapsed)
     if (stats.frames.length > 600) stats.frames.shift()
     last = t
+    sampleExternalInputs()
     const dt = clamp(elapsed / 1000, 0.001, 0.1)
     const steps = Math.ceil(dt / 0.018)
     for (let i = 0; i < steps; i++) step(dt / steps)

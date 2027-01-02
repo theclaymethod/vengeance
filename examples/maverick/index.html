@@ -14,6 +14,18 @@
     font: 15px system-ui;
     touch-action: none;
     overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  canvas,
+  nav,
+  button,
+  output,
+  strong {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
   canvas {
     display: block;
@@ -106,14 +118,32 @@
   output {
     pointer-events: none;
   }
+  .relic-pad-btn[data-slot='top-right-inboard'] {
+    right: calc(var(--rp-safe-right) + var(--rp-btn-primary) + 14px);
+    bottom: calc(var(--rp-safe-bottom) + var(--rp-btn-secondary) + var(--rp-btn-aux) + 38px);
+    width: var(--rp-btn-aux);
+    height: var(--rp-btn-aux);
+  }
+  html[data-pad-active='true'] #launch,
+  html[data-pad-active='true'] #flares,
+  html[data-pad-active='true'] #chaff {
+    display: none;
+  }
+  html[data-pad-active='true'] output {
+    bottom: auto;
+    top: calc(max(12px, env(safe-area-inset-top)) + 52px);
+  }
+  html[data-pad-active='true'][data-relic-nav] output {
+    top: calc(max(12px, env(safe-area-inset-top)) + 104px);
+  }
   @media (pointer: coarse), (max-width: 640px) {
     nav {
       right: max(12px, env(safe-area-inset-right));
       justify-content: space-between;
     }
-    #launch,
-    #flares,
-    #chaff {
+    html:not([data-pad-active='true']) #launch,
+    html:not([data-pad-active='true']) #flares,
+    html:not([data-pad-active='true']) #chaff {
       position: fixed;
       right: max(16px, env(safe-area-inset-right));
       bottom: calc(max(2.5%, env(safe-area-inset-bottom)) + 36px);
@@ -122,10 +152,10 @@
       height: 72px;
       border-radius: 36px;
     }
-    #flares {
+    html:not([data-pad-active='true']) #flares {
       margin-bottom: 84px;
     }
-    #chaff {
+    html:not([data-pad-active='true']) #chaff {
       margin-bottom: 168px;
     }
   }
