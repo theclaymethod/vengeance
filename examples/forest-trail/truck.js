@@ -230,7 +230,15 @@ export function buildTruck(){
 
   paint(STEEL,.35)
   tube([-.45,1.04,-.955],[-.452,1.1,-.958],.015,[0,0],8)
-  tube([-.452,1.1,-.958],[-.5,1.98,-1.02],.0065,[0,0],6,.0038)
+  part=9
+  for(let k=0;k<8;k++){
+    const t0=k/8,t1=(k+1)/8
+    const at=t=>[mix(-.452,-.48,t),mix(1.1,2.04,t),mix(-.958,-1.0,t)]
+    tube(at(t0),at(t1),mix(.0068,.0034,t0),[t0,t1],6,mix(.0068,.0034,t1))
+  }
+  paint(AMBER,.65);tube([-.478,2.02,-.998],[-.482,2.075,-1.002],.009,[1,1],8,.008)
+  part=0
+  paint(STEEL,.35)
   for(const s of [-1,1]){
     tube([s*.49,.72,.56],[s*.61,.82,.55],.011,[0,0],6)
     tube([s*.61,.82,.55],[s*.61,.88,.55],.011,[0,0],6)
@@ -282,7 +290,7 @@ export class Truck{
   constructor(z){
     this.x=path(z);this.z=z
     this.yaw=Math.atan2(path(z+.5)-path(z-.5),1)
-    Object.assign(this,{speed:0,steer:0,roll:0,pitch:0,vy:0,vp:0,vr:0,spin:0,push:0,loads:[1,1,1,1]})
+    Object.assign(this,{speed:0,steer:0,roll:0,pitch:0,vy:0,vp:0,vr:0,spin:0,push:0,loads:[1,1,1,1],whipX:0,whipZ:0,vwx:0,vwz:0,whip:[0,0]})
     this.hubs=[0,1,2,3].map(i=>this.target(i))
     this.y=this.hubs.reduce((a,b)=>a+b)/4-R
     this.before=this.matrix()
@@ -303,11 +311,12 @@ export class Truck{
     const pace=1.5-.4*abs(this.steer)
     return [clamp(-.3,(pace-this.speed)*1.6,1),clamp(-1,error*2.5,1)]
   }
-  step(dt,throttle,steer,slip=0){
+  step(dt,throttle,steer,slip=0,macro=0){
     this.before=this.matrix()
     if(dt<=0)return
     const limit=.52/(1+.12*this.speed*this.speed)
-    this.steer+=clamp(-2.3*dt,steer*limit-this.steer,2.3*dt)
+    const steerRate=mix(2.3,8.5,macro)
+    this.steer+=clamp(-steerRate*dt,steer*limit-this.steer,steerRate*dt)
     const braking=throttle*this.speed<0
     this.push=throttle*(braking?4.2:2.5)-this.speed*(.72+4*Math.max(0,waterline(this.z)-this.y))
     this.speed=clamp(-1.3,this.speed+this.push*dt,2.9)
@@ -318,22 +327,39 @@ export class Truck{
     const o=this.x-path(this.z),over=abs(o)-1.55
     if(over>0){this.x-=sign(o)*over*Math.min(1,7*dt);this.speed*=Math.exp(-over*4*dt)}
     this.spin=(this.spin+this.speed*(1+slip)*dt/R)%(200*PI)
-    const old=this.hubs.slice(),h=dt/4
-    for(let i=0;i<4;i++)this.hubs[i]=mix(old[i],this.target(i),1-Math.exp(-34*dt))
-    for(let n=1;n<=4;n++){
+    const old=this.hubs.slice(),steps=6,h=dt/steps
+    const hubRate=mix(34,62,macro),chatter=macro*Math.min(1,abs(this.speed)*1.4)
+    for(let i=0;i<4;i++){
+      const bump=chatter*.0075*sin(this.z*23+i*1.9)
+      this.hubs[i]=mix(old[i],this.target(i)+bump,1-Math.exp(-hubRate*dt))
+    }
+    const stiff=mix(185,420,macro),cubic=mix(9000,14000,macro),damp=mix(7.2,6.4,macro)
+    const pitchKick=mix(.9,1.55,macro),rollKick=mix(3.4,5.2,macro)
+    for(let n=1;n<=steps;n++){
       let lift=0,nose=0,lean=0
       for(let i=0;i<4;i++){
-        const [a,b]=this.offset(i),hub=mix(old[i],this.hubs[i],n/4)-R
+        const [a,b]=this.offset(i),hub=mix(old[i],this.hubs[i],n/steps)-R
         const gap=hub-(this.y+b*this.pitch+a*this.roll)
         const rate=(this.hubs[i]-old[i])/dt-(this.vy+b*this.vp+a*this.vr)
-        const force=(gap*185+gap**3*9000+rate*7.2)/4
+        const force=(gap*stiff+gap**3*cubic+rate*damp)/4
         lift+=force;nose+=force*b;lean+=force*a
       }
       this.vy+=lift*h
-      this.vp+=(nose/.5+this.push*.9)*h
-      this.vr+=(lean/.27+turn*this.speed*3.4)*h
+      this.vp+=(nose/.5+this.push*pitchKick)*h
+      this.vr+=(lean/.27+turn*this.speed*rollKick)*h
       this.y+=this.vy*h;this.pitch+=this.vp*h;this.roll+=this.vr*h
     }
+    const wf=mix(78,165,macro),wd=mix(5.2,3.4,macro)
+    const driveX=-turn*this.speed*2.4-this.vr*1.8-this.roll*2.2
+    const driveZ=-this.push*1.35-this.vp*1.6-this.vy*1.2-this.speed*.45
+    for(let n=0;n<steps;n++){
+      this.vwx+=(driveX-this.whipX*wf-this.vwx*wd)*h
+      this.vwz+=(driveZ-this.whipZ*wf-this.vwz*wd)*h
+      this.whipX=clamp(-.42,this.whipX+this.vwx*h,.42)
+      this.whipZ=clamp(-.42,this.whipZ+this.vwz*h,.42)
+    }
+    const whipGain=mix(.14,1.,macro)
+    this.whip=[this.whipX*whipGain,this.whipZ*whipGain]
     for(let i=0;i<4;i++){
       const [a,b]=this.offset(i),hub=this.hubs[i]-R
       const gap=hub-(this.y+b*this.pitch+a*this.roll)

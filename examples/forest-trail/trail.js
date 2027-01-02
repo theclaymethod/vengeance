@@ -10,9 +10,10 @@ const claySlip=clayMode==='off'?0:Math.min(.6,Math.max(0,parseFloat(query.get('s
 const clayMoisture=Math.min(1,Math.max(.2,parseFloat(query.get('moisture')??'.8')||.8))
 let light
 const canvas=document.querySelector('canvas'), status=document.querySelector('output'), nav=document.querySelector('nav')
-const slider=document.querySelector('input[type=range]'), choices=document.querySelectorAll('input[name=light]'), sound=document.querySelector('#sound'), cruise=document.querySelector('#cruise')
+const slider=document.querySelector('input[type=range]'), choices=document.querySelectorAll('input[name=light]'), sound=document.querySelector('#sound'), cruise=document.querySelector('#cruise'), scaleBtn=document.querySelector('#scale')
 const mix=(a,b,t)=>a+(b-a)*t
 const clamp=(a,b,c)=>Math.min(c,Math.max(a,b))
+const smooth=t=>t*t*(3-2*t)
 
 // Each light is a sun position, a headlight strength, a palette and one 312 B adapter over the shared trunk.
 // Rows follow the seven vec4 fields at the end of Frame in common.wgsl. The fourth column is
@@ -69,6 +70,16 @@ function setCruise(on){
 setCruise(cruising)
 cruise.onclick=()=>setCruise(!cruising)
 
+let macroTarget=query.get('macro')==='1'||query.get('scale')==='macro'?1:0
+let macroPhase=macroTarget
+function setMacro(on){
+  macroTarget=on?1:0
+  scaleBtn.textContent=on?'Macro RC':'Full Size'
+  scaleBtn.setAttribute('aria-pressed',on)
+}
+setMacro(!!macroTarget)
+scaleBtn.onclick=()=>setMacro(!macroTarget)
+
 let orbit=.33,pitch=.19,stickX=0,stickZ=0
 const keys=new Set(), pointers=new Map()
 const axis=(plus,minus)=>plus.some(k=>keys.has(k))-minus.some(k=>keys.has(k))
@@ -115,23 +126,25 @@ canvas.onlostpointercapture=e=>{
   pointers.delete(e.pointerId)
 }
 
-const REACH=6
-// The long lens follows from wheel height and stays inside the cleared trail.
+// The lens smoothly interpolates between wide deep-focus 4x4 framing and low telephoto 1/10 macro RC framing.
 class Chase{
-  constructor(truck){this.yaw=truck.yaw;this.x=truck.x;this.y=truck.y;this.z=truck.z;this.follow(truck,0,orbit,pitch)}
-  follow(truck,dt,orbit,pitch){
+  constructor(truck,macro=0){this.yaw=truck.yaw;this.x=truck.x;this.y=truck.y;this.z=truck.z;this.follow(truck,0,orbit,pitch,macro)}
+  follow(truck,dt,orbit,pitch,macro=0){
     const ease=rate=>1-Math.exp(-rate*dt)
+    const reach=mix(5.4,6.4,macro)
     const turn=truck.yaw-this.yaw
     this.yaw+=Math.atan2(Math.sin(turn),Math.cos(turn))*ease(1.5)
     this.x+=(truck.x-this.x)*ease(14);this.z+=(truck.z-this.z)*ease(14);this.y+=(truck.y-this.y)*ease(5)
     const a=this.yaw-orbit,s=Math.sin(a),c=Math.cos(a)
-    const back=this.z-c*REACH,edge=path(back)
-    const side=clamp(edge-2.6,this.x-s*REACH,edge+2.6)-this.x
-    const deep=Math.max(REACH*Math.abs(c),Math.sqrt(Math.max(0,3.5*3.5-side*side)))*(c<0?1:-1)
+    const back=this.z-c*reach,edge=path(back)
+    const side=clamp(edge-2.6,this.x-s*reach,edge+2.6)-this.x
+    const deep=Math.max(reach*Math.abs(c),Math.sqrt(Math.max(0,3.3*3.3-side*side)))*(c<0?1:-1)
     this.side=mix(this.side??side,side,ease(9));this.deep=mix(this.deep??deep,deep,ease(9))
     const x=this.x+this.side,z=this.z+this.deep,d=Math.hypot(this.side,this.deep)
-    const aim=[this.x-this.side/d*.3-this.deep/d*.1,this.y+.61,this.z-this.deep/d*.3+this.side/d*.1]
-    let height=Math.max(ground(x,z)+.3,this.y+.61+Math.sin(pitch)*d)
+    const aimY=mix(.61,.56,macro)
+    const aim=[this.x-this.side/d*.3-this.deep/d*.1,this.y+aimY,this.z-this.deep/d*.3+this.side/d*.1]
+    const pitchEff=Math.max(.02,pitch-.045*macro)
+    let height=Math.max(ground(x,z)+mix(.30,.20,macro),this.y+aimY+Math.sin(pitchEff)*d)
     for(let i=1;i<10;i++){
       const u=i/12,hump=ground(x+(this.x-x)*u,z+(this.z-z)*u)
       height=Math.max(height,(hump-u*(this.y-.02))/(1-u)+.1)
@@ -144,7 +157,8 @@ class Chase{
     const right=[forward[2]/flat,0,-forward[0]/flat]
     const up=[forward[1]*right[2]-forward[2]*right[1],forward[2]*right[0]-forward[0]*right[2],forward[0]*right[1]-forward[1]*right[0]]
     const portrait=clamp(.52,canvas.width/canvas.height/1.5,1)
-    this.now={eye,right,up,forward,focal:4.02*Math.max(.55,d/REACH)*portrait,focus:l-.45}
+    const focalBase=mix(2.38,4.35,macro)
+    this.now={eye,right,up,forward,focal:focalBase*Math.max(.55,d/reach)*portrait,focus:l-mix(.45,.20,macro)}
     this.before??=this.now
   }
 }
@@ -225,7 +239,7 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
   }
   const terrain=buffer(indices,U.INDEX)
   const DROPS=8192
-  const frameData=new Float32Array(144)
+  const frameData=new Float32Array(148)
   const frame=buffer(frameData,U.UNIFORM)
   const springs=buffer(woods.clumps,U.STORAGE),drops=buffer(new Float32Array(DROPS*8),U.STORAGE)
   const clayWeights=clayBytes?buffer(new Uint8Array(clayBytes),U.STORAGE):null
@@ -309,12 +323,12 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
   if(problem)throw Error(problem.message)
 
   setLight(Object.hasOwn(LIGHTS,query.get('light'))?query.get('light'):'mist')
-  const truck=new Truck(filming?7.9:3.2), chase=new Chase(truck)
+  const truck=new Truck(filming?7.9:3.2), chase=new Chase(truck,filming?0:smooth(macroPhase))
   let tick=0,clear=true,emitted=0
   addEventListener('resize',()=>{resize();clear=true})
   const halton=(i,b)=>{let f=1,r=0;while(i){f/=b;r+=f*(i%b);i=Math.floor(i/b)}return r}
 
-  function draw(time,dt,angle,view){
+  function draw(time,dt,angle,macro,view){
     const k=tick&1,g=groups[k],{now,before}=chase
     const {elevation,beam,palette}=LIGHTS[light]
     const az=angle*Math.PI/180,level=Math.cos(elevation),wheels=truck.wheels(),wading=wheels.filter((v,i)=>i%8===7&&v>.05).length,
@@ -322,11 +336,13 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
       spawn=Math.round((560*clayBoost+260*wading)*dt*Math.min(1,Math.abs(truck.speed)))
     const step=tick%8+1,jitter=[(halton(step,2)-.5)*2/canvas.width,(halton(step,3)-.5)*2/canvas.height]
     const flat=Math.hypot(now.forward[0],now.forward[2])
+    const bokeh=mix(8.5,34,macro)*clamp(.3,(now.focus/5)**1.3,1)*canvas.height/1080*Math.max(1,.75/(canvas.width/canvas.height))
     frameData.set([...now.eye,time,...now.right,canvas.width/canvas.height,...now.up,now.focal,...now.forward,dt,
       Math.sin(az)*level,Math.sin(elevation),Math.cos(az)*level,+clear,...before.eye,tick,...before.right,now.focus,
-      ...before.up,27*clamp(.3,(now.focus/5)**1.3,1)*canvas.height/1080*Math.max(1,.75/(canvas.width/canvas.height)),
+      ...before.up,bokeh,
       ...before.forward,now.eye[2]+22*now.forward[2]/flat,...jitter,canvas.width,canvas.height,emitted,spawn,before.focal,beam,
-      ...truck.matrix(),...truck.before,...wheels,...palette.flat(),claySlip,clayMoisture,+clayActive,0,...truck.loads])
+      ...truck.matrix(),...truck.before,...wheels,...palette.flat(),claySlip,clayMoisture,+clayActive,0,...truck.loads,
+      macro,truck.whip[0],truck.whip[1],0])
     device.queue.writeBuffer(frame,0,frameData)
     emitted=(emitted+spawn)%DROPS
     clear=false
@@ -379,9 +395,10 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
     document.querySelector('small').hidden=true
     const dt=1/60
     const roll=(time,view)=>{
-      truck.step(dt,...truck.cruise(),claySlip)
-      chase.follow(truck,dt,.35-.025*time,.185+.004*time)
-      draw(time+3,dt,+slider.value,view)
+      const macro=smooth(clamp(0,(time-1.6)/1.8,1))
+      truck.step(dt,...truck.cruise(),claySlip,macro)
+      chase.follow(truck,dt,.35-.025*time,.185+.004*time,macro)
+      draw(time+3,dt,+slider.value,macro,view)
     }
     const spare=texture(canvas.width,canvas.height,format,T.RENDER_ATTACHMENT).createView()
     for(let i=0;i<90;i++)roll(-1.5+i*dt,spare)
@@ -406,15 +423,18 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
     if(lost)return
     const dt=clamp(0,(stamp-(last??stamp))/1000,1/30)
     last=stamp
+    const step=dt/1.8
+    macroPhase=macroTarget>macroPhase?Math.min(macroTarget,macroPhase+step):Math.max(macroTarget,macroPhase-step)
+    const macro=smooth(macroPhase)
     const throttle=clamp(-1,stickZ+axis(['KeyW','ArrowUp'],['KeyS','ArrowDown']),1)
     const steer=clamp(-1,stickX+axis(['KeyD','ArrowRight'],['KeyA','ArrowLeft']),1)
-    truck.step(dt,...cruising?truck.cruise():[throttle,steer],claySlip)
-    chase.follow(truck,dt,orbit,pitch)
+    truck.step(dt,...cruising?truck.cruise():[throttle,steer],claySlip,macro)
+    chase.follow(truck,dt,orbit,pitch,macro)
     if(truck.z>=256)rebase(-128)
     else if(truck.z<-128)rebase(128)
     if(tick>=640000)tick-=640000
     motor?.port.postMessage(Math.abs(truck.speed))
-    draw((stamp/1000)%3600,dt,+slider.value)
+    draw((stamp/1000)%3600,dt,+slider.value,macro)
     requestAnimationFrame(loop)
   }
   requestAnimationFrame(loop)

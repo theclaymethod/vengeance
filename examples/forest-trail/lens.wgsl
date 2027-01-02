@@ -114,7 +114,7 @@ fn film(x:vec3f)->vec3f{
     around+=textureLoad(sharpMap,clamp(id+k,vec2i(0),vec2i(f.size)-1),0).rgb*.25;
   }
   let crisp=clamp(sharp.rgb+(sharp.rgb-around)*.32,sharp.rgb*.6,sharp.rgb*1.5);
-  let blur=max(smoothstep(.5,2.6,abs(sharp.a)),soft.a);
+  let blur=max(smoothstep(mix(.5,.28,f.scale.x),mix(2.6,1.65,f.scale.x),abs(sharp.a)),soft.a);
   var c=mix(crisp,soft.rgb,blur);
   c+=textureSampleLevel(glowMap,smoothly,uv,0).rgb*f.horizon.w;
   let q=(uv-.5)*vec2f(min(f.aspect,1.6)/1.6,1.);
