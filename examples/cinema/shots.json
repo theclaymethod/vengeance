@@ -9,6 +9,7 @@
   "relief": ["relief", 240, "", "Lock on the neural tile and rake light across it"],
   "sdf-singularity": ["sdf-singularity", 360, "?studio&cinema&seed=6231", "Chase the pack through a boost and gate crossing"],
   "slop-city": ["slop-city", 300, "?road=neon&seed=221&measure", "Pull back as the car accelerates under neon"],
+  "collapse": ["slop-city", 300, "?road=neon&seed=221&measure&collapse", "Demolish a hero avenue tower into hierarchical debris and a pyroclastic dust surge"],
   "swing": ["slop-city", 300, "?road=neon&seed=221&measure&swing", "Follow the swing across the avenue"],
   "wingsuit": ["slop-city", 1134, "?road=neon&seed=221&measure&wingsuit", "Drop from the jump plane, glide over the city and swing down the avenue"],
   "spectral-glass": ["spectral-glass", 300, "?fixed", "Hold the prism while the beam splits"],
