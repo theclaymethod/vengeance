@@ -71,8 +71,12 @@ fn traceStone(q:vec2f,ray:vec2f,lod:f32,waterline:f32)->vec2f{
     if(waterline>=4.){return q-ray*waterline;}
     var z=4.;
     var gap=4.-max(waterline,heightAt(q-ray*z,lod));
-    for(var i=0;i<11;i++){
-        let dz=select(.8,2.,i>=5);
+    let steps=select(11,4,f.mobile>.5);
+    let split=select(5,2,f.mobile>.5);
+    let dzLo=select(.8,2.,f.mobile>.5);
+    let dzHi=select(2.,4.,f.mobile>.5);
+    for(var i=0;i<steps;i++){
+        let dz=select(dzLo,dzHi,i>=split);
         z-=dz;
         let next=z-max(waterline,heightAt(q-ray*max(z,waterline),lod));
         if(next<=0.){
@@ -85,8 +89,11 @@ fn traceStone(q:vec2f,ray:vec2f,lod:f32,waterline:f32)->vec2f{
 }
 fn obstruction(q:vec2f,h:f32,L:vec3f,lod:f32)->f32{
     var occlusion=0.;
-    for(var i=1;i<=4;i++){
-        let t=f32(i)*(.0017+.00085*f32(i));
+    let steps=select(4,2,f.mobile>.5);
+    let scale=select(1.,2.,f.mobile>.5);
+    for(var i=1;i<=steps;i++){
+        let fi=f32(i)*scale;
+        let t=fi*(.0017+.00085*fi);
         let rise=heightAt(q+L.xz*t,lod)-h-1000.*L.y*t;
         occlusion=max(occlusion,smoothstep(.14,1.25,rise));
     }
@@ -169,7 +176,8 @@ fn city(p:vec2f,aspect:f32)->vec3f{
     }
     // Haze near the vanishing point and soft, out-of-focus windows.
     c+=vec3f(.044,.047,.064)*exp(-abs(p.x)*3.+p.y*10.);
-    for(var i=0;i<64;i++){
+    let bokehN=select(64,12,f.mobile>.5);
+    for(var i=0;i<bokehN;i++){
         let j=f32(i);
         let a=hash(vec2f(j,8.));
         let t=hash(vec2f(j,4.));
@@ -275,7 +283,7 @@ fn rainWaves(q:vec2f)->vec2f{
         return vec4f(readings(top,sample),1.);
     }
     var car=shutterLayer(cars,carMotion,edgeSampler,uv,f.blur>0.);
-    if(p.y<.4){
+    if(p.y<.4&&f.mobile<.5){
         let px=vec2f(.91,0.)/f.size;
         let py=vec2f(0.,.91)/f.size;
         let blur=textureSampleLevel(cars,edgeSampler,uv+px,0.)+textureSampleLevel(cars,edgeSampler,uv-px,0.)
@@ -299,9 +307,13 @@ fn rainWaves(q:vec2f)->vec2f{
         var hit=q;
         var sampleRock=vec4f(.82,.42,.14,.5);
         if(detail>0.){
-            let waterline=select(-12.,depth,depth>.001);
-            hit=traceStone(q,reach*(.001*detail/eye),lod,waterline);
-            sampleRock=fragmentAt(hit,lod);
+            if(f.mobile>.5){
+                sampleRock=fragmentAt(q,lod);
+            }else{
+                let waterline=select(-12.,depth,depth>.001);
+                hit=traceStone(q,reach*(.001*detail/eye),lod,waterline);
+                sampleRock=fragmentAt(hit,lod);
+            }
         }
         let rockHeight=sampleRock.x*16.-12.;
         let block=pavement(hit);
@@ -331,16 +343,23 @@ fn rainWaves(q:vec2f)->vec2f{
         let tint=vec3f(.43,.56,.76)+amber*.26*(1.-uv.x);
         var ground=diffuse*tint*(.94-.76*water)*(.33+.67*grain);
         let step=1./vec2f(grid);
-        let a=textureSampleLevel(pool,edgeSampler,coord-vec2f(step.x,0.),0.);
-        let b=textureSampleLevel(pool,edgeSampler,coord+vec2f(step.x,0.),0.);
-        let d=textureSampleLevel(pool,edgeSampler,coord-vec2f(0.,step.y),0.);
-        let e=textureSampleLevel(pool,edgeSampler,coord+vec2f(0.,step.y),0.);
-        let ripple=clamp(vec2f(a.x+a.y-b.x-b.y,d.x+d.y-e.x-e.y)*near,vec2f(-1.),vec2f(1.));
+        var ripple:vec2f;
+        if(f.mobile>.5){
+            let b=textureSampleLevel(pool,edgeSampler,coord+vec2f(step.x,0.),0.);
+            let e=textureSampleLevel(pool,edgeSampler,coord+vec2f(0.,step.y),0.);
+            ripple=clamp(vec2f(state.x+state.y-b.x-b.y,state.x+state.y-e.x-e.y)*2.*near,vec2f(-1.),vec2f(1.));
+        }else{
+            let a=textureSampleLevel(pool,edgeSampler,coord-vec2f(step.x,0.),0.);
+            let b=textureSampleLevel(pool,edgeSampler,coord+vec2f(step.x,0.),0.);
+            let d=textureSampleLevel(pool,edgeSampler,coord-vec2f(0.,step.y),0.);
+            let e=textureSampleLevel(pool,edgeSampler,coord+vec2f(0.,step.y),0.);
+            ripple=clamp(vec2f(a.x+a.y-b.x-b.y,d.x+d.y-e.x-e.y)*near,vec2f(-1.),vec2f(1.));
+        }
         let normal=(block.xy-.5)*.098+(vec2f(mid,coarse)-.5)*.084;
         let exposedStone=detail*(1.-puddle);
         var micro=vec2f(0.);
         var variance=0.;
-        if(exposedStone>0.){
+        if(exposedStone>0.&&f.mobile<.5){
             let radius=.002*exp2(lod);
             let u=vec2f(radius,0.);
             micro=vec2f(heightAt(hit-u,lod)-heightAt(hit+u,lod),
@@ -352,7 +371,7 @@ fn rainWaves(q:vec2f)->vec2f{
         let facets=vec2f(stone+grit-1.,sand+grain-1.);
         var slope=normal*(1.-puddle*.88)+mix(facets*.121,micro*.22,detail)*(1.-puddle)+facets*.009*puddle+ripple*puddle*.099;
         var glint=0.;
-        if(f.rain>0.&&puddle>.01&&q.y-f.cameraZ<5.){
+        if(f.rain>0.&&puddle>.01&&q.y-f.cameraZ<select(5.,2.5,f.mobile>.5)){
             let fade=1.-smoothstep(1.6,5.,q.y-f.cameraZ);
             let rings=rainWaves(q)*puddle*fade;
             slope+=rings*.11;
@@ -386,6 +405,7 @@ fn rainWaves(q:vec2f)->vec2f{
         var strongest=directStone(n,V,best,radiance,albedo,alpha);
         var direct=strongest;
         for(var i=0;i<20;i++){
+            if(f.mobile>.5&&i>=6&&i<16){continue;}
             let l=lamp(i,aspect);
             var power=1.;
             var pos=l.pos;
@@ -436,7 +456,7 @@ fn rainWaves(q:vec2f)->vec2f{
         if(exposedStone>0.){
             // Fade the single shadow at ties so switching lamps cannot draw a seam.
             let weight=1.-smoothstep(.78,1.,runnerUp/strength);
-            let visibility=obstruction(hit,rockHeight,normalize(best),lod);
+            let visibility=select(obstruction(hit,rockHeight,normalize(best),lod),1.,f.mobile>.5);
             ground+=exposedStone*(direct-weight*(1.-visibility)*strongest);
         }
         ground+=vec3f(.095,.136,.186)*wet*smoothstep(0.,.12,depth)*exp(-edge*175.)*grain*.3;
@@ -455,6 +475,7 @@ fn rainWaves(q:vec2f)->vec2f{
     // only to uncovered samples, then add in-scattering in front of them.
     c=mix(c,vec3f(.044,.065,.101),(1.-transmission)*(1.-car.a));
     for(var i=0;i<20;i++){
+        if(f.mobile>.5&&i>=6&&i<16){continue;}
         let moving=i<4||i>=16;
         if(!moving&&p.y>=.2){continue;}
         let l=lamp(i,aspect);
@@ -486,8 +507,15 @@ fn rainWaves(q:vec2f)->vec2f{
             let b=length(light-t*ray);
             let power=l.c*visible*cone;
             if(sigma>0.){
-                let scatter=weatherScatter(t,b,min(segment,length(light)),sigma,f.lighting==0.);
-                c+=power*scatter*.62;
+                if(f.mobile>.5){
+                    if(front){
+                        let scatter=exp(-b*b*1.6)*exp(-sigma*max(0.,t))*.42;
+                        c+=power*scatter*.62;
+                    }
+                }else{
+                    let scatter=weatherScatter(t,b,min(segment,length(light)),sigma,f.lighting==0.);
+                    c+=power*scatter*.62;
+                }
             }
         }else if(p.y<.2){
             c+=l.c*glow*(lens(d,l.r)+.072*exp(-abs(d.y)*305.-abs(d.x)*13.));

@@ -221,7 +221,8 @@ fn shimmer(p:vec3f,n:vec3f)->vec3f {
     // Distant tufts thin out and widen. Close ones are drawn up to three times
     // with new blades, so density follows pixels instead of metres.
     let pixel=z*f.eye.w*2./f.up.w;
-    let keep=clamp(.0034/pixel,.20,1.);
+    let mob=f.mobile.x>.5;
+    let keep=select(clamp(.0034/pixel,.20,1.),clamp(.0009/pixel,.08,.25),mob);
     let rank=fract(f32(t.seed)*.61803399);
     if(rank>keep){return;}
     let v=normalize(d);
@@ -245,7 +246,7 @@ fn shimmer(p:vec3f,n:vec3f)->vec3f {
     out.id=id.x;
     let settle=smoothstep(0.,.12,keep-rank);
     out.size=vec2f(mix(.35,1.,select(settle,1.,keep>=1.)),1./sqrt(keep));
-    let copies=clamp(u32(ceil(.0029/pixel)),1u,3u);
+    let copies=select(clamp(u32(ceil(.0029/pixel)),1u,3u),1u,mob);
     for(var i=0u;i<copies;i++){
         let slot=atomicAdd(&draws.instances,1u);
         if(slot>=arrayLength(&litOut)){return;}
@@ -319,13 +320,14 @@ struct Blade {
 }
 
 fn stoneColor(p:vec3f,n:vec3f,v:vec3f,ao:f32,sunlit:f32,detail:f32)->vec3f {
-    let grain=noise3(p*11.)*.40+noise3(p*43.)*.30*detail+noise3(p*170.)*.30*detail;
-    let fleck=noise3(p*260.+5.);
+    let mob=f.mobile.x>.5;
+    let grain=select(noise3(p*11.)*.40+noise3(p*43.)*.30*detail+noise3(p*170.)*.30*detail, noise3(p*11.)*.65+.2, mob);
+    let fleck=select(noise3(p*260.+5.), .5, mob);
     var base=mix(vec3f(.155,.165,.158),vec3f(.345,.335,.300),grain);
     base*=1.+detail*(smoothstep(.74,.86,fleck)*.55-smoothstep(.72,.90,1.-fleck)*.50);
-    let crack=abs(noise3(p*vec3f(2.7,4.1,2.7)+17.+.10*noise3(p*14.))-.5);
+    let crack=select(abs(noise3(p*vec3f(2.7,4.1,2.7)+17.+.10*noise3(p*14.))-.5), .1, mob);
     base*=mix(.50,1.,smoothstep(.004,.045,crack));
-    let lichen=smoothstep(.60,.68,noise3(p*6.+31.)*.72+noise3(p*38.)*.28);
+    let lichen=select(smoothstep(.60,.68,noise3(p*6.+31.)*.72+noise3(p*38.)*.28), 0., mob);
     base=mix(base,vec3f(.40,.44,.335)*(.75+.5*grain),lichen*.62*detail);
     let wet=(1.-smoothstep(.02,.22,p.y+.07*(noise3(p*8.)-.5)))*(1.-smoothstep(.1,.5,edgeOf(p.xz)));
     base*=1.-.55*wet;
@@ -342,25 +344,29 @@ const RINGS=40u;
 const SIDES=72u;
 @vertex fn carve(@builtin(vertex_index) id:u32,@builtin(instance_index) i:u32)->Stone {
     let corner=array<vec2u,6>(vec2u(0,0),vec2u(1,0),vec2u(0,1),vec2u(0,1),vec2u(1,0),vec2u(1,1))[id%6u];
-    let q=vec2u((id/6u)%SIDES,(id/6u)/SIDES)+corner;
-    let a=6.2831853*f32(q.x%SIDES)/f32(SIDES);
-    let b=3.14159265*f32(q.y)/f32(RINGS)*.78;
+    let rings=select(RINGS,10u,f.mobile.x>.5);
+    let sides=select(SIDES,18u,f.mobile.x>.5);
+    let q=vec2u((id/6u)%sides,(id/6u)/sides)+corner;
+    let a=6.2831853*f32(q.x%sides)/f32(sides);
+    let b=3.14159265*f32(q.y)/f32(rings)*.78;
     let u=vec3f(sin(b)*cos(a),cos(b),sin(b)*sin(a));
     let p=stoneAt(i,u);
     return Stone(clip(p),p,u,i);
 }
 @fragment fn chisel(s:Stone)->@location(0) vec4f {
     if(s.p.y<0.){discard;}
-    let g=vec3f(noise3(s.p*34.),noise3(s.p*34.+31.),noise3(s.p*34.+77.))*.6+
-        vec3f(noise3(s.p*115.),noise3(s.p*115.+31.),noise3(s.p*115.+77.))*.4-.5;
+    let mob=f.mobile.x>.5;
+    let g=select(vec3f(noise3(s.p*34.),noise3(s.p*34.+31.),noise3(s.p*34.+77.))*.6+
+        vec3f(noise3(s.p*115.),noise3(s.p*115.+31.),noise3(s.p*115.+77.))*.4-.5, vec3f(0.), mob);
     let n=normalize(stoneNormal(s.i,normalize(s.u))+.62*g);
-    let crevice=noise3((normalize(s.u)+f32(s.i)*7.31)*3.7);
+    let crevice=select(noise3((normalize(s.u)+f32(s.i)*7.31)*3.7), .45, mob);
     let ao=mix(.45,1.,smoothstep(.25,.6,crevice))*mix(.35,1.,smoothstep(0.,.22,s.p.y));
-    return display(stoneColor(s.p,n,normalize(s.p-f.eye.xyz),ao,rockShade(s.p,s.i),1.));
+    return display(stoneColor(s.p,n,normalize(s.p-f.eye.xyz),ao,select(rockShade(s.p,s.i),1.,mob),select(1.,0.,mob)));
 }
 
 // Rays that leave the water see the stones and the mossy lip before the sky.
 fn beyond(o:vec3f,v:vec3f)->vec3f {
+    if(f.mobile.x>.5){return sky(v);}
     let wall=(sign(v.xz)*3.02-o.xz)/v.xz;
     let out=min(wall.x,wall.y);
     let at=o+v*out;
@@ -455,6 +461,7 @@ fn deckHit(base:vec2f,v:vec3f,dist:f32)->vec3f {
     let slope=v.xz/(-v.y);
     let pixel=dist*(2.*f.eye.w/f.up.w);
     let lod=max(0.,log2(pixel/(TEXEL*sqrt(-v.y))));
+    if(f.mobile.x>.5){return vec3f(base.x,select(-1.,lod,edgeOf(base)>=0.),base.y);}
     let weight=(1.-smoothstep(.005,.014,pixel))*(1.-smoothstep(3.,4.,lod));
     if(weight<=0.){return vec3f(base.x,select(-1.,lod,edgeOf(base)>=0.),base.y);}
     // On flat interiors the entire ray footprint misses both lips. Correct
@@ -484,7 +491,7 @@ fn deckHit(base:vec2f,v:vec3f,dist:f32)->vec3f {
     return vec3f(base.x,select(-1.,lod,edgeOf(base)>=0.),base.y);
 }
 fn stoneSun(p:vec2f,h:f32,lod:f32)->f32 {
-    if(lod>=3.5 || h+.002*f.sun.y+.00045>=STONE_TOP){return 1.;}
+    if(f.mobile.x>.5 || lod>=3.5 || h+.002*f.sun.y+.00045>=STONE_TOP){return 1.;}
     var vis=1.;
     for(var i=1.;i<=6.;i+=1.){
         let t=.002*i*i;

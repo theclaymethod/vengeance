@@ -449,44 +449,69 @@ async function init() {
   if (shaderErrs.length) {
     throw new Error('WGSL error: ' + shaderErrs.map((m) => `L${m.lineNum}:${m.linePos} ${m.message}`).join(' | '))
   }
+  const isMobile = innerWidth <= 768 || matchMedia('(pointer: coarse)').matches
+  const vertexBuffers = [{
+    arrayStride: 36,
+    attributes: [
+      { format: 'float32x3', offset: 0, shaderLocation: 0 },
+      { format: 'float32x3', offset: 12, shaderLocation: 1 },
+      { format: 'float32x3', offset: 24, shaderLocation: 2 },
+    ],
+  }]
   const pipeline = await device.createRenderPipelineAsync({
     layout: 'auto',
-    vertex: {
-      module,
-      entryPoint: 'vs_main',
-      buffers: [{
-        arrayStride: 36,
-        attributes: [
-          { format: 'float32x3', offset: 0, shaderLocation: 0 },
-          { format: 'float32x3', offset: 12, shaderLocation: 1 },
-          { format: 'float32x3', offset: 24, shaderLocation: 2 },
-        ],
-      }],
-    },
-    fragment: {
-      module,
-      entryPoint: 'fs_main',
-      targets: [{ format }],
-    },
-    primitive: {
-      topology: 'triangle-list',
-      cullMode: 'none',
-    },
-    depthStencil: {
-      format: 'depth24plus',
-      depthWriteEnabled: true,
-      depthCompare: 'less',
-    },
+    vertex: { module, entryPoint: 'vs_main', buffers: vertexBuffers },
+    fragment: { module, entryPoint: isMobile ? 'fs_main_mobile' : 'fs_main', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     multisample: { count: 1 },
   })
+  const giPipeline = isMobile ? await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module, entryPoint: 'vs_main', buffers: vertexBuffers },
+    fragment: { module, entryPoint: 'fs_gi', targets: [{ format: 'rgba16float' }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    multisample: { count: 1 },
+  }) : null
 
   const bindGroup = device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0),
+    entries: isMobile
+      ? [{ binding: 0, resource: { buffer: uniformBuf } }]
+      : [
+          { binding: 0, resource: { buffer: uniformBuf } },
+          { binding: 1, resource: { buffer: gpuWeightBuf } },
+        ],
+  })
+  const giBindGroup0 = giPipeline ? device.createBindGroup({
+    layout: giPipeline.getBindGroupLayout(0),
     entries: [
       { binding: 0, resource: { buffer: uniformBuf } },
       { binding: 1, resource: { buffer: gpuWeightBuf } },
     ],
-  })
+  }) : null
+  const giW = 64, giH = 48
+  const giTex = giPipeline ? device.createTexture({
+    size: [giW, giH],
+    format: 'rgba16float',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  }) : null
+  const giView = giTex ? giTex.createView() : null
+  const giDepthTex = giPipeline ? device.createTexture({
+    size: [giW, giH],
+    format: 'depth24plus',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  }) : null
+  const giDepthView = giDepthTex ? giDepthTex.createView() : null
+  const giSampler = giPipeline ? device.createSampler({ minFilter: 'linear', magFilter: 'linear' }) : null
+  const giSampleGroup = giPipeline ? device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(1),
+    entries: [
+      { binding: 0, resource: giView },
+      { binding: 1, resource: giSampler },
+    ],
+  }) : null
 
   let depthTex = null
   let depthView = null
@@ -500,6 +525,10 @@ async function init() {
     })
     depthView = depthTex.createView()
     invalidate()
+  }
+  if (isMobile) {
+    canvas.width = 360
+    canvas.height = 270
   }
   resizeTargets(canvas.width, canvas.height)
   window.__resizeTargets = resizeTargets
@@ -531,11 +560,11 @@ async function init() {
     const sdir = sunDir(state.az, state.el)
 
     uData.set(vp, 0)
-    uData.set([eye[0], eye[1], eye[2], 1], 16)
-    uData.set([sdir[0], sdir[1], sdir[2], 0], 20)
+    uData.set([eye[0], eye[1], eye[2], canvas.width], 16)
+    uData.set([sdir[0], sdir[1], sdir[2], canvas.height], 20)
     uData.set([state.floor[0], state.floor[1], state.floor[2], state.rough], 24)
     uData.set([state.wall[0], state.wall[1], state.wall[2], 0.78], 28)
-    uData.set([Number(state.mode), 1, state.golden || 0, 0], 32)
+    uData.set([Number(state.mode), 1, state.golden || 0, isMobile ? 1 : 0], 32)
     device.queue.writeBuffer(uniformBuf, 0, uData)
 
     const g = state.golden || 0
@@ -546,6 +575,29 @@ async function init() {
     ]
 
     const enc = device.createCommandEncoder()
+    const modeNum = Number(state.mode)
+    if (giPipeline && modeNum >= 1 && modeNum <= 4) {
+      const giPass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: giView,
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        }],
+        depthStencilAttachment: {
+          view: giDepthView,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'discard',
+          depthClearValue: 1,
+        },
+      })
+      giPass.setPipeline(giPipeline)
+      giPass.setBindGroup(0, giBindGroup0)
+      giPass.setVertexBuffer(0, vBuf)
+      giPass.setIndexBuffer(iBuf, 'uint32')
+      giPass.drawIndexed(indexCount)
+      giPass.end()
+    }
     const pass = enc.beginRenderPass({
       colorAttachments: [{
         view: ctx.getCurrentTexture().createView(),
@@ -562,6 +614,7 @@ async function init() {
     })
     pass.setPipeline(pipeline)
     pass.setBindGroup(0, bindGroup)
+    if (giSampleGroup) pass.setBindGroup(1, giSampleGroup)
     pass.setVertexBuffer(0, vBuf)
     pass.setIndexBuffer(iBuf, 'uint32')
     pass.drawIndexed(indexCount)

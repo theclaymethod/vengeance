@@ -20,6 +20,8 @@ function fail(e){
   $('output').hidden=false
 }
 async function main(){
+  const isMobile=innerWidth<=768||matchMedia('(pointer: coarse)').matches
+  const msaaSamples=isMobile?1:4
   const {device, format, context} = await openCanvas(canvas, fail)
   const [field,fleet]=await Promise.all([loadRelic('./relief/relic.json',device),slopCity(device)])
   const source = name => shaderSource(name + ".wgsl")
@@ -51,17 +53,17 @@ async function main(){
         {arrayStride:40,attributes:[
           {shaderLocation:3,offset:0,format:'float32x3'},{shaderLocation:4,offset:12,format:'float32x3'},
           {shaderLocation:5,offset:24,format:'float32'},{shaderLocation:6,offset:28,format:'float32x3'}]}]},
-      multisample:{count:4},
+      multisample:{count:msaaSamples},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       fragment:{module:car,entryPoint:'paint',targets:[{format:'rgba16float'}]}}),
     variants({layout:'auto',
       vertex:{module:car,entryPoint:'wheel',buffers:[{arrayStride:16,attributes:[
         {shaderLocation:0,offset:0,format:'float32x4'}]}]},
-      multisample:{count:4},
+      multisample:{count:msaaSamples},
       depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'},
       fragment:{module:car,entryPoint:'metal',targets:[{format:'rgba16float'}]}}),
     variants({layout:'auto',vertex:{module:car,entryPoint:'spray'},primitive:{topology:'triangle-strip'},
-      multisample:{count:4},
+      multisample:{count:msaaSamples},
       depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'},
       fragment:{module:car,entryPoint:'mist',targets:[{format:'rgba16float',blend:{
         color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},
@@ -88,7 +90,7 @@ async function main(){
   const stone=device.createTexture({size:[4096,4096],mipLevelCount:7,format:'rgba8unorm',
     usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING})
   const level=baseMipLevel=>stone.createView({baseMipLevel,mipLevelCount:1})
-  dispatch(encoder,crush,bindGroup(device,crush,{2:relief,3:sampler,15:level(0)}),512,512)
+  dispatch(encoder,crush,bindGroup(device,crush,{2:relief,3:sampler,4:frame,15:level(0)}),512,512)
   for(let i=1;i<stone.mipLevelCount;i++){
     dispatch(encoder,filterStone,bind(filterStone,14,level(i-1),level(i)),512>>i,512>>i)
   }
@@ -132,16 +134,24 @@ async function main(){
     }
     street=image('rgba16float');mirror=image('rgba16float')
     // Reuse the multisample attachments across the street and reflected views.
-    coverage=image('rgba16float',4);depth=image('depth24plus',4)
-    velocitySamples=moving?image('rgba16float',4):null
+    coverage=msaaSamples>1?image('rgba16float',msaaSamples):null
+    depth=image('depth24plus',msaaSamples)
+    velocitySamples=moving&&msaaSamples>1?image('rgba16float',msaaSamples):null
     velocities=moving?[image('rgba16float'),image('rgba16float')]:[street,mirror]
     display=[draw,photograph].map(pipe=>pools.map((s,i)=>
       bind(pipe,2,relief,sampler,frame,s,null,pipes[i],null,street,mirror,clamp,...velocities,stoneView,null,stoneSampler)))
   }
   function drawCars(enc,target,offset){
-    const {paint,cars,rims,wheelGroups,spray,droplets}=passes[Number(!!velocitySamples)]
-    const colorAttachments=[{view:coverage,resolveTarget:target,loadOp:'clear',storeOp:'discard'}]
-    if(velocitySamples)colorAttachments.push({view:velocitySamples,resolveTarget:velocities[offset],loadOp:'clear',storeOp:'discard'})
+    const moving=velocities[0]!==street
+    const {paint,cars,rims,wheelGroups,spray,droplets}=passes[Number(moving)]
+    const colorAttachments=[coverage
+      ? {view:coverage,resolveTarget:target,loadOp:'clear',storeOp:'discard'}
+      : {view:target,loadOp:'clear',storeOp:'store'}]
+    if(moving){
+      colorAttachments.push(velocitySamples
+        ? {view:velocitySamples,resolveTarget:velocities[offset],loadOp:'clear',storeOp:'discard'}
+        : {view:velocities[offset],loadOp:'clear',storeOp:'store'})
+    }
     const pass=enc.beginRenderPass({colorAttachments,
       depthStencilAttachment:{view:depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'discard'}})
     pass.setPipeline(paint)
@@ -155,7 +165,10 @@ async function main(){
       pass.setPipeline(spray)
       pass.setBindGroup(0,droplets[ticks%2])
       // Tire spray, two rain populations and near-road rebound droplets.
-      pass.draw(4,16*320+(values[3]>0?2*96*112+48*48:0))
+      const drops=isMobile
+        ? 16*24+(values[3]>0?24*28:0)
+        : 16*320+(values[3]>0?2*96*112+48*48:0)
+      pass.draw(4,drops)
     }
     pass.end()
   }
@@ -163,7 +176,7 @@ async function main(){
   let rotation=Math.PI/4
   const studio=()=>view.selectedIndex===4
   let stopped=matchMedia('(prefers-reduced-motion: reduce)').matches
-  let rate=1,steer=0,ticks=0,last=0,raf=0,fraction=0,reset=true
+  let rate=1,steer=0,ticks=0,last=0,raf=0,fraction=0,reset=true,frameCount=0
   let contact=null,press=null
   function request(){
     if(!raf&&!document.hidden&&!failed)raf=requestAnimationFrame(render)
@@ -189,6 +202,7 @@ async function main(){
     if(binding===frame){
       values[76]=movingCamera.checked&&!studio()?dolly(ticks/90):0
       values[77]=Number(post)
+      values[78]=isMobile?1:0
       const motion=history.sample({time:ticks/90,angle,frameRate,poses:values.subarray(12,28),
         camera:[0,.46,fleet.route+values[76]]})
       values[11]=Number(angle>0&&motion.some(v=>v!==0))
@@ -199,12 +213,13 @@ async function main(){
   function render(now){
     raf=0
     if(document.hidden||failed)return
-    const scale=Math.min(devicePixelRatio,2,1920/Math.max(innerWidth,innerHeight))
+    const scale=isMobile?Math.min(devicePixelRatio,.55):Math.min(devicePixelRatio,2,1920/Math.max(innerWidth,innerHeight))
     const w=Math.max(1,Math.round(innerWidth*scale)),h=Math.max(1,Math.round(innerHeight*scale))
     const angle=shutter.value==='custom'?Math.min(360,Math.max(0,degrees.valueAsNumber||0)):+shutter.value
-    const post=view.selectedIndex===0&&((focusMode.value!=='off'&&bounds(aperture)>0)||bounds(intensity)>0)
+    const post=!isMobile&&view.selectedIndex===0&&((focusMode.value!=='off'&&bounds(aperture)>0)||bounds(intensity)>0)
     const moving=!studio()&&(angle>0||post)
-    if(!display||canvas.width!==w||canvas.height!==h||!!velocitySamples!==moving)resize(w,h,moving)
+    const hasMoving=velocities&&velocities[0]!==street
+    if(!display||canvas.width!==w||canvas.height!==h||hasMoving!==moving)resize(w,h,moving)
     if(post)optics.resize(w,h)
     const elapsed=last&&!stopped&&!studio()?(now-last)*rate:0
     const enc=device.createCommandEncoder()
@@ -212,9 +227,9 @@ async function main(){
       dispatch(enc,seed,initial[ticks%2])
       reset=false
     }
-    fraction+=Math.min(5,elapsed*.09)
+    fraction+=isMobile?Math.min(2,elapsed*.022):Math.min(5,elapsed*.09)
     last=now
-    const n=Math.floor(fraction)
+    const n=isMobile?Math.min(1,Math.floor(fraction)):Math.floor(fraction)
     fraction-=n
     for(let i=0;i<n;i++){
       const {tick,pairs}=steps[i]
@@ -229,8 +244,9 @@ async function main(){
     if(view.selectedIndex===0||studio()){
       fleet.update(values)
       drawCars(enc,street,0)
-      if(!studio())drawCars(enc,mirror,1)
+      if(!studio()&&(!isMobile||frameCount%3===0))drawCars(enc,mirror,1)
     }
+    frameCount++
     const output=context.getCurrentTexture().createView()
     const pass=enc.beginRenderPass({colorAttachments:[{view:post?optics.target:output,loadOp:'clear',storeOp:'store'}]})
     pass.setPipeline(post?photograph:draw)

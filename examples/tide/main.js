@@ -12,19 +12,20 @@ function fail(error){
   $('output').hidden=false
 }
 async function main(){
+  const isMobile=innerWidth<=768||matchMedia('(pointer: coarse)').matches
   const {device, format, context} = await openCanvas(canvas, fail)
   const tide=await createTide(device)
-  const coast=await loadShader(device,'shade.wgsl',tide.common+'\nstruct Frame {size:vec2f,time:f32,drive:f32}\n')
+  const coast=await loadShader(device,'shade.wgsl',tide.common+'\nstruct Frame {size:vec2f,time:f32,drive:f32,mobile:f32,_p0:f32,_p1:f32,_p2:f32}\n')
   const shore=await device.createRenderPipelineAsync({layout:'auto',
     vertex:{module:coast,entryPoint:'quad'},fragment:{module:coast,entryPoint:'shade',targets:[{format}]}})
-  const finger=await createTouchLayer(device,tide)
+  const finger=await createTouchLayer(device,tide,isMobile)
   const bind = (pipeline,start,...resources) => bindGroup(device,pipeline,resources,start)
-  const frame={buffer:device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
+  const frame={buffer:device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
   const layers=tide.foam.map(foam=>[0,1].map(i=>bind(shore,0,tide.lattice,tide.repeat,tide.bed,tide.sampler,
     tide.state.createView(),frame,foam,finger.waves[i],finger.lights[i])))
   let paused=matchMedia('(prefers-reduced-motion: reduce)').matches
   const contacts=[null,null]
-  let stroke=0,last=0,time=0,raf=0
+  let stroke=0,last=0,time=0,raf=0,frameTick=0,tideAccum=0
   const tidalDrive=t=>.76+.14*Math.sin(t*.22)+.05*Math.sin(t*.53+1.1)
   // Establish a moving shore before the first presentation.
   for(let i=0;i<36;i++){
@@ -41,19 +42,26 @@ async function main(){
     const dt=paused||!last?0:Math.min((now-last)/1000,.05)
     last=now
     const learned=solver.selectedIndex===0
-    const scale=Math.min(devicePixelRatio,1.5,1650/Math.max(innerWidth,innerHeight))
+    const scale=isMobile?Math.min(devicePixelRatio,.6):Math.min(devicePixelRatio,1.5,1650/Math.max(innerWidth,innerHeight))
     const w=Math.max(1,Math.round(innerWidth*scale)),h=Math.max(1,Math.round(innerHeight*scale))
     if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
     const encoder=device.createCommandEncoder()
     const drive=tidalDrive(time)
     finger.encode(encoder,dt,contacts)
-    const next=tide.advance(encoder,dt,{strokes:contacts,drive,learned})
+    let simDt=dt
+    if(isMobile){
+      tideAccum+=dt
+      const activeTouch=contacts[0]||contacts[1]
+      if((++frameTick%4===0)||activeTouch){simDt=Math.min(tideAccum,1/90);tideAccum=0}
+      else simDt=0
+    }
+    const next=simDt>0?tide.advance(encoder,simDt,{strokes:contacts,drive,learned}):time
     // Even a swipe completed between frames gets one simulation tick.
     if(next!==time)for(let i=0;i<contacts.length;i++){
       if(contacts[i]?.released)contacts[i]=null
     }
     time=next
-    device.queue.writeBuffer(frame.buffer,0,new Float32Array([w,h,time,drive]))
+    device.queue.writeBuffer(frame.buffer,0,new Float32Array([w,h,time,drive,isMobile?1:0,0,0,0]))
     const pass=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]})
     pass.setPipeline(shore)
     pass.setBindGroup(0,layers[tide.layer][finger.layer])

@@ -2,7 +2,7 @@ struct Frame {
     size:vec2f,time:f32,rain:f32,
     steer:f32,mode:f32,poke:vec2f,tick:f32,fog:f32,lighting:f32,blur:f32,
     poses:array<vec4f,4>,profiles:array<vec4f,4>,lamps:array<vec4f,4>,motion:array<vec4f,4>,
-    cameraZ:f32,optics:f32,trim:vec4f
+    cameraZ:f32,optics:f32,mobile:f32,_pad:f32,trim:vec4f
 }
 @group(0) @binding(2) var relief:texture_2d<f32>;
 @group(0) @binding(3) var lin:sampler;
@@ -26,6 +26,7 @@ fn noise(p:vec2f)->f32{
 // The baked relief repeats every 2.13 m. Blend three copies, each shifted by
 // a random offset per triangle-grid vertex. Shifts keep the baked slopes valid.
 fn pavement(q:vec2f)->vec4f{
+    if(f.mobile>.5){return textureSampleLevel(relief,lin,q*.47,0.);}
     let g=mat2x2f(1.,0.,-.57735,1.1547)*q/1.35;
     let base=floor(g);
     let t=fract(g);
