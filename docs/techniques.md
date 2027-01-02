@@ -2,7 +2,7 @@
 
 Relic distills expensive offline light transport and physics teachers (`rsp-v1` packs) into tiny **840–4,920 B INT8** residual networks that execute in sub-millisecond Metal and WebGPU shaders. Every technique follows one core law: **keep geometry, visibility, conservation, and low-order physics analytic; spend neural bytes strictly on the smooth, high-order residual**.
 
-See also [TECHNIQUES.md](../TECHNIQUES.md) for scene-level parity discipline and [docs/teachers.md](teachers.md) for the `relic teacher` CLI and `rsp-v1` contract.
+See also [TECHNIQUES.md](../TECHNIQUES.md) for scene-level parity discipline, [docs/teachers.md](teachers.md) for the `relic teacher` CLI and `rsp-v1` contract, and [docs/multiscale.md](multiscale.md) for blending Techniques #1–#6 across `1 mm → 100+ km` via `web/multiscale.js` and `web/multiscale.wgsl`.
 
 ---
 
