@@ -6,9 +6,43 @@ const CLOUD_DIVISOR = 4;
 const HDR = 'rgba16float';
 const PANO = [384, 96];
 const MAX_PIXELS = 1920 * 1080;
-const BASIN = 320, SHEET = 768, DROPS = 24000;
-export const BASIN_STEP = 1 / 120;
-const DRIFT_STEPS = 216, BATCH = 240, SLOT = 256;
+const BATCH = 240, SLOT = 256;
+
+const DESKTOP = {
+  basin: 320, sheet: 768, drops: 24000, step: 1 / 120, driftSteps: 216, sea: [560, 620], bed: [560, 420], barrel: [220, 300], photons: 300,
+  oceanEvery: 1, skyEvery: 1, causticEvery: 1,
+};
+// A 390 px screen resolves none of the desktop's grid density. The basin keeps its 640 m extent on 4 m cells.
+const PHONE = {
+  basin: 160, sheet: 384, drops: 6000, step: 1 / 60, driftSteps: 108, sea: [224, 260], bed: [168, 160], barrel: [110, 150], photons: 150,
+  oceanEvery: 2, skyEvery: 4, causticEvery: 2,
+};
+
+function phoneShaders(code) {
+  const edit = (name, ...pairs) => pairs.reduce((text, [from, to]) => {
+    if (!text.includes(from)) throw Error(`${name}.wgsl has no "${from}" to scale for phones`);
+    return text.replaceAll(from, to);
+  }, code[name]);
+  return {
+    ...code,
+    common: edit('common', ['BASIN / 768.', `BASIN / ${PHONE.sheet}.`]),
+    sim: edit('sim', ['const N = 320;', `const N = ${PHONE.basin};`], ['const DX = 2.;', `const DX = ${640 / PHONE.basin}.;`]),
+    surface: edit('surface', ['320.', `${PHONE.basin}.`], ['768.', `${PHONE.sheet}.`], ['vec2i(767)', `vec2i(${PHONE.sheet - 1})`]),
+    clouds: edit('clouds', ['jitter, 112, 1.)', 'jitter, 40, 2.8)'], ['.5, 44, 2.5)', '.5, 28, 4.)']),
+    cliff: edit('cliff', ['mix(20., 8., smoothstep', 'mix(8., 4., smoothstep'], ['k < 8; k++', 'k < 3; k++'], ['/ 8.) * 1.9', '/ 3.) * 1.9'], ['return s / 8.;', 'return s / 3.;']),
+    warrior: edit('warrior', ['k < 44; k++', 'k < 24; k++'], ['k < 8 && block', 'k < 3 && block']),
+    mist: edit('mist', ['const STEPS = 36;', 'const STEPS = 18;']),
+    post: edit('post', ['let n = 14; let j = ign(px); var beam', 'let n = 8; let j = ign(px); var beam']),
+    water: edit('water',
+      ['const RINGS = 620u;', `const RINGS = ${PHONE.sea[1]}u;`], ['const SPOKES = 560u;', `const SPOKES = ${PHONE.sea[0]}u;`],
+      ['const ALONG = 300u;', `const ALONG = ${PHONE.barrel[1]}u;`], ['const ACROSS = 220u;', `const ACROSS = ${PHONE.barrel[0]}u;`],
+      ['const BED_RINGS = 420u;', `const BED_RINGS = ${PHONE.bed[1]}u;`], ['SPOKES + 1u); let spoke = id % (SPOKES + 1u);\n  let u = f32(ring) / f32(BED_RINGS)', `${PHONE.bed[0] + 1}u); let spoke = id % ${PHONE.bed[0] + 1}u;\n  let u = f32(ring) / f32(BED_RINGS)`],
+      ['f32(spoke) / f32(SPOKES) * 2. - 1.) * F.grid.y;\n  return vec3f(F.eye.xz + vec2f(sin(a), cos(a)) * r, r);\n}\n@vertex fn bedVertex', `f32(spoke) / ${PHONE.bed[0]}. * 2. - 1.) * F.grid.y;\n  return vec3f(F.eye.xz + vec2f(sin(a), cos(a)) * r, r);\n}\n@vertex fn bedVertex`],
+      ['i < 9; i++', 'i < 5; i++'], ['dt = t * .44;', 'dt = t * .9;'], ['f32(i) * .45) - q.y', 'f32(i) * .9) - q.y'], ['t *= 1.72;', 't *= 2.6;'],
+      ['i < 5; i++) {\n    let q = p + r * t;', 'i < 3; i++) {\n    let q = p + r * t;'], ['t *= 2.3;', 't *= 4.6;'],
+      ['id % 301u, id / 301u)) / 300.', `id % ${PHONE.photons + 1}u, id / ${PHONE.photons + 1}u)) / ${PHONE.photons}.`]),
+  };
+}
 
 async function load(path, kind) {
   const response = await fetch(new URL(path, import.meta.url), { cache: 'no-store' });
@@ -26,7 +60,7 @@ export async function loadAssets() {
   return { surfPack, cloudPack, wasm, code: { common, bake, surf, scatter, ocean, light, clouds, water, cliff, warrior, spray, post, sim, surface, mist } };
 }
 
-export async function createRenderer(device, context, format, assets, hero, yaw) {
+export async function createRenderer(device, context, format, assets, hero, yaw, phone) {
   const B = GPUBufferUsage, T = GPUTextureUsage, S = GPUShaderStage, ALL = S.VERTEX | S.FRAGMENT | S.COMPUTE;
   const compile = async (label, code) => {
     const module = device.createShaderModule({ label, code });
@@ -34,7 +68,9 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     if (bad) throw Error(`${label}.wgsl ${bad.lineNum}:${bad.linePos} ${bad.message}\n${code.split('\n')[bad.lineNum - 1]}`);
     return module;
   };
-  const c = assets.code;
+  const Q = phone ? PHONE : DESKTOP;
+  const { basin: BASIN, sheet: SHEET, drops: DROPS, step: BASIN_STEP, driftSteps: DRIFT_STEPS } = Q;
+  const c = phone ? phoneShaders(assets.code) : assets.code;
   const [bakeM, surfM, scatterM, oceanM, cloudM, waterM, cliffM, heroM, sprayM, postM, simM, surfaceM, mistM] = await Promise.all([
     compile('bake', c.bake), compile('surf', c.surf), compile('scatter', c.scatter), compile('ocean', c.ocean),
     compile('clouds', c.common + c.light + c.clouds), compile('water', c.common + c.water), compile('cliff', c.common + c.cliff),
@@ -238,11 +274,12 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     }
     return buffer(index, B.INDEX);
   };
-  const grids = { sea: grid(560, 620), bed: grid(560, 420), barrel: grid(220, 300), cloak: grid(72, 56), photons: grid(300, 300) };
+  const grids = { sea: grid(...Q.sea), bed: grid(...Q.bed), barrel: grid(...Q.barrel), cloak: grid(72, 56), photons: grid(Q.photons, Q.photons) };
 
   const columns = buffer(buildHeadland(hero, yaw), B.VERTEX);
   const columnCount = columns.size / 40;
   let shadowReady = false;
+  let frames = 0, causticAge = 0;
 
   let size = [0, 0], t;
   function resize(w, h) {
@@ -278,14 +315,19 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
 
     const sim = enc.beginComputePass({ label: 'simulate' });
     const run = (pipeline, groups, ...count) => { sim.setPipeline(pipeline); groups.forEach((g, i) => sim.setBindGroup(i, g)); sim.dispatchWorkgroups(...count); };
-    run(P.evolve, [fft.evolve], 32, 32, 3);
-    run(P.rows, [fft.rows], 1, 256, 3);
-    run(P.columns, [fft.columns], 1, 256, 3);
-    run(P.assemble, [fft.assemble], 32, 32, 3);
-    for (const [g, n] of fft.mips) run(P.halve, [g], n, n, 3);
-    run(P.panorama, [fixed, idle, skyOut], PANO[0] / 8, PANO[1] / 8);
-    run(P.groundShade, [fixed, idle, skyOut], 24, 24);
-    for (const [g, x, y] of panoMips) run(P.panoHalve, [fixed, idle, g], x, y);
+    const turn = frames++;
+    if (turn % Q.oceanEvery === 0) {
+      run(P.evolve, [fft.evolve], 32, 32, 3);
+      run(P.rows, [fft.rows], 1, 256, 3);
+      run(P.columns, [fft.columns], 1, 256, 3);
+      run(P.assemble, [fft.assemble], 32, 32, 3);
+      for (const [g, n] of fft.mips) run(P.halve, [g], n, n, 3);
+    }
+    if (turn % Q.skyEvery === 0) {
+      run(P.panorama, [fixed, idle, skyOut], PANO[0] / 8, PANO[1] / 8);
+      run(P.groundShade, [fixed, idle, skyOut], 24, 24);
+      for (const [g, x, y] of panoMips) run(P.panoHalve, [fixed, idle, g], x, y);
+    }
     if (view.basin) {
       run(P.sculpt, [fixed, idle, basin[now].sculpt], SHEET / 8, SHEET / 8);
       run(P.relief, [fixed, idle, basin[now].relief], SHEET / 8, SHEET / 8);
@@ -298,7 +340,8 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
       pass(enc, null, (p) => { p.setPipeline(P.rockShadow); p.setBindGroup(0, fixed); p.setVertexBuffer(0, columns); p.draw(columnCount); },
         { depth: { view: sunDepth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 } });
     }
-    if (view.submerged) {
+    causticAge = view.submerged ? causticAge + 1 : 0;
+    if (view.submerged && (causticAge - 1) % Q.causticEvery === 0) {
       pass(enc, causticTarget, (p) => { p.setPipeline(P.photons); p.setBindGroup(0, fixed); p.setBindGroup(1, dry); p.setIndexBuffer(grids.photons, 'uint32'); p.drawIndexed(grids.photons.size / 4, 3); });
       const mip = enc.beginComputePass();
       mip.setPipeline(P.panoHalve); mip.setBindGroup(0, fixed); mip.setBindGroup(1, idle);
@@ -331,7 +374,7 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     pass(enc, context.getCurrentTexture().createView(), (p) => quad(p, P.finish, fixed, idle, t.finishIn));
     device.queue.submit([enc.finish()]);
   }
-  return { render, resize, restartBasin, advanceBasin, driftBlend, cloudDivisor: CLOUD_DIVISOR };
+  return { render, resize, restartBasin, advanceBasin, driftBlend, basinStep: BASIN_STEP, cloudDivisor: CLOUD_DIVISOR };
 }
 
 // Retina windows would quadruple the march for no visible gain, so the buffer tops out at 1080p's pixel count.
