@@ -1,9 +1,10 @@
 """Sculpt, groom, bake and reference-render the Wet Dog in headless Blender 5.3.
 
-    Blender -b --factory-startup -P examples/wet-dog/build_dog_blender.py -- [bake] [ref] [face]
+    Blender -b --factory-startup -P examples/wet-dog/build_dog_blender.py -- [geo] [maps] [ref] [face]
 
-bake  writes dog_mesh.bin, dog_locks.bin and the coat / flow+AO bakes next to this file.
-ref   renders .scratch/wet-dog-opus/blender_ref.png with Cycles hair from the same lock data.
+geo   writes dog_mesh.bin and dog_locks.bin next to this file.
+maps  writes the coat and flow+AO bakes. Independent of geo, so both can run at once.
+ref   renders .scratch/wet-dog-ref2/blender_ref.png with Cycles hair from the same lock data.
 face  renders a portrait of the same scene.
 """
 
@@ -13,6 +14,7 @@ import math
 import struct
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import bpy
@@ -24,13 +26,13 @@ from mathutils.kdtree import KDTree
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-SCRATCH = ROOT / ".scratch" / "wet-dog-opus"
+SCRATCH = ROOT / ".scratch" / "wet-dog-ref2"
 sys.path.insert(0, str(HERE))
 
 import dog_groom as G  # noqa: E402
 import dog_sculpt as S  # noqa: E402
 
-ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else ["bake", "ref"]
+ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else ["geo", "maps", "ref"]
 BODY_VERTS = 20000
 TEX = 1024
 GUIDE_SCALE = 0.2
@@ -92,7 +94,7 @@ def sculpt_body(grid):
     smooth.iterations, smooth.factor, smooth.use_only_smooth = 3, 0.5, True
     bpy.ops.object.modifier_apply(modifier="relax")
     p = positions(ob)
-    face = G.smoothstep(0.42, 0.47, S.to_head(G.folded(p))[:, 2]) * (p[:, 1] > 0.55)
+    face = G.smoothstep(0.42, 0.47, S.to_head(S.folded(p))[:, 2]) * (p[:, 1] > 0.55)
     paws = G.smoothstep(0.06, 0.03, p[:, 1])
     r = G.rig(p)
     thin = np.maximum(r["is_ear"], r["is_tail"]).astype(float)
@@ -144,18 +146,21 @@ def sphere_patch(center, radius, fwd, lat0, lat1, nu, nv):
 
 
 def sew_bandana(field):
-    """Rolled collar plus a triangular drape that slides down the chest over the coat."""
-    up = np.array([0.0, 0.90, 0.43])
+    """Loosely twisted kerchief: slack folds at the collar, a point over the right chest, a knot at the left."""
+    up = np.array([0.10, 0.90, 0.43])
     up /= np.linalg.norm(up)
-    center = np.array([0.0, 0.588, 0.240])
+    center = S.from_build(np.array([0.0, 0.582, 0.238]))
     front = np.array([0.0, 0.0, 1.0])
     front = front - up * (front @ up)
     front /= np.linalg.norm(front)
     side = np.cross(up, front)
-    nphi, rows = 144, 30
+    nphi, rows = 176, 26
     phi = np.linspace(-np.pi, np.pi, nphi + 1)
     e = np.cos(phi)[:, None] * front + np.sin(phi)[:, None] * side
-    taper = np.clip(1 - np.abs(phi) / math.radians(118), 0, 1)
+    point = np.clip(1 - np.abs(phi + 0.42) / math.radians(100), 0, 1) ** 1.15
+    knot = np.exp(-(((phi - 1.45) / 0.16) ** 2))
+    drop = 0.090 * point + 0.062 * np.clip(1 - np.abs(phi - 1.47) / 0.24, 0, 1) ** 0.8
+    slack = 0.5 + 0.5 * np.cos(phi + 0.2)
 
     def press(p, h):
         for _ in range(10):
@@ -163,34 +168,36 @@ def sew_bandana(field):
         return p
 
     sheet, arc = [], []
-    for k, (along, puff) in enumerate([(0.016, 0.018), (0.014, 0.0245), (0.006, 0.0285), (-0.004, 0.0285), (-0.010, 0.0255), (-0.013, 0.0235)]):
-        roll = 0.0016 * np.sin(phi * 7 + k * 1.1) + 0.0011 * np.sin(phi * 17 - k * 1.7)
+    profile = [(0.024, 0.0130), (0.019, 0.0215), (0.010, 0.0255), (0.001, 0.0200), (-0.006, 0.0175), (-0.013, 0.0240), (-0.021, 0.0265), (-0.027, 0.0215)]
+    for k, (along, puff) in enumerate(profile):
+        wave = 0.0042 * np.sin(phi * 5 + k * 0.9) + 0.0016 * np.sin(phi * 13 - k * 1.7)
         r = np.full(nphi + 1, 0.075)
-        start = center + up * (along + 0.35 * roll)[:, None]
+        pinch = 1 - 0.75 * knot
+        start = center + up * (along * pinch * (0.75 + 0.45 * slack) - 0.010 * slack + 0.9 * wave)[:, None]
         for _ in range(40):
-            r = r + np.clip((puff + roll) - field(start + e * r[:, None]), -0.01, 0.01)
+            r = r + np.clip((puff + 0.004 * slack + wave + 0.009 * knot) - field(start + e * r[:, None]), -0.01, 0.01)
         sheet.append(start + e * r[:, None])
-        arc.append(np.full(nphi + 1, k * 0.008))
+        arc.append(np.full(nphi + 1, k * 0.0085))
     p = sheet[-1].copy()
-    drop = 0.158 * taper**0.92
     for j in range(1, rows + 1):
+        v = j / rows
         g = field.grad(p, 0.010)
         down = np.array([0.0, -1.0, 0.0]) - g * (-g[:, 1:2])
-        down[:, 0] -= 1.3 * p[:, 0] * (j / rows)
+        lean = np.where(phi < 1.1, np.clip(-0.036 - p[:, 0], -0.05, 0.05) * 9.0, 0.0)
+        down[:, 0] += lean * v
         down /= np.maximum(np.linalg.norm(down, axis=-1, keepdims=True), 1e-6)
         p = p + down * (drop / rows)[:, None]
-        v = j / rows
-        fold = 0.0034 * np.sin(phi * 6.0 + 2.2 * v + 0.6) * np.sin(np.pi * min(v * 1.2, 1)) * taper
-        fold += 0.0020 * np.sin(phi * 13.0 - 3.0 * v) * (1 - v)
-        p = press(p, 0.0255 + 0.004 * v + fold)
+        fold = (0.0046 * np.sin(phi * 5.0 + 2.6 * v + 0.6) + 0.0022 * np.sin(phi * 12.0 - 3.0 * v)) * np.sin(np.pi * min(0.25 + v * 0.9, 1)) * np.minimum(drop / 0.05, 1)
+        p = press(p, 0.0205 + 0.004 * v + 0.007 * v * v * (phi < 1.1) + fold)
         sheet.append(p.copy())
-        arc.append(0.040 + drop * v)
+        arc.append(0.0595 + drop * v)
     v = np.concatenate(sheet)
     uv = np.stack([np.tile(phi * 0.098, len(sheet)), np.concatenate(arc)], -1)
     f = []
+    last = len(profile) - 1
     for j in range(len(sheet) - 1):
         for i in range(nphi):
-            if j >= 5 and max(drop[i], drop[i + 1]) <= 0:
+            if j >= last and max(drop[i], drop[i + 1]) <= 0:
                 continue
             k = j * (nphi + 1) + i
             f += [(k, k + 1, k + nphi + 1), (k + 1, k + nphi + 2, k + nphi + 1)]
@@ -238,14 +245,14 @@ def scatter_roots(ob):
     n = (nrm[tri] * w[..., None]).sum(1)
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
     r = G.rig(pts)
-    h = S.to_head(G.folded(pts))
+    h = S.to_head(S.folded(pts))
     eye = (h - S.HEAD_EYE) @ S.basis(S.EYE_FWD).T
-    clear_eye = (np.hypot(eye[:, 0] / 0.0150, eye[:, 1] / 0.0122) > 1) | (eye[:, 2] < -0.002)
+    clear_eye = (np.hypot((eye[:, 0] + 0.0015) / 0.0182, eye[:, 1] / 0.0142) > 1) | (eye[:, 2] < -0.002)
     nose = (pts - S.NOSE) / (np.array([0.0215, 0.0165, 0.0190]) * S.NOSE_SCALE)
     clear_nose = np.linalg.norm(nose, axis=-1) > 1
-    lip = (np.abs(h[:, 1] - (0.6815 - 0.24 * h[:, 0])) > 0.0022) | (h[:, 2] < 0.50)
+    lip = S.lip_line(h) > 0.0030
     sole = (pts[:, 1] > 0.004) & (n[:, 1] > -0.75) | (pts[:, 1] > 0.06)
-    ok = clear_eye & clear_nose & lip & sole
+    ok = clear_eye & clear_nose & lip & sole & (G.lip_spot(pts) < 0.3)
     pts, n = pts[ok], n[ok]
     gap = G.spacing(pts, {k: v[ok] for k, v in r.items()})
     cell = np.floor(pts / (gap * 0.55)[:, None]).astype(np.int64)
@@ -427,14 +434,14 @@ def vertex_color(ob, rgb, mat):
 
 
 def plaid(uv):
-    """Bias-cut burgundy / rust / cream / navy flannel, linear RGB."""
+    """Bias-cut orange / navy / yellow twill over burgundy, linear RGB."""
     a, b = (uv[:, 0] + uv[:, 1]) / math.sqrt(2), (uv[:, 0] - uv[:, 1]) / math.sqrt(2)
-    wine, rust, cream, navy = G.srgb(98, 38, 46), G.srgb(206, 96, 52), G.srgb(238, 208, 160), G.srgb(52, 78, 128)
+    wine, rust, cream, navy = G.srgb(112, 42, 40), G.srgb(206, 102, 46), G.srgb(236, 188, 104), G.srgb(40, 62, 112)
 
     def warp(t):
         t = np.mod(t / 0.052, 1.0)
         c = np.tile(wine, (len(t), 1))
-        for lo, hi, col in ((0.30, 0.56, rust), (0.56, 0.66, cream), (0.70, 0.82, navy), (0.90, 0.925, cream), (0.14, 0.165, navy)):
+        for lo, hi, col in ((0.24, 0.50, rust), (0.50, 0.545, cream), (0.545, 0.80, navy), (0.655, 0.69, cream), (0.90, 0.93, cream), (0.08, 0.11, navy)):
             c = np.where(((t > lo) & (t < hi))[:, None], col, c)
         return c
 
@@ -544,6 +551,32 @@ def shoot(path, az, el, dist, target, size, lens=58, samples=72):
     log("rendered", path.name)
 
 
+def bake_maps(body):
+    """Coat colour and combing + occlusion, in the body atlas."""
+    others = [o for o in bpy.context.scene.objects if o is not body and not o.hide_render]
+    for o in others:
+        o.hide_render = True
+    pos = to_app(bake(body, "EMIT", TEX, 1, "Position")[:, :3].astype(float))
+    nrm = to_app(bake(body, "EMIT", TEX, 1, "Normal")[:, :3].astype(float))
+    ao = bake(body, "AO", TEX, 48)[:, 0]
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-6)
+    live = np.abs(pos).sum(-1) > 1e-6
+    rgb, flow = np.zeros((len(pos), 3)), np.zeros((len(pos), 3))
+
+    def paint(part):
+        r = G.rig(pos[part])
+        comb, _ = G.groom_params(pos[part], nrm[part], r)
+        rgb[part] = encode_srgb(G.coat_color(pos[part], r))
+        flow[part] = np.concatenate([octa(comb), ao[part][:, None]], 1)
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(paint, np.array_split(np.flatnonzero(live), 24)))
+    save_webp("coat.webp", flood(rgb, live), 86)
+    save_webp("flow_ao.webp", flood(flow, live), 84)
+    for o in others:
+        o.hide_render = False
+
+
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     SCRATCH.mkdir(parents=True, exist_ok=True)
@@ -570,6 +603,11 @@ def main():
         lids.append(add_mesh("lid", v, t, uv))
         lids[-1].hide_render = True
 
+    if "maps" in ARGS:
+        bake_maps(body)
+    if not {"geo", "ref", "face"} & set(ARGS):
+        return
+
     root, normal, gap = scatter_roots(body)
     log(len(root), "locks")
     cloth = positions(bandana)
@@ -593,37 +631,19 @@ def main():
     )
     log("groomed")
 
-    if "bake" in ARGS:
+    if "geo" in ARGS:
         parts = [mesh_arrays(o) for o in (body, nose, bandana, eyes[0][0], eyes[1][0], lids[0], lids[1])]
         parts[0][2][:, 1] = 1 - parts[0][2][:, 1]
         pack_mesh(parts)
         pack_locks(L)
-        for o in (nose, bandana, *lids, *(e for e, _ in eyes)):
-            o.hide_render = True
-        pos = to_app(bake(body, "EMIT", TEX, 1, "Position")[:, :3].astype(float))
-        nrm = to_app(bake(body, "EMIT", TEX, 1, "Normal")[:, :3].astype(float))
-        ao = bake(body, "AO", TEX, 48)[:, 0]
-        nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-6)
-        live = np.abs(pos).sum(-1) > 1e-6
-        rgb, flow = np.zeros((len(pos), 3)), np.zeros((len(pos), 3))
-        idx = np.flatnonzero(live)
-        for part in np.array_split(idx, max(1, len(idx) // 120000)):
-            rr = G.rig(pos[part])
-            rgb[part] = encode_srgb(G.coat_color(pos[part], rr))
-            comb, _ = G.groom_params(pos[part], nrm[part], rr)
-            flow[part] = np.concatenate([octa(comb), ao[part][:, None]], 1)
-        save_webp("coat.webp", flood(rgb, live), 86)
-        save_webp("flow_ao.webp", flood(flow, live), 84)
-        for o in (nose, bandana, *(e for e, _ in eyes)):
-            o.hide_render = False
 
     if "ref" in ARGS or "face" in ARGS:
         reference_scene(body, nose, eyes, bandana, L)
         if "ref" in ARGS:
-            shoot(SCRATCH / "blender_ref.png", 0.62, 0.10, 2.15, (0.0, 0.43, 0.02), (1280, 1000), samples=64)
+            shoot(SCRATCH / "blender_ref.png", 0.78, 0.20, 2.30, (0.0, 0.45, 0.0), (1280, 1000), samples=64)
         if "face" in ARGS:
-            shoot(SCRATCH / "blender_face.png", 0.14, 0.16, 1.05, (0.0, 0.640, 0.36), (700, 700), samples=32)
-            shoot(SCRATCH / "blender_side.png", 1.50, 0.08, 2.15, (0.0, 0.43, 0.00), (600, 600), samples=20)
+            shoot(SCRATCH / "blender_face.png", 0.14, 0.16, 1.05, (0.0, 0.710, 0.34), (700, 700), samples=32)
+            shoot(SCRATCH / "blender_side.png", 1.50, 0.08, 2.40, (0.0, 0.46, -0.05), (600, 600), samples=20)
     log("done")
 
 

@@ -57,11 +57,14 @@ struct Rig { u: f32, twist: f32, head: f32, ear: f32, tail: f32 }
 const PI = 3.14159265;
 const TAU = 6.28318531;
 const SUN_DIR = vec3f(0.1001, 0.4204, -0.9018);
-const KEY_DIR = vec3f(-0.5547, 0.6010, 0.5755);
-const SUN_RGB = vec3f(1.0, 0.70, 0.41) * 6.6;
+const KEY_DIR = vec3f(0.35, 0.60, 0.7194);
+const SUN_RGB = vec3f(1.0, 0.80, 0.60) * 5.6;
 const KEY_RGB = vec3f(1.0, 0.965, 0.93) * 3.7;
-const SKY_RGB = vec3f(0.74, 0.77, 0.84) * 1.12;
+const SKY_RGB = vec3f(0.77, 0.785, 0.82) * 1.12;
 const BOUNCE_RGB = vec3f(0.30, 0.27, 0.25) * 0.62;
+const BODY_HUB = 0.50;
+const HEAD_HUB = 0.715;
+const SILVER = vec3f(0.27, 0.275, 0.285);
 const WATER = vec3f(0.92, 0.96, 1.0);
 
 fn hash1(n: f32) -> f32 { return fract(sin(n * 12.9898) * 43758.5453); }
@@ -117,8 +120,8 @@ fn pose(rest: vec3f, r: Rig) -> vec3f {
 
   let roll = 0.74 * spine(0.10, 0.0) + F.calm * 0.13 * sin(F.time * 0.62 + 0.9);
   var h = p;
-  h = vec3f(turn(h.xy, vec2f(0.0, 0.655), roll), h.z);
-  let yz = turn(h.yz, vec2f(0.600, 0.235), -F.pitch);
+  h = vec3f(turn(h.xy, vec2f(0.0, HEAD_HUB), roll), h.z);
+  let yz = turn(h.yz, vec2f(0.662, 0.235), -F.pitch);
   h = vec3f(h.x, yz);
   let zx = turn(h.zx, vec2f(0.235, 0.0), F.yaw);
   h = vec3f(zx.y, h.y, zx.x);
@@ -126,9 +129,9 @@ fn pose(rest: vec3f, r: Rig) -> vec3f {
   h += vec3f(-0.20 * sin(carry), -0.014 * F.env, 0.0);
 
   let theta = 0.36 * spine(r.u, 0.0) * r.twist;
-  let breath = 1.0 + 0.011 * sin(F.time * 2.3) * smoothstep(0.30, 0.42, p.y) * (1.0 - smoothstep(0.22, 0.34, abs(p.z + 0.02)));
+  let breath = 1.0 + 0.011 * sin(F.time * 2.3) * smoothstep(0.35, 0.47, p.y) * (1.0 - smoothstep(0.24, 0.38, abs(p.z + 0.05)));
   var b = vec3f(p.x * breath, p.y, p.z);
-  b = vec3f(turn(b.xy, vec2f(0.0, 0.435), theta), b.z);
+  b = vec3f(turn(b.xy, vec2f(0.0, BODY_HUB), theta), b.z);
   b.y -= 0.016 * F.env * r.twist;
   if (r.tail > 0.0) {
     let k = smoothstep(0.0, 1.0, r.tail) * 0.75 + 0.25 * r.tail;
@@ -176,7 +179,7 @@ fn bendLocks(@builtin(global_invocation_id) id: vec3u) {
   let wet = wetAt(L.u);
   let n = poseDir(L.root, L.normal, r);
   let root = pose(L.root, r);
-  let hub = mix(vec2f(0.0, 0.44), vec2f(0.0, 0.66), L.head);
+  let hub = vec2f(0.0, mix(BODY_HUB, HEAD_HUB, L.head));
   let arm = root.xy - hub;
   let tangent = vec3f(-arm.y, arm.x, 0.0) / max(length(arm), 0.03);
   let lag = (f.y - 0.5) * 2.0;
@@ -208,7 +211,7 @@ fn bendLocks(@builtin(global_invocation_id) id: vec3u) {
   g.normal = vec4f(n, wet);
   g.tune = vec4f(
     L.curl * (0.55 + 0.52 * puff + 0.30 * loft) * (1.0 - 0.45 * wet * long),
-    mix(0.42 + 0.22 * smoothstep(0.0, 0.1, L.tail), 0.20 + 0.20 * smoothstep(0.0, 0.1, L.tail), f.x * step(0.001, wet)),
+    mix(mix(0.66, 0.42, long), 0.20 + 0.20 * smoothstep(0.0, 0.1, L.tail), f.x * step(0.001, wet)),
     mix(1.10, 0.86, wet),
     lag,
   );
@@ -304,6 +307,11 @@ fn shadeStrands(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroup
   let base = strand * POINTS;
   let vary = mix(0.74, 1.24, hashU(strand + 77u));
   var albedo = L.color * vary;
+  // Merle is salt-and-pepper: silver hairs threaded through charcoal locks, most on the ears.
+  let peak = max(albedo.r, albedo.b);
+  let dark = smoothstep(0.004, 0.022, peak) * (1.0 - smoothstep(0.08, 0.26, peak));
+  let grizzle = max(max(smoothstep(0.0, 0.2, abs(L.ear)) * 0.34, L.head * 0.22), 0.09 + 0.09 * smoothstep(0.1, 0.5, L.tail));
+  albedo = mix(albedo, SILVER * vary, dark * 0.85 * step(hashU(strand + 613u), grizzle));
   let luma = dot(albedo, vec3f(0.3, 0.6, 0.1));
   let soaked = pow(max(albedo, vec3f(0.0)), vec3f(1.28)) * 0.37;
   albedo = mix(albedo, soaked, wet);
@@ -346,10 +354,10 @@ fn shadeStrands(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroup
       let s1 = pow(sqrt(max(1.0 - h1 * h1, 0.0)), mix(58.0, 190.0, wet));
       let s2 = pow(sqrt(max(1.0 - h2 * h2, 0.0)), mix(16.0, 42.0, wet));
       let face = smoothstep(-0.25, 0.45, dot(N, D));
-      let R = (mix(0.050, 0.20, wet) * s1 + albedo * mix(0.26, 0.46, wet) * s2) * face;
+      let R = (mix(0.026, 0.085, wet) * s1 + albedo * mix(0.26, 0.46, wet) * s2) * face;
       let through = pow(max(dot(-V, D), 0.0), 5.0);
       let rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
-      let TT = (sqrt(albedo) * 0.55 + 0.05) * (0.14 + 1.15 * through) * (0.25 + rim) * mix(1.0, 0.55, wet);
+      let TT = (sqrt(albedo) * 0.55 * smoothstep(vec3f(0.0), vec3f(0.12), albedo) + 0.012) * (0.14 + 1.15 * through) * (0.25 + rim) * mix(1.0, 0.55, wet);
       c += E * (diffuse + R + TT * select(0.10, 1.0, isSun)) * depthInCoat;
     }
     let skyW = 0.5 + 0.5 * N.y;
@@ -471,7 +479,7 @@ fn meshAt(v: MeshIn, lift: f32) -> MeshOut {
   let wet = wetAt(v.s.x);
   let rest = MESH_LO + v.q.xyz * (MESH_HI - MESH_LO);
   let eyeGap = min(length(vec3f(abs(rest.x), rest.yz) - EYE_POS) - 0.020, length(rest - NOSE_POS) - 0.030);
-  let depth = mix(0.0100, 0.0036, wet) * smoothstep(0.0, 0.030, eyeGap) * smoothstep(0.0, 0.05, rest.y);
+  let depth = mix(0.0085, 0.0034, wet) * mix(1.0, 0.45, v.w.y) * smoothstep(0.0, 0.030, eyeGap) * smoothstep(0.0, 0.05, rest.y);
   var o = meshAt(v, s * depth);
   o.shell = select(s, 2.0, depth < 0.0008);
   o.clip = F.viewProj * vec4f(o.world, 1.0);
@@ -526,7 +534,7 @@ fn undercoat(v: MeshOut, depthShade: f32) -> vec3f {
 }
 
 @fragment fn skinFrag(v: MeshOut) -> @location(0) vec4f {
-  return vec4f(undercoat(v, mix(0.62, 0.42, wetAt(v.u))), 1.0);
+  return vec4f(undercoat(v, mix(0.74, 0.46, wetAt(v.u))), 1.0);
 }
 @fragment fn skinMirrorFrag(v: MeshOut) -> @location(0) vec4f {
   return vec4f(undercoat(v, 0.5), 1.0);
@@ -541,7 +549,7 @@ fn undercoat(v: MeshOut, depthShade: f32) -> vec3f {
   let facing = abs(dot(normalize(v.normal), normalize(F.eye - v.world)));
   let keep = smoothstep(0.0, 0.10, n - v.shell * 0.60 - 0.10 * (1.0 - smoothstep(0.1, 0.5, facing)));
   if (keep < 0.35 || v.shell > 1.5) { discard; }
-  return vec4f(undercoat(v, mix(0.62, 1.0, v.shell)), 1.0);
+  return vec4f(undercoat(v, mix(0.74, 1.0, v.shell)), 1.0);
 }
 
 fn ggx(nh: f32, rough: f32) -> f32 {
@@ -599,7 +607,7 @@ fn gloss(n: vec3f, v: vec3f, rough: f32, f0: f32, sun: f32, key: f32, ao: f32) -
   let weave = mix(0.5, twill, fade);
   let c1 = plaidBand(a);
   let c2 = plaidBand(b);
-  var base = mix(c1, c2, 0.5 + 0.22 * (weave - 0.5)) * mix(0.90, 1.06, weave);
+  var base = mix(mix(c1, c2, 0.5 + 0.22 * (weave - 0.5)), sqrt(c1 * c2), 0.55) * mix(0.90, 1.06, weave);
   let hem = smoothstep(0.0030, 0.0022, abs(v.uv.y - 0.012)) * step(v.uv.y, 0.02);
   base *= 1.0 - 0.18 * hem;
   base = mix(base, pow(base, vec3f(1.2)) * 0.5, wet);
@@ -612,7 +620,7 @@ fn gloss(n: vec3f, v: vec3f, rough: f32, f0: f32, sun: f32, key: f32, ao: f32) -
   let key = softLit(keyMap, F.keyProj, v.world + n * 0.003, 80.0, 0.016);
   let w1 = clamp((dot(n, SUN_DIR) + 0.15) / 1.15, 0.0, 1.0);
   let w2 = clamp((dot(n, KEY_DIR) + 0.15) / 1.15, 0.0, 1.0);
-  let ao = smoothstep(0.50, 0.64, v.rest.y) * -0.45 + 1.0;
+  let ao = smoothstep(0.58, 0.70, v.rest.y) * -0.45 + 1.0;
   let sheen = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.16;
   var c = (base + sheen * (1.0 - wet)) * (SUN_RGB * sun * w1 * 0.5 + KEY_RGB * key * w2 * 0.62 + mix(BOUNCE_RGB, SKY_RGB, 0.5 + 0.5 * n.y) * ao * 0.8);
   c += gloss(n, view, 0.45, 0.035 * wet, sun, key, ao) * wet;
@@ -622,12 +630,13 @@ fn gloss(n: vec3f, v: vec3f, rough: f32, f0: f32, sun: f32, key: f32, ao: f32) -
 fn plaidBand(x: f32) -> vec3f {
   let t = fract(x / 0.052);
   let w = max(fwidth(x / 0.052), 0.006);
-  var c = vec3f(0.122, 0.019, 0.027);
-  c = mix(c, vec3f(0.45, 0.098, 0.036), bandMask(t, 0.30, 0.56, w));
-  c = mix(c, vec3f(0.78, 0.60, 0.34), bandMask(t, 0.56, 0.66, w));
-  c = mix(c, vec3f(0.034, 0.076, 0.215), bandMask(t, 0.70, 0.82, w));
-  c = mix(c, vec3f(0.78, 0.60, 0.34), bandMask(t, 0.90, 0.925, w));
-  c = mix(c, vec3f(0.034, 0.076, 0.215), bandMask(t, 0.14, 0.165, w));
+  var c = vec3f(0.160, 0.023, 0.021);
+  c = mix(c, vec3f(0.46, 0.120, 0.030), bandMask(t, 0.24, 0.50, w));
+  c = mix(c, vec3f(0.80, 0.47, 0.13), bandMask(t, 0.50, 0.545, w));
+  c = mix(c, vec3f(0.020, 0.046, 0.155), bandMask(t, 0.545, 0.80, w));
+  c = mix(c, vec3f(0.80, 0.47, 0.13), bandMask(t, 0.655, 0.69, w));
+  c = mix(c, vec3f(0.80, 0.47, 0.13), bandMask(t, 0.90, 0.93, w));
+  c = mix(c, vec3f(0.020, 0.046, 0.155), bandMask(t, 0.08, 0.11, w));
   return c;
 }
 fn bandMask(t: f32, a: f32, b: f32, w: f32) -> f32 {
@@ -652,10 +661,10 @@ fn bandMask(t: f32, a: f32, b: f32, w: f32) -> f32 {
   let upAxis = poseDir(center, vec3f(0.0, 1.0, 0.0), r);
   let az = atan2(dot(flat_, upAxis), dot(flat_, cross(upAxis, axis)));
   let fiber = noise3(vec3f(cos(az) * 11.0, sin(az) * 11.0, rad * 5.0)) * 0.6 + noise3(vec3f(cos(az) * 27.0, sin(az) * 27.0, rad * 7.0)) * 0.4;
-  let amber = mix(vec3f(0.050, 0.016, 0.006), vec3f(0.215, 0.078, 0.024), fiber);
-  let hazel = mix(vec3f(0.060, 0.050, 0.026), vec3f(0.225, 0.196, 0.112), fiber);
+  let amber = mix(vec3f(0.046, 0.017, 0.007), vec3f(0.180, 0.078, 0.030), fiber);
+  let hazel = mix(vec3f(0.050, 0.041, 0.022), vec3f(0.190, 0.160, 0.088), fiber);
   var iris = select(amber, hazel, side > 0.0);
-  let pupil = 0.40;
+  let pupil = 0.42;
   let edge = 0.80;
   iris *= mix(1.35, 0.75, smoothstep(pupil, edge, rad));
   iris *= 1.0 - 0.86 * smoothstep(edge - 0.15, edge, rad);
@@ -681,7 +690,7 @@ fn bandMask(t: f32, a: f32, b: f32, w: f32) -> f32 {
   let fwd = normalize(vec3f(EYE_FWD.x * side, EYE_FWD.yz));
   let hinge = normalize(cross(vec3f(0.0, 1.0, 0.0), fwd));
   let upper = k == 0u;
-  let open = select(3.80, -0.53, upper);
+  let open = select(3.68, -0.58, upper);
   let shut = select(3.50, 0.20, upper);
   let a = mix(open, shut, F.blink);
   let q = rest - c;
@@ -762,10 +771,10 @@ fn terrace(p: vec3f, view: vec3f, dist: f32, screen: vec2f) -> vec3f {
 
   var ao = 1.0;
   for (var s = -1.0; s < 2.0; s += 2.0) {
-    ao *= 1.0 - 0.80 * paw(p.xz, vec2f(s * FRONT_PAW.x, FRONT_PAW.y), 0.062);
-    ao *= 1.0 - 0.80 * paw(p.xz, vec2f(s * HIND_PAW.x, HIND_PAW.y), 0.062);
+    ao *= 1.0 - 0.80 * paw(p.xz, vec2f(s * FRONT_PAW.x, FRONT_PAW.y - s * FRONT_PAW.z), 0.062);
+    ao *= 1.0 - 0.80 * paw(p.xz, vec2f(s * HIND_PAW.x, HIND_PAW.y - s * HIND_PAW.z), 0.062);
   }
-  let body = p.xz / vec2f(0.26, 0.52);
+  let body = (p.xz + vec2f(0.0, 0.05)) / vec2f(0.24, 0.56);
   ao *= 1.0 - 0.50 * exp(-dot(body, body) * 1.1);
 
   let sun = softLit(sunMap, F.sunProj, p + vec3f(0.0, 0.004, 0.0), 42.0, 0.022);
@@ -842,7 +851,7 @@ fn flingWater(@builtin(global_invocation_id) id: vec3u) {
       let fringe = max(abs(L.ear), L.tail);
       let envThen = smoothstep(0.0, 0.12, born) * (1.0 - smoothstep(0.62, 1.0, born));
       let amp = mix(0.36, 0.74, L.head) * envThen;
-      let hub = mix(vec2f(0.0, 0.44), vec2f(0.0, 0.66), L.head);
+      let hub = vec2f(0.0, mix(BODY_HUB, HEAD_HUB, L.head));
       let start = vec3f(turn(L.root.xy, hub, amp * sin(wave)), L.root.z) + L.off[6].xyz * (0.5 + 0.5 * h5);
       let arm = start.xy - hub;
       let spin = amp * cos(wave) * TAU * 4.60 / F.shakeSpan;

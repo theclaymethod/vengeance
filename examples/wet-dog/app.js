@@ -27,23 +27,23 @@ const RAIN_DROPS = 5200;
 const MIST_DROPS = 480;
 const SHELLS = 7;
 
-const MESH_LO = [-0.195, -0.012, -0.6];
-const MESH_HI = [0.195, 0.93, 0.66];
+const MESH_LO = [-0.195, -0.012, -0.66];
+const MESH_HI = [0.195, 0.96, 0.6];
 const HEAD_SCALE = 1.17;
 const headPoint = ([x, y, z]) => {
   const k = z > 0.465 ? 0.465 + (z - 0.465) * 0.84 : z;
-  return [x * HEAD_SCALE, (y - 0.7) * HEAD_SCALE + 0.66, (k - 0.33) * HEAD_SCALE + 0.285];
+  return [x * HEAD_SCALE, (y - 0.7) * HEAD_SCALE + 0.72, (k - 0.33) * HEAD_SCALE + 0.28];
 };
-const loinPoint = ([x, y, z]) => [x, y, z < 0.1 ? 0.1 + (z - 0.1) * 0.87 : z];
-const EYE_POS = headPoint([0.04, 0.745, 0.47]);
-const EYE_SIZE = 0.013 * HEAD_SCALE;
+const EYE_POS = headPoint([0.0425, 0.746, 0.472]);
+const EYE_SIZE = 0.0148 * HEAD_SCALE;
 const NOSE_POS = headPoint([0, 0.712, 0.577]);
 const EAR_HINGE = headPoint([0.07, 0.786, 0.384]);
-const TAIL_BASE = loinPoint([0, 0.52, -0.335]);
-const HIND_PAW = loinPoint([0.104, 0, -0.3]);
+const TAIL_BASE = [0, 0.586, -0.401];
+const FRONT_PAW = [0.086, 0.17, 0.034];
+const HIND_PAW = [0.094, -0.366, 0.012];
 
 const SUN_DIR = [0.1001, 0.4204, -0.9018];
-const KEY_DIR = [-0.5547, 0.601, 0.5755];
+const KEY_DIR = [0.35, 0.6, 0.7194];
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const mix = (a, b, t) => a + (b - a) * t;
@@ -78,14 +78,14 @@ const GARDEN_RANGE = 12.0;
 const MESH_LO = ${vec(MESH_LO)};
 const MESH_HI = ${vec(MESH_HI)};
 const EYE_POS = ${vec(EYE_POS)};
-const EYE_FWD = vec3f(0.30, 0.02, 0.954);
+const EYE_FWD = vec3f(0.24, 0.02, 0.971);
 const EYE_SIZE = ${num(EYE_SIZE)};
 const NOSE_POS = ${vec(NOSE_POS)};
-const NOSE_SIZE = 1.17;
+const NOSE_SIZE = 1.34;
 const EAR_HINGE = ${vec(EAR_HINGE.slice(0, 2))};
 const TAIL_BASE = ${vec(TAIL_BASE)};
-const FRONT_PAW = vec2f(0.097, 0.170);
-const HIND_PAW = ${vec([HIND_PAW[0], HIND_PAW[2]])};
+const FRONT_PAW = ${vec(FRONT_PAW)};
+const HIND_PAW = ${vec(HIND_PAW)};
 `;
 }
 
@@ -388,7 +388,7 @@ async function main() {
   }
   const postBuf = make(16, B.UNIFORM);
 
-  const cam = { az: 0.50, el: 0.075, dist: 2.52 };
+  const cam = { az: 0.80, el: 0.17, dist: 2.60 };
   const pointers = new Map();
   canvas.addEventListener('pointerdown', (e) => {
     pointers.set(e.pointerId, [e.clientX, e.clientY]);
@@ -425,7 +425,7 @@ async function main() {
   });
 
   const lightView = (dir) => {
-    const center = [0, 0.42, 0];
+    const center = [0, 0.46, -0.03];
     const eye = center.map((c, i) => c + dir[i] * SHADOW_RANGE * 0.5);
     return mul(orthographic(SHADOW_SPAN * 0.5, 0, SHADOW_RANGE), lookAt(eye, center, [0, 1, 0]).matrix);
   };
@@ -451,7 +451,7 @@ async function main() {
     const az = cam.az + 0.035 * Math.sin(t * 0.31);
     const el = cam.el;
     const close = smooth(2.3, 1.1, cam.dist);
-    const target = [0, mix(0.415, 0.655, close), mix(0.03, 0.31, close)];
+    const target = [0, mix(0.435, 0.715, close), mix(-0.02, 0.31, close)];
     const eye = [target[0] + dist * Math.cos(el) * Math.sin(az), Math.max(target[1] + dist * Math.sin(el), 0.05), target[2] + dist * Math.cos(el) * Math.cos(az)];
     const view = lookAt(eye, target, [0, 1, 0]);
     const viewProj = mul(perspective(fov, aspect, 0.1, 30), view.matrix);
