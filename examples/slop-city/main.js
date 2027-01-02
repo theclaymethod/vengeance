@@ -5,6 +5,7 @@ import { Water, dt } from './water.js'
 import { extent } from './fleet.js'
 import { replan } from './urban.js'
 import { renderer, reflectionBytes, renderScale } from './gpu.js'
+import { CANYON_LOT, HERO_LOT, shareSunShadow } from './collapse/collapse.js'
 import { surfaceAt, TILE_Z, TRAFFIC_SPAN_Z, cityTileShift } from './surface.js'
 const $ = (q) => document.querySelector(q)
 const modes = [...document.querySelectorAll('nav button')]
@@ -22,7 +23,7 @@ function travel(t) {
 }
 const axle = (slot) => Math.max(1.43, extent(slot).reach - 2)
 class Drive {
-  constructor(data, weather, auto) {
+  constructor(data, weather, auto, start) {
     this.weather = weather
     const mode = [0, 1, 2, 1, 0, 1, 1][weather]
     this.mode = mode
@@ -31,7 +32,7 @@ class Drive {
     this.time = this.yaw = this.turn = this.speed = this.tick = 0
     this.cam = { heading: 0, jerk: 0, jerkV: 0, latG: 0, accel: 0, fov: 0, gear: 0 }
     this.x = 1.65
-    this.z = startZ
+    this.z = this.start = start
     this.data = new Float32Array(data)
     this.instances = new Float32Array(this.data.length + 8)
     this.codes = new Uint32Array(this.instances.buffer)
@@ -74,7 +75,7 @@ class Drive {
       if (kind) this.tires(x, z, ((ramp(t) * 8) / 3) * (cross ? 108 / 88 : 1), cross, axle(i / 8))
     }
     const j = src.length
-    a.set([this.x, 0, this.z, this.yaw, 0.22, (this.z - startZ) / 0.344], j)
+    a.set([this.x, 0, this.z, this.yaw, 0.22, (this.z - this.start) / 0.344], j)
     this.codes[j + 6] = +this.brake
     this.codes[j + 7] = playerSeed
   }
@@ -154,8 +155,8 @@ class Drive {
       const prevSpeed = this.speed
       const prevYaw = this.yaw
       const axis = (pos, neg) => +keys.has(pos) - keys.has(neg)
-      this.brake = keys.has('ArrowDown')
-      const gas = this.auto || keys.has('ArrowUp')
+      this.brake = keys.has('ArrowDown') || !!this.held
+      const gas = (this.auto && !this.held) || keys.has('ArrowUp')
       const steer = this.auto ? 0.16 * Math.sin(this.time * 1.95) : axis('ArrowRight', 'ArrowLeft')
       const wz = -488 + ((((this.z + 488) % 224) + 224) % 224)
       const depth = this.water.a.h[this.water.index(this.x, wz)] || 0
@@ -315,6 +316,7 @@ async function run() {
   }
   const fields = [day, night, neon, noir]
   const pack = replan(grid)
+  shareSunShadow(device)
   const { draw, carData, nextBody, demolish, stepCollapse, resetCollapse, collapseSim, collapseMeta } = await renderer($('canvas'), device, pack, shader, materials, signs, fields)
   const autoCollapse = options.has('collapse')
   let collapseQueued = false
@@ -381,20 +383,24 @@ async function run() {
   const current = () => s?.swing && (s.swing.phase ? 'wing' : 'swing')
   function reset(mode, auto = true, swinging = current()) {
     if (modes[mode]?.disabled) mode = modes.findIndex(b => !b.disabled)
-    s = new Drive(carData, mode, auto)
+    const canyon = swinging === 'wing'
+    s = new Drive(carData, mode, auto, autoCollapse && !swinging ? HERO_LOT.start : startZ)
     s.onStep = (interval) => {
       if (collapseQueued) {
-        if (s.swing?.phase === 'flight') {
-          if (s.swing.p[2] >= -540) triggerDemolish(-468)
-        } else if (s.time >= 0.25) {
-          triggerDemolish()
-        }
+        // Hold the whole tower in frame for a beat, or let the flier drop below the rooftops first. The
+        // charges go about 70 m out, so the block is halfway down when they reach it.
+        const ready = s.swing?.phase === 'flight' ? s.swing.p[1] < 58 : s.time >= 0.9
+        if (ready) triggerDemolish()
       }
       stepCollapse(interval)
+      // The replay driver stops for a falling building and waits for the dust to thin.
+      const since = collapseSim.active ? collapseSim.uniforms[7] : 0
+      s.held = autoCollapse && s.auto && since > 0.3 && since < 8
     }
     swingMode(swinging)
     resetCollapse()
     collapseQueued = autoCollapse
+    if (autoCollapse) collapseSim.arm(canyon ? CANYON_LOT : HERO_LOT, s.start)
     $('#demolish').setAttribute('aria-pressed', 'false')
     keys.clear()
     debt = last = 0
@@ -412,7 +418,7 @@ async function run() {
     const formatDist = (m) => (m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m')
     if (s.swing) {
       const ground = surfaceAt(s.swing.p[0], s.swing.p[2])
-      const dist = Math.max(0, s.swing.p[2] - startZ)
+      const dist = Math.max(0, s.swing.p[2] - s.start)
       $('output').value = Math.round(Math.hypot(...s.swing.v) * 3.6) + ' km/h'
       $('#distance').textContent = flying
         ? Math.max(0, Math.round(s.swing.p[1] - ground)) + ' m AGL · ' + formatDist(dist)
@@ -421,7 +427,7 @@ async function run() {
       return
     }
     const elev = Math.round(surfaceAt(s.x, s.z))
-    const dist = Math.max(0, s.z - startZ)
+    const dist = Math.max(0, s.z - s.start)
     $('output').value = Math.round(s.speed * 3.6) + ' km/h'
     $('#distance').textContent = `Elev ${elev >= 0 ? '+' : ''}${elev} m · ${formatDist(dist)}`
     action.textContent = s.auto ? 'Drive' : 'Replay'
@@ -442,9 +448,8 @@ async function run() {
     show()
     $('#swing').blur()
   }
-  function triggerDemolish(overrideZ) {
-    const camZ = overrideZ ?? (s.swing ? s.swing.p[2] : s.z)
-    demolish(camZ, playerSeed)
+  function triggerDemolish() {
+    demolish(s.swing ? s.swing.p[2] : s.z, playerSeed)
     collapseQueued = false
     $('#demolish').setAttribute('aria-pressed', 'true')
   }
