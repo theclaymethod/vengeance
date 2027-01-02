@@ -191,7 +191,13 @@ fn crown(x:f32)->f32{return max(0.,8.5-abs(x))*.02;}
  let warped=isGround || code.x==35u || code.x==40u || code.x==60u || code.x==71u || code.x==82u;
  let eye=mirrorEye();
  if(!warped && c.params.w!=2. && dot(b.normal,b.world-eye)>0.){b.pos=vec4f(2.,2.,2.,1.);}
- // Hide intact static proxy of the demolished hero tower cleanly across all passes.
+ // The signal gantries and lantern strings between the lens and a staged tower would cross its silhouette.
+ let isGantry=(code.x==8u || code.x==23u || code.x==24u) && abs(center.y-5.6)<1.3 && abs(center.x)<10. &&
+   abs(wCenter.z-round(wCenter.z/88.)*88.)<11.;
+ if(collapseInfo.origin.w>.5 && (isGantry || isOverheadLantern) && wCenter.z>c.eye.z && wCenter.z<collapseInfo.origin.z){
+  b.pos=vec4f(2.,2.,2.,1.);
+ }
+ // The collapse draws this lot itself, so clear whatever stood here in every pass.
  if(collapseInfo.origin.w>.5 && code.x!=12u && code.x!=13u){
   let cd=abs(wCenter.xz-collapseInfo.origin.xz);
   if(cd.x<collapseInfo.extents.x+2.6 && cd.y<collapseInfo.extents.z+2.6 &&
@@ -477,6 +483,12 @@ fn moonVisible(p:vec3f)->f32 {
   sum+=textureSampleCompareLevel(depthMap,compare,at+tap/2048.,light.z-.0003);
  }
  return sum*.25;
+}
+// One-tap visibility of the key light, for volumes and small debris.
+fn keyReaches(p:vec3f)->f32 {
+ let light=sunlight(p);
+ if(any(abs(light.xy)>vec2f(.98))){return 1.;}
+ return textureSampleCompareLevel(depthMap,compare,light.xy*vec2f(.5,-.5)+.5,light.z-.0006);
 }
 // Droplets scatter moonlight forward in a tight glow over a wide, faint one.
 fn aureole(apart:f32)->f32 {
@@ -2635,6 +2647,7 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
     let near=reach*exp(-max(0.,p.y-1.)*.34);
     night=soot*(skylight+glowward+lamp*.66*pool+spill*near*select(.85,1.,noir));
    }
+   if(collapseInfo.flashes[0].w>0.){night+=color*arcLight(p,n);}
    return vec4f(aerial(night,p),1.);
   }
   let haze=1.-exp(-.014*distance(p,c.eye.xyz));
@@ -3185,4 +3198,227 @@ struct Tower {
   color+=tint*(pane*select(.16,.79,night)+band*.32*step(.8,o.seed));
  }
  return vec4f(aerial(color,p),1.);
+}
+
+// ---------------------------------------------------------------------------
+// Collapsing tower. plume.wgsl owns the geometry. The street lights it here.
+// ---------------------------------------------------------------------------
+// The warm and cool lamp rows meet gradually in dust and debris instead of at a seam down the middle.
+fn lampBlend(x:f32)->vec3f {return mix(lampTint(-1.),lampTint(1.),smoothstep(-8.,8.,x));}
+// Transformer arcs are brief point lights on the slab edges.
+fn arcLight(p:vec3f,n:vec3f)->vec3f {
+ var sum=0.;
+ for(var i=0;i<4;i++){
+  let f=collapseInfo.flashes[i];
+  let d=f.xyz-p;
+  let r2=dot(d,d);
+  sum+=f.w*(.15+max(0.,dot(n,d*inverseSqrt(max(r2,.01)))))/(1.+r2*.012);
+ }
+ return vec3f(.62,.9,1.15)*sum;
+}
+// A hashed slope field whose variance moves from the normal into roughness as its cells
+// shrink below a pixel (Toksvig / LEADR), so wet grit and glass glint close up and stay calm far off.
+struct Micro { n:vec3f, kappa:f32 }
+fn microNormal(n:vec3f,at:vec3f,grain:f32,sigma:f32,foot:f32)->Micro {
+ // Cells halve as the lens closes in, so a glint stays a few pixels wide and never shows its square.
+ let size=grain*exp2(floor(log2(clamp(foot*3./grain,.03,1.))));
+ let seen=1.-smoothstep(.3,1.5,foot/size);
+ let cell=floor(at/size);
+ let tilt=vec3f(hash(cell.xy+cell.z*17.3),hash(cell.yz*1.31+cell.x*23.7),hash(cell.zx*1.73+cell.y*31.1))-.5;
+ return Micro(normalize(n+tilt*2.*sigma*seen),sigma*sigma*(1.-seen*seen));
+}
+struct Ruin { albedo:vec3f, rough:f32, f0:f32, emit:vec3f }
+fn ruinLight(m:Ruin,p:vec3f,n:vec3f,micro:Micro,ray:vec3f)->vec4f {
+ let key=sunDir();
+ let reach=select(keyReaches(p+n*.14),moonVisible(p+n*.14),c.params.z>=5.);
+ let view=-ray;
+ let noir=c.params.z==6.;
+ let district=c.params.z>=5.;
+ let occ=sampleCollapseOcclusion(p,n);
+ let shade=clamp(1.-occ.x*.45-occ.y*.3-occ.z*.25,.25,1.);
+ let facing=max(0.,dot(n,view));
+ var diffuse:vec3f;
+ var keyCol:vec3f;
+ var gloss=vec3f(0.);
+ if(nightScene()){
+  let offset=lampOffset(p,district);
+  let r2=dot(offset,offset);
+  let lamp=-offset*inverseSqrt(max(r2,.01));
+  let pool=18./(18.+r2);
+  let tint=select(select(vec3f(1.,.565,.239),vec3f(.19,.78,.98),p.x>0.),lampBlend(p.x),district);
+  let spill=shopLight(p)*exp(-max(0.,abs(p.x)-12.6)*.12)*exp(-max(0.,p.y-surfaceAt(p.x,p.z)-1.)*.12)*smoothstep(0.,4.,abs(p.x));
+  keyCol=select(vec3f(.1,.14,.2),moonlight(),district);
+  diffuse=select(vec3f(.112,.156,.223),select(vec3f(.135,.172,.188),vec3f(.1,.1,.1),noir),district)*(.72+.5*n.y)*shade;
+  // Inside the cloud the dust itself is the fill light.
+  let murk=collapseInfo.surge.z*smoothstep(1.2,.5,distance(p.xz,collapseInfo.origin.xz)/max(8.,collapseInfo.surge.x));
+  diffuse+=airlight(vec3f(0.,.05,.9987))*murk*(.2+.34*max(0.,n.z)+.2*max(0.,n.y));
+  diffuse+=keyCol*max(0.,dot(n,key))*reach+tint*pool*(.12+.75*max(0.,dot(n,lamp)))+spill*.7;
+  let h=normalize(lamp+view);
+  gloss+=tint*pool*max(0.,dot(n,lamp))*ggxAA(max(0.,dot(micro.n,h)),m.rough,micro.kappa)*.5;
+ }else{
+  let sun=max(0.,dot(n,key))*reach;
+  keyCol=select(vec3f(.24,.24,.24),vec3f(1.5,1.08,.66),clearSky());
+  diffuse=(select(vec3f(.62,.69,.78)*.8,vec3f(.37,.44,.55),clearSky())*(.82+.24*n.y)+vec3f(.13,.1,.065)*exp(-max(0.,p.y-surfaceAt(p.x,p.z))*.07)*(1.-max(0.,n.y)))*shade+keyCol*sun;
+ }
+ let arcs=arcLight(p,n);
+ let halfway=normalize(key+view);
+ gloss+=keyCol*max(0.,dot(n,key))*reach*ggxAA(max(0.,dot(micro.n,halfway)),m.rough,micro.kappa)*.6;
+ let fresnel=m.f0+(1.-m.f0)*pow(1.-saturate(dot(micro.n,view)),5.);
+ let bounce=reflect(ray,micro.n);
+ let sky=select(skyColor(max(0.,bounce.y)),airlight(normalize(vec3f(bounce.x,max(.02,bounce.y),bounce.z))),clearSky() || district);
+ gloss=min(gloss*m.f0*6.,vec3f(9.))+(sky+arcs*.4)*fresnel*(1.-m.rough)*(1.-m.rough)*mix(1.,reach,.3);
+ let value=dot(m.albedo,vec3f(.3,.59,.11));
+ let albedo=mix(vec3f(value),m.albedo,select(1.,select(.55,.2,noir),district));
+ let lit=albedo*(diffuse+arcs)+gloss+m.emit;
+ if(district || clearSky()){return vec4f(aerial(lit,p),1.);}
+ return vec4f(atmosphere(lit,p,.014),1.);
+}
+// Crushed aggregate: pale stones in dark paste, with wet sand between them.
+fn aggregate(at:vec3f,foot:f32)->vec4f {
+ let broad=textureSampleLevel(billows,dustWrap,at/3.1,0.).a*.5+.5;
+ let stones=textureSampleLevel(billows,dustWrap,at/1.9,0.).a*.5+.5;
+ let stone=mix(.5,smoothstep(.42,.72,stones),1.-smoothstep(.05,.3,foot));
+ let tone=mix(vec3f(.3,.285,.265),vec3f(.47,.445,.41),stone)*(.7+.55*broad);
+ return vec4f(tone,stone);
+}
+// Broken concrete is lumpy. Two octaves of the curl volume tilt the normal where a pixel can resolve them.
+fn fractured(n:vec3f,at:vec3f,foot:f32)->vec3f {
+ let lumps=textureSampleLevel(billows,dustWrap,at/4.7,0.).rgb*.55+textureSampleLevel(billows,dustWrap,at/1.3,0.).rgb*.5*(1.-smoothstep(.03,.2,foot));
+ return normalize(n+(lumps-n*dot(lumps,n))*(1.-smoothstep(.2,.9,foot)));
+}
+@fragment fn collapseDebrisFrag(o:DebrisOut)->@location(0) vec4f {
+ let foot=length(fwidth(o.local));
+ let p=o.world;
+ let ray=normalize(p-mirrorEye());
+ var n=normalize(o.normal);
+ if(dot(n,ray)>0.){n=-n;}
+ let kind=o.info.x;
+ let rock=aggregate(o.local+o.info.y*3.7,foot);
+ var m=Ruin(rock.rgb,mix(.34,.72,rock.a),.045,vec3f(0.));
+ var grit=.05;
+ var slope=.34;
+ if(kind==SLAB){
+  if(abs(o.normal.y)>.7){
+   // Screeded deck above, soffit with service trays below.
+   m.albedo=mix(rock.rgb,vec3f(.34,.33,.31),.55)*(1.-.35*step(.93,fract(o.local.x*.36)));
+   m.rough=.6;
+  }
+  let rebar=step(.8,fract(o.local.x*2.1+o.local.z*2.1))*step(abs(abs(o.local.y)-.2),.05)*step(abs(o.normal.y),.6);
+  m.albedo=mix(m.albedo,vec3f(.12,.07,.045),rebar);
+ }else if(kind==CORE){
+  m.albedo*=.55*(.75+.25*smoothstep(.02,.08,abs(fract(o.local.y*.42)-.5)));
+ }else if(kind==CLADDING){
+  if(o.info.z>.75){
+   let bay=abs(fract(o.local.xy*vec2f(.42,.36)+.5)-.5);
+   if(bay.x<.3 && bay.y<.32){
+    m=Ruin(vec3f(.02,.028,.034),.12,.06,vec3f(0.));
+    grit=.11;
+    slope=.2;
+   }else{m.albedo=vec3f(.43,.39,.33)*(.7+.5*rock.a);}
+  }
+ }else if(kind==REBAR){
+  m=Ruin(vec3f(.17,.1,.065),.42,.3,vec3f(0.));
+ }else if(kind==GLASS){
+  m=Ruin(vec3f(.018,.03,.034),.07,.08,vec3f(0.));
+  grit=.03;
+  slope=.3;
+ }else if(kind==STEEL){
+  // Red-oxide primer worn through to dark mill scale where the section has buckled.
+  let worn=smoothstep(.35,.7,rock.a*.6+o.info.w*.5);
+  m=Ruin(mix(vec3f(.19,.085,.055),vec3f(.075,.08,.085),worn),mix(.55,.32,worn),.35,vec3f(0.));
+  grit=.03;
+  slope=.16;
+ }else{
+  let powder=smoothstep(.45,.95,n.y);
+  m.albedo=mix(rock.rgb*(.55+.6*o.info.y),vec3f(.46,.43,.39),powder*.5);
+  m.rough=mix(m.rough,.8,powder);
+ }
+ if(kind!=GLASS && kind!=STEEL && grit<.1){n=fractured(n,o.local+o.info.y*3.7,foot);}
+ return ruinLight(m,p,n,microNormal(n,o.local+o.info.y,grit,slope,foot),ray);
+}
+// The standing elevation, drawn with the same bays, rooms and glass as the towers around it.
+@fragment fn collapseShellFrag(o:ShellOut)->@location(0) vec4f {
+ let foot=length(fwidth(o.local));
+ let p=o.world;
+ let ray=normalize(p-mirrorEye());
+ var n=normalize(o.normal);
+ if(dot(n,ray)>0.){n=-n;}
+ let rock=aggregate(o.local+o.info.w*5.1,foot);
+ var m=Ruin(rock.rgb,mix(.4,.75,rock.a),.045,vec3f(0.));
+ var grit=.05;
+ var slope=.3;
+ if(o.info.x<.25){
+  m.albedo=vec3f(.3,.28,.25)*(.6+.6*rock.a);
+ }else if(o.info.x>.75){
+  let side=o.wall<2u;
+  let along=wallTangent(o.wall);
+  var b:Hit;
+  b.code=collapseInfo.facade.xy;
+  b.size=collapseInfo.extents.xyz*vec3f(2.,1.,2.);
+  b.local=vec3f(o.at.x,o.at.y,o.at.x);
+  b.normal=wallNormal(o.wall);
+  let span=select(b.size.x,b.size.z,side);
+  let bay=elevation(b,o.at.x,span);
+  let course=abs(fract(o.local.y/.62)-.5);
+  let joint=(1.-smoothstep(.0,.03+foot,.5-course))*(1.-smoothstep(.05,.3,foot));
+  m.albedo=vec3f(.46,.43,.38)*bay.tone*bay.depth*(.68+.5*(textureSampleLevel(billows,dustWrap,o.local*vec3f(.21,.05,.21),0.).a*.5+.5))*(1.-.3*joint);
+  m.rough=.62;
+  if(bay.open){
+   let incidence=saturate(-dot(ray,n));
+   let edge=min(bay.uv,1.-bay.uv)*bay.aperture;
+   // Supply drops storey by storey as the columns go. A few circuits hold until the glass does.
+   let gone=o.info.z;
+   let flicker=step(.45,hash(vec2f(floor(gone*38.),bay.cell*91.)));
+   let power=select(select(select(0.,.75,fract(bay.cell*53.)>.45),flicker,gone<.5),1.,gone<0.)*(1.-step(.02,o.info.y));
+   let district=c.params.z>=5.;
+   let idle=vec3f(.092,.12,.15)*select(1.,select(.3,.12,c.params.z==6.),district);
+   // Late offices: more rooms are lit here than along the sleeping blocks beside it.
+   let desk=vec3f(1.,.74,.44)*(.35+.5*fract(bay.cell*23.))*step(.45,fract(bay.cell*7.3));
+   let glow=mix(idle,max(idle,grade(max(bay.glow,desk))*1.2),power);
+   var room=glow*.8;
+   if(foot<.15){room=mix(upstairs(bay.uv,bay.aperture,vec3f(dot(ray,along),ray.y,max(.05,incidence)),bay.cell,glow,foot),room,smoothstep(.055,.15,foot));}
+   m=Ruin(vec3f(.02,.026,.03),.1,.06,room*(.9-.5*pow(1.-incidence,5.))*select(.55,1.,nightScene()));
+   grit=.16;
+   slope=.05;
+   if(min(edge.x,edge.y)<.07 || abs(bay.uv.y-.71)*bay.aperture.y<.03){m=Ruin(vec3f(.07,.08,.085),.4,.1,vec3f(0.));}
+  }
+ }
+ if(o.info.x<.75){n=fractured(n,o.local+o.info.w*5.1,foot);}
+ return ruinLight(m,p,n,microNormal(n,o.local,grit,slope,foot),ray);
+}
+// Premultiplied: squibs cover, arcs add.
+@fragment fn collapseBurstFrag(o:BurstOut)->@location(0) vec4f {
+ let r=length(o.uv);
+ let fade=saturate(o.info.w);
+ if(o.info.z>.5){
+  // The bolt restrikes along a new path every sixtieth of a second.
+  let strike=floor(o.info.x*60.)+o.info.y*57.;
+  var bolt=0.;
+  for(var i=0;i<3;i++){
+   let k=f32(i)*13.7+strike;
+   let path=(swell(vec2f(o.uv.x*2.6+k,k*.37))-.5)*.9+(swell(vec2f(o.uv.x*9.+k,k*.91))-.5)*.34;
+   bolt+=.0085/(abs(o.uv.y-path)+.006)*(1.-f32(i)*.3);
+  }
+  let star=.012/(r*r+.006);
+  let power=(bolt*max(0.,1.-abs(o.uv.x)*1.05)+star)*smoothstep(1.,.35,r)*(.35+.65*fade)*step(.18,hash(vec2f(strike,3.1)));
+  let hot=saturate(power*.35);
+  return vec4f(mix(vec3f(.16,.62,1.),vec3f(.86,.97,1.),hot)*power*select(.5,2.6,c.params.z>=5.),0.);
+ }
+ let drift=textureSampleLevel(billows,dustWrap,vec3f(o.uv*.13,o.info.y*3.+o.info.x*.1),0.);
+ let grain=drift.a*.6+textureSampleLevel(billows,dustWrap,vec3f(o.uv*.31+drift.rg*.09,o.info.y*5.-o.info.x*.16),0.).a*.75;
+ // Eat the disc away from the rim inward so no sprite keeps a round outline.
+ let body=smoothstep(.12,.7,(1.-r)*1.2+grain*1.15-.16)*smoothstep(1.,.45,r);
+ let alpha=body*fade*fade*smoothstep(0.,.05,o.info.x)*.58*smoothstep(3.,13.,distance(o.world,c.eye.xyz))*
+  smoothstep(.1,2.2,o.world.y-surfaceAt(o.world.x,o.world.z)); // flat sprites would cut a straight line into the road
+ if(alpha<.004){discard;}
+ let p=o.world;
+ let bulge=sqrt(max(0.,1.-min(r*r,1.)));
+ let skin=(1.-exp(-2.6*(1.-bulge)))*exp(-1.1*bulge);
+ var light=select(vec3f(.5,.56,.62),vec3f(.135,.172,.188),nightScene())*(.65+.35*o.uv.y)+min(arcLight(p,vec3f(0.,0.,-1.))*1.4,vec3f(.8));
+ light+=select(vec3f(.9,.7,.5),moonlight(),c.params.z>=5.)*((.05+.26*skin)*keyReaches(p)+.05)*(.55+1.1*grain)+airlight(vec3f(0.,.06,.998))*.34;
+ if(nightScene()){
+  let lamp=lampOffset(p,c.params.z>=5.);
+  light+=lampBlend(p.x)*.5*18./(18.+dot(lamp,lamp))+shopLight(p)*.3;
+ }
+ return vec4f(aerial(light*vec3f(.66,.6,.53),p)*alpha,alpha);
 }
