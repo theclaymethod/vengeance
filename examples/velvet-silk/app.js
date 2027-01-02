@@ -177,7 +177,7 @@ async function start() {
   for (const role of ensemble ? cast : [{at: [0, 0], yaw: 0, phase: 0}]) {
     const pose = posed([...role.at, role.yaw], role.silk, role.velvet)
     // A row of three steps twice as far through time, which halves the cost of each solver.
-    const wind = await createWind(device, windCode, home, noise.createView(), {STEP: isMobile || ensemble ? 1 / 480 : 1 / 960, phase: role.phase, rounds: isMobile ? 2 : 8, maxSubsteps: isMobile ? 4 : 0})
+    const wind = await createWind(device, windCode, home, noise.createView(), {STEP: isMobile || ensemble ? 1 / 480 : 1 / 960, phase: role.phase, rounds: isMobile ? 2 : 8, maxSubsteps: isMobile ? 12 : 0})
     const shadowSize = isMobile ? 512 : 2048
     const f = {role, pose, wind, scene: space(400, U.UNIFORM | U.COPY_DST), keyMap: shadow(shadowSize), rimMap: shadow(shadowSize),
       bounce: space(model.probes * 4), ground: texture([96, 96], 'rgba16float', T.TEXTURE_BINDING | T.STORAGE_BINDING).createView()}
@@ -329,9 +329,9 @@ async function start() {
     // Shadows, reflections and fuzz stay on the surface the row is drawn with.
     const lod = detail === 'far' ? 'far' : 'coarse'
 
-    const windDue = !isMobile || frames === 0 || frames % 3 === 0
-    const shadowDue = !isMobile || frames === 0 || frames % 3 === 1
-    const mirrorDue = !isMobile || frames === 0 || frames % 3 === 2
+    const windDue = true
+    const shadowDue = !isMobile || frames === 0 || frames % 2 === 0
+    const mirrorDue = !isMobile || frames === 0 || frames % 2 === 1
     const stampOnFirst = measure && windDue
     if (windDue || (detail === 'fine' && meshed !== 'fine')) {
       const first = encoder.beginComputePass(stampOnFirst ? {timestampWrites: {querySet: query, beginningOfPassWriteIndex: 0}} : {})
