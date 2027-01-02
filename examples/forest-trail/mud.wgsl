@@ -1,3 +1,6 @@
+override slip:f32=.15;
+override moisture:f32=.8;
+
 fn bed(id:vec2i)->vec2f{
   let z=(f32(id.y)+.5)*CELL;
   return vec2f(path(z)+(f32(id.x)+.5)*CELL-3.2,z);
@@ -14,9 +17,10 @@ fn press(@builtin(global_invocation_id) gid:vec3u){
   let base=ground(p);
   var s=cell(id);
   let clod=noise(p*12.);
+  let init=(clod-.5)*.02;
   // The ripple solver needs 2 * (wave speed * step / cell)^2 below 1.
   let step=min(f.dt,.018);
-  if(f.reset>0.){s=vec4f((clod-.5)*.02,0,0,.15*noise(p*4.));}
+  if(f.reset>0.){s=vec4f(init,0,0,.15*noise(p*4.));}
   let a=cell(id+vec2i(1,0)); let b=cell(id-vec2i(1,0));
   let c=cell(id+vec2i(0,1)); let d=cell(id-vec2i(0,1));
   let around=(a+b+c+d)*.25;
@@ -44,16 +48,26 @@ fn press(@builtin(global_invocation_id) gid:vec3u){
     if(abs(along)>.4||edge>.34){continue;}
     let travel=w.spin*TIRE+along;
     let lug=smoothstep(.25,.6,abs(fract(travel/.087+edge*3.2+select(0.,.5,side>0.))*2.-1.));
-    let foot=w.hub.y-sqrt(max(0.,TIRE*TIRE-along*along));
+    // Uneven-ground parity: measure tire contact relative to the local trail heightfield under the hub.
+    let hubBase=ground(w.hub.xz);
+    let footRel=(w.hub.y-hubBase)-sqrt(max(0.,TIRE*TIRE-along*along));
     if(edge<.105&&abs(along)<.2){
-      let level=foot+.018*lug+.03*smoothstep(.08,.105,edge)+.012-base;
-      if(level<s.x){s.x=level;s.w=min(1.,s.w+.35);}
+      let level=footRel+.018*lug+.03*smoothstep(.08,.105,edge)+.012;
+      if(level<s.x){s.x=level;s.w=min(1.,s.w+.38);}
     }
     let rolling=min(1.,abs(w.speed));
     let berm=smoothstep(.095,.125,edge)*(1.-smoothstep(.14,.23,edge))*(1.-smoothstep(.05,.2,abs(along)));
     let heap=.008+.022*clod*clod;
     if(s.x<heap){s.x=min(heap,s.x+berm*rolling*f.dt*.42*(.3+clod));}
-    s.w=max(s.w,berm*rolling*.8);
+    s.w=max(s.w,berm*rolling*.85);
+    // Apply the 4,920 B INT8 MPM/FEM wet-clay residual and displaced berm curl at wheel exit.
+    if(f.clay.z>0.&&w.speed>.05&&along<=-.2&&along+w.speed*f.dt>-.2&&edge<.23){
+      let delta=clayDelta(s.x-init,side,travel);
+      let lip=smoothstep(.095,.12,edge)*(1.-smoothstep(.135,.21,edge));
+      let curl=lip*(.0045+.0065*f.clay.y)*(.5+.5*clod)*(1.+clamp(-delta*45.,-.3,.9));
+      s.x+=delta+curl;
+      s.w=min(1.,max(s.w,(.65+.35*lip)*smoothstep(.23,.08,edge)));
+    }
     let bow=exp(-pow((along-.13)/.09,2.)-pow(side/.13,2.))-.75*exp(-pow((along+.14)/.1,2.)-pow(side/.12,2.));
     if(waterline(p.y)>base+s.x){s.z+=bow*w.speed*step*11.;}
   }
@@ -89,23 +103,34 @@ fn splash(@builtin(global_invocation_id) gid:vec3u){
     let w=f.wheels[gid.x%4u];
     let r=hash(f32(gid.x)*.37+f.tick%977.);
     let t=hash(f32(gid.x)*.71+f.tick%613.+9.);
+    let cl=hash(floor(f32(gid.x)/4.)*.53+f.tick%521.+3.);
     let side=vec3f(w.ahead.y,0,-w.ahead.x)*select(-1.,1.,r.x>.5);
     let ahead=vec3f(w.ahead.x,0,w.ahead.y);
-    if(w.plunge>.05&&r.w<.9){
+    let sSlip=f.clay.x;
+    let moist=f.clay.y;
+    if(w.plunge>.05&&r.w<.78){
       let force=.22+.32*abs(w.speed);
       d.pos=w.hub+side*(.09+.05*t.x)+ahead*(.3*t.y-.1)-vec3f(0,TIRE-w.plunge-.005,0);
       d.vel=(side*(.35+1.35*r.y)+vec3f(0,.9+2.3*r.z*r.z,0)+ahead*(.9*t.z-.35))*force;
       d.size=.0018+.0028*t.w*t.w;
     }else{
-      d.pos=w.hub-ahead*TIRE*(.55+.35*r.y)*sign(w.speed)+side*.09*t.x-vec3f(0,TIRE*(.75-.4*r.y),0);
-      d.vel=-ahead*w.speed*(.1+.35*t.y)+vec3f(0,.25+.8*r.z,0)*abs(w.speed)*.6+side*.2*t.z;
-      d.size=-(.0022+.0048*t.w*t.w*t.w);
+      // Cohesive FLIP wet-clay droplets/clumps flung tangentially from spinning tire treads.
+      let dirSign=select(-1.,1.,w.speed>=0.);
+      let theta=.18+.88*mix(r.y,cl.x,.65);
+      let tread=abs(w.speed)*(1.+sSlip*2.4)*(.75+.45*moist);
+      d.pos=w.hub-ahead*TIRE*cos(theta)*dirSign-vec3f(0,TIRE*sin(theta)*.85,0)+side*(.02+.095*mix(t.x,cl.y,.55));
+      let tang=-ahead*dirSign*sin(theta)+vec3f(0,cos(theta),0);
+      let fling=tread*(.32+.58*mix(r.z,cl.z,.6));
+      d.vel=tang*fling+side*(.16+.38*t.z)*tread*(.45+sSlip)+vec3f(0,.18+.35*cl.w,0)*tread;
+      let clumpScale=.75+.65*moist;
+      d.size=-((.0024+.0054*pow(mix(t.w,cl.w,.5),2.2))*clumpScale);
     }
-    d.life=select(0.,1.6,abs(w.speed)>.25);
+    d.life=select(0.,1.5,abs(w.speed)>.22);
   }
   if(d.life>0.){
-    d.vel.y-=6.2*f.dt;
-    d.vel*=exp(-.5*f.dt);
+    let isClay=d.size<0.;
+    d.vel.y-=select(6.2,7.6,isClay)*f.dt;
+    d.vel*=exp(-select(.5,.32,isClay)*f.dt);
     d.pos+=d.vel*f.dt;
     d.life-=f.dt;
     if(d.pos.y<max(ground(d.pos.xz)-.07,waterline(d.pos.z))){d.life=0.;}

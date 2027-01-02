@@ -21,6 +21,8 @@ struct Frame {
   fillUp:vec4f,
   fillDown:vec4f,
   grade:vec4f,
+  clay:vec4f,
+  load:vec4f,
 }
 struct Spring { root:vec2f, bend:vec2f, speed:vec2f, pad:vec2f }
 struct Drop { pos:vec3f, life:f32, vel:vec3f, size:f32 }

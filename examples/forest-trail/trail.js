@@ -4,6 +4,10 @@ import {grove,ground,path,pebble} from './grove.js'
 import {buildTruck,Truck} from './truck.js'
 
 const query=new URLSearchParams(location.search), filming=query.has('film')
+const clayMode=query.get('clay')??'4920'
+const clayActive=clayMode!=='off'&&clayMode!=='base'
+const claySlip=clayMode==='off'?0:Math.min(.6,Math.max(0,parseFloat(query.get('slip')??'.15')||0))
+const clayMoisture=Math.min(1,Math.max(.2,parseFloat(query.get('moisture')??'.8')||.8))
 let light
 const canvas=document.querySelector('canvas'), status=document.querySelector('output'), nav=document.querySelector('nav')
 const slider=document.querySelector('input[type=range]'), choices=document.querySelectorAll('input[name=light]'), sound=document.querySelector('#sound'), cruise=document.querySelector('#cruise')
@@ -153,12 +157,17 @@ async function start(){
   const context=configureCanvas(canvas,device,format)
   const source=name=>shaderSource(`./${name}.wgsl`)
   const names=Object.keys(LIGHTS)
-  const [fields,ridge,common,...parts]=await Promise.all([
+  const useInt8=clayMode==='4920'
+  const [fields,ridge,clayCode,clayBytes,common,...parts]=await Promise.all([
     Promise.all(names.map(name=>loadRelic(`./model/${name}/relic.json`,device))),
     loadRelic('./model/relief/relic.json',device),
+    useInt8?shaderSource('./clay/int8.wgsl'):clayMode==='fit'?shaderSource('./clay/residual.wgsl'):Promise.resolve('fn clayDelta(height:f32,side:f32,travel:f32)->f32{return 0.;}\n'),
+    useInt8?fetch('./clay/4920.int8.bin').then(r=>{if(!r.ok)throw Error('Failed to load clay weights');return r.arrayBuffer()}):Promise.resolve(null),
     ...['common','mud','scene','light','lens'].map(source)])
   const [mudCode,scene,lighting,lens]=await Promise.all(parts.map(async(code,i)=>{
-    const module=device.createShaderModule({code:(i===2?fields[0].tally+'\n':'')+common+code})
+    const prefix=i===2?fields[0].tally+'\n':''
+    const suffix=i===0?'\n'+clayCode:''
+    const module=device.createShaderModule({code:prefix+common+code+suffix})
     for(const m of (await module.getCompilationInfo()).messages)
       if(m.type==='error')throw Error(`${['mud','scene','light','lens'][i]} ${m.lineNum}: ${m.message}`)
     return module
@@ -216,9 +225,10 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
   }
   const terrain=buffer(indices,U.INDEX)
   const DROPS=8192
-  const frameData=new Float32Array(136)
+  const frameData=new Float32Array(144)
   const frame=buffer(frameData,U.UNIFORM)
   const springs=buffer(woods.clumps,U.STORAGE),drops=buffer(new Float32Array(DROPS*8),U.STORAGE)
+  const clayWeights=clayBytes?buffer(new Uint8Array(clayBytes),U.STORAGE):null
   const grain=texture(256,256,'r8unorm',T.COPY_DST)
   device.queue.writeTexture({texture:grain},woods.noise,{bytesPerRow:256},[256,256])
   const mud=[0,1].map(()=>texture(256,2560,'rgba16float',T.STORAGE_BINDING).createView())
@@ -239,10 +249,10 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
   }
   const post=(module,entryPoint,output='rgba16float')=>device.createRenderPipelineAsync({layout:'auto',
     vertex:{module,entryPoint:'screen'},fragment:{module,entryPoint,targets:[{format:output}]}})
-  const compute=(module,entryPoint)=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})
+  const compute=(module,entryPoint,constants)=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint,constants}})
   const one=[quad],list={buffers:one,strip:true},hull={buffers:[mesh]},boulder={buffers:rock}
   const p=Object.fromEntries(await Promise.all(Object.entries({
-    press:compute(mudCode,'press'),sway:compute(mudCode,'sway'),splash:compute(mudCode,'splash'),radiance:compute(lighting,'radiance'),
+    press:compute(mudCode,'press',useInt8||clayMode==='fit'?{slip:claySlip,moisture:clayMoisture}:undefined),sway:compute(mudCode,'sway'),splash:compute(mudCode,'splash'),radiance:compute(lighting,'radiance'),
     soil:solid('soil','soilPaint'),trunk:solid('trunk','bark',list),stone:solid('stone','granite',boulder),
     sprig:solid('sprig','sprigPaint',list),fallen:solid('fallen','fallenPaint',{buffers:one}),frond:solid('frond','frondPaint',list),
     chassis:solid('chassis','chassisPaint',hull),splatter:solid('splatter','splatterPaint',{strip:true}),
@@ -260,8 +270,8 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
     10:{buffer:springs},11:{buffer:springs},12:{buffer:drops},13:{buffer:drops},14:shadow,
     15:device.createSampler({compare:'less',magFilter:'linear',minFilter:'linear'}),
     21:device.createSampler({magFilter:'linear',minFilter:'linear'}),
-    31:upload(woods.sheets.loam,'rgba8unorm'),32:await decode(ridge,256)}
-  const slots={press:[1,2,3,8,9],sway:[1,2,3,10],splash:[1,12],radiance:[0,1,2,3,14,15,18,19],
+    31:upload(woods.sheets.loam,'rgba8unorm'),32:await decode(ridge,256),...clayWeights&&{33:{buffer:clayWeights}}}
+  const slots={press:useInt8?[1,2,3,8,9,33]:[1,2,3,8,9],sway:[1,2,3,10],splash:[1,12],radiance:[0,1,2,3,14,15,18,19],
     soil:[1,2,3,6,30,31,32],trunk:[1,2,3],stone:[1,2,3],sprig:[1,2,3,4],fallen:[1,3,5,30],frond:[1,3,7,11],chassis:[1,2,3],splatter:[1,13],
     trunkShade:[1],stoneShade:[1,2,3],frondShade:[1,3,7,11],chassisShade:[1],
     shade:[1,2,3,14,15,16,17,18,20,21],wetten:[1,2,3,16,17,18,21,22],settle:[1,16,18,21,23,24],gatherDown:[1,25],
@@ -308,14 +318,15 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
     const k=tick&1,g=groups[k],{now,before}=chase
     const {elevation,beam,palette}=LIGHTS[light]
     const az=angle*Math.PI/180,level=Math.cos(elevation),wheels=truck.wheels(),wading=wheels.filter((v,i)=>i%8===7&&v>.05).length,
-      spawn=Math.round((560+260*wading)*dt*Math.min(1,Math.abs(truck.speed)))
+      clayBoost=1+2.2*claySlip+.65*clayMoisture,
+      spawn=Math.round((560*clayBoost+260*wading)*dt*Math.min(1,Math.abs(truck.speed)))
     const step=tick%8+1,jitter=[(halton(step,2)-.5)*2/canvas.width,(halton(step,3)-.5)*2/canvas.height]
     const flat=Math.hypot(now.forward[0],now.forward[2])
     frameData.set([...now.eye,time,...now.right,canvas.width/canvas.height,...now.up,now.focal,...now.forward,dt,
       Math.sin(az)*level,Math.sin(elevation),Math.cos(az)*level,+clear,...before.eye,tick,...before.right,now.focus,
       ...before.up,27*clamp(.3,(now.focus/5)**1.3,1)*canvas.height/1080*Math.max(1,.75/(canvas.width/canvas.height)),
       ...before.forward,now.eye[2]+22*now.forward[2]/flat,...jitter,canvas.width,canvas.height,emitted,spawn,before.focal,beam,
-      ...truck.matrix(),...truck.before,...wheels,...palette.flat()])
+      ...truck.matrix(),...truck.before,...wheels,...palette.flat(),claySlip,clayMoisture,+clayActive,0,...truck.loads])
     device.queue.writeBuffer(frame,0,frameData)
     emitted=(emitted+spawn)%DROPS
     clear=false
@@ -368,7 +379,7 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
     document.querySelector('small').hidden=true
     const dt=1/60
     const roll=(time,view)=>{
-      truck.step(dt,...truck.cruise())
+      truck.step(dt,...truck.cruise(),claySlip)
       chase.follow(truck,dt,.35-.025*time,.185+.004*time)
       draw(time+3,dt,+slider.value,view)
     }
@@ -397,7 +408,7 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
     last=stamp
     const throttle=clamp(-1,stickZ+axis(['KeyW','ArrowUp'],['KeyS','ArrowDown']),1)
     const steer=clamp(-1,stickX+axis(['KeyD','ArrowRight'],['KeyA','ArrowLeft']),1)
-    truck.step(dt,...cruising?truck.cruise():[throttle,steer])
+    truck.step(dt,...cruising?truck.cruise():[throttle,steer],claySlip)
     chase.follow(truck,dt,orbit,pitch)
     if(truck.z>=256)rebase(-128)
     else if(truck.z<-128)rebase(128)

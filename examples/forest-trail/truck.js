@@ -282,7 +282,7 @@ export class Truck{
   constructor(z){
     this.x=path(z);this.z=z
     this.yaw=Math.atan2(path(z+.5)-path(z-.5),1)
-    Object.assign(this,{speed:0,steer:0,roll:0,pitch:0,vy:0,vp:0,vr:0,spin:0,push:0})
+    Object.assign(this,{speed:0,steer:0,roll:0,pitch:0,vy:0,vp:0,vr:0,spin:0,push:0,loads:[1,1,1,1]})
     this.hubs=[0,1,2,3].map(i=>this.target(i))
     this.y=this.hubs.reduce((a,b)=>a+b)/4-R
     this.before=this.matrix()
@@ -303,7 +303,7 @@ export class Truck{
     const pace=1.5-.4*abs(this.steer)
     return [clamp(-.3,(pace-this.speed)*1.6,1),clamp(-1,error*2.5,1)]
   }
-  step(dt,throttle,steer){
+  step(dt,throttle,steer,slip=0){
     this.before=this.matrix()
     if(dt<=0)return
     const limit=.52/(1+.12*this.speed*this.speed)
@@ -317,7 +317,7 @@ export class Truck{
     this.x+=sin(this.yaw)*this.speed*dt;this.z+=cos(this.yaw)*this.speed*dt
     const o=this.x-path(this.z),over=abs(o)-1.55
     if(over>0){this.x-=sign(o)*over*Math.min(1,7*dt);this.speed*=Math.exp(-over*4*dt)}
-    this.spin=(this.spin+this.speed*dt/R)%(2*PI)
+    this.spin=(this.spin+this.speed*(1+slip)*dt/R)%(200*PI)
     const old=this.hubs.slice(),h=dt/4
     for(let i=0;i<4;i++)this.hubs[i]=mix(old[i],this.target(i),1-Math.exp(-34*dt))
     for(let n=1;n<=4;n++){
@@ -333,6 +333,12 @@ export class Truck{
       this.vp+=(nose/.5+this.push*.9)*h
       this.vr+=(lean/.27+turn*this.speed*3.4)*h
       this.y+=this.vy*h;this.pitch+=this.vp*h;this.roll+=this.vr*h
+    }
+    for(let i=0;i<4;i++){
+      const [a,b]=this.offset(i),hub=this.hubs[i]-R
+      const gap=hub-(this.y+b*this.pitch+a*this.roll)
+      const shift=this.push*.06*(i<2?-1:1)
+      this.loads[i]=clamp(.35,1+gap*14+shift,1.75)
     }
   }
   matrix(){
