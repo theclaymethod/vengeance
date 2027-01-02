@@ -1,0 +1,349 @@
+// Zero-import Blood 0.0.30 cosmic clock, camera, spectral mixer and uniform packer.
+//
+// Lengths are in teacher units: the astro-sim 48^3 grid spans [-1, 1]^3.
+// The clock is u = log10(t / yr) - 5. It runs 0..4.5 (0.1 Myr..3.16 Gyr), then crosses a
+// short recycling seam (4.5..LOOP) where the galaxy re-condenses into the first cloud.
+//
+// state (>= 32 f32):
+//   0 clock  1 playing  2..4 spectral weights (SHO, visible, IR)  5 spectral target
+//   6 uv_flux  7 turbulence  8 shock_strength  9..11 yaw, pitch, zoom  12..14 their targets
+//   15 seconds  16 clock target  17 clock is easing to its target
+//   18 readout value  19 readout unit (0 Myr, 1 Gyr)  20 log10(t/yr)  21 dominant epoch
+//   22 frame index  23 temporal refresh rate
+// out (>= 212 f32) is the `Cosmos` uniform in nebula.wgsl, one vec4f per slot.
+
+const STATE_LEN: u64 = 32
+const OUT_LEN: u64 = 212
+const CLOCK_END: f64 = 4.5
+const LOOP: f64 = 4.85
+
+// Teacher blast centre: centroid of the epoch-2 [O III] bubble in the distilled field.
+const BLAST: Vec3 = Vec3 { x: -0.347, y: 0.572, z: -0.15 }
+const KEY_STAR: Vec3 = Vec3 { x: 0.36, y: 0.95, z: 0.26 }
+
+@derive(Copy)
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+@derive(Copy)
+struct Camera { yaw: f64, pitch: f64, dist: f64, target: Vec3, half_w: f64 }
+
+@derive(Copy)
+struct Blend { a: f64, b: f64, w: f64, log_a: f64, log_b: f64 }
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+fn add(a: Vec3, b: Vec3) -> Vec3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn sub(a: Vec3, b: Vec3) -> Vec3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+fn scale(a: Vec3, s: f64) -> Vec3 { v3(a.x * s, a.y * s, a.z * s) }
+fn dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+fn unit(a: Vec3) -> Vec3 { scale(a, 1.0 / std.f64.sqrt(dot(a, a) + 1.0e-12)) }
+fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+fn mix3(a: Vec3, b: Vec3, t: f64) -> Vec3 { v3(mix(a.x, b.x, t), mix(a.y, b.y, t), mix(a.z, b.z, t)) }
+fn sat(x: f64) -> f64 { std.f64.clamp(x, 0.0, 1.0) }
+fn ramp(lo: f64, hi: f64, x: f64) -> f64 { std.f64.smoothstep(lo, hi, x) }
+fn bump(lo: f64, up: f64, down: f64, hi: f64, x: f64) -> f64 { ramp(lo, up, x) * (1.0 - ramp(down, hi, x)) }
+
+fn get(state: [f32], i: u64) -> f64 { state[i].to_f64() }
+fn put(mut state: [f32], i: u64, v: f64) { state[i] = v.to_f32() }
+
+fn vec4(mut out: [f32], slot: u64, a: f64, b: f64, c: f64, d: f64) {
+    let i = slot * 4
+    out[i] = a.to_f32()
+    out[i + 1] = b.to_f32()
+    out[i + 2] = c.to_f32()
+    out[i + 3] = d.to_f32()
+}
+fn vec3w(mut out: [f32], slot: u64, v: Vec3, w: f64) { vec4(mut out, slot, v.x, v.y, v.z, w) }
+
+fn epoch_blend(u: f64) -> Blend {
+    if u > CLOCK_END {
+        return Blend { a: 3.0, b: 0.0, w: ramp(CLOCK_END, LOOP, u), log_a: CLOCK_END, log_b: 0.0 }
+    }
+    let form = ramp(0.72, 1.08, u)
+    let blast = ramp(1.68, 1.86, u)
+    let recycle = ramp(2.35, 2.85, u)
+    if u < 1.3 { Blend { a: 0.0, b: 1.0, w: form, log_a: u, log_b: u } }
+    else if u < 2.1 { Blend { a: 1.0, b: 2.0, w: blast, log_a: u, log_b: u } }
+    else { Blend { a: 2.0, b: 3.0, w: recycle, log_a: u, log_b: u } }
+}
+
+// Sedov-Taylor: R ~ t^(2/5) after the blast at 5 Myr (u = 1.7).
+fn blast_radius(u: f64, shock: f64) -> f64 {
+    let since = (std.f64.exp2((u - 1.7) * 3.321928) - 1.0) * 5.0
+    if since <= 0.0 { return 0.0 }
+    (0.34 + 0.42 * shock) * std.f64.pow(since, 0.4)
+}
+
+// Per-epoch advection of the teacher grid: free-fall contraction, disc settling, spiral shear, blast map.
+fn write_epoch(mut out: [f32], slot: u64, epoch: f64, weight: f64, u: f64, shock: f64) {
+    let galaxy = if epoch > 2.5 { 1.0 } else { 0.0 }
+    let cloud = if epoch < 0.5 { 1.0 } else { 0.0 }
+    let contraction = mix(1.0, mix(0.74, 1.04, ramp(0.0, 1.0, u)), cloud)
+    let settle = mix(1.0, mix(1.5, 4.2, ramp(2.4, 3.5, u)), galaxy)
+    let shear = galaxy * mix(0.4, 2.5, ramp(2.4, 4.5, u))
+    let sweep = if epoch > 1.5 && epoch < 2.5 { mix(1.0, 3.0, 0.35 + 0.65 * shock) } else { 1.0 }
+    vec4(mut out, slot, epoch, weight, contraction, settle)
+    vec4(mut out, slot + 1, shear, blast_radius(u, shock), sweep, galaxy)
+}
+
+// Slow down where the story is: pillars and the blast get most of the loop.
+fn clock_rate(u: f64) -> f64 {
+    if u > CLOCK_END { return 0.085 }
+    0.105 - 0.062 * bump(0.85, 1.05, 1.66, 1.72, u) - 0.045 * bump(1.68, 1.74, 2.0, 2.4, u) + 0.02 * ramp(2.9, 3.4, u)
+}
+
+fn epoch_camera(u: f64) -> Camera {
+    let cloud = Camera { yaw: 0.34, pitch: 0.05, dist: 2.75, target: v3(0.05, -0.02, 0.0), half_w: 0.72 }
+    let pillars = Camera { yaw: -0.1, pitch: 0.0, dist: 2.95, target: v3(0.06, 0.03, 0.0), half_w: 0.74 }
+    let blast = Camera { yaw: -0.3, pitch: 0.07, dist: 3.35, target: v3(-0.02, 0.1, 0.0), half_w: 0.74 }
+    let galaxy = Camera { yaw: 0.25, pitch: 0.74, dist: 3.05, target: v3(0.0, -0.04, 0.0), half_w: 1.0 }
+    if u > CLOCK_END { return blend_camera(galaxy, cloud, ramp(CLOCK_END, LOOP, u)) }
+    let c = blend_camera(cloud, pillars, ramp(0.55, 1.1, u))
+    let d = blend_camera(c, blast, ramp(1.66, 2.0, u))
+    blend_camera(d, galaxy, ramp(2.3, 3.1, u))
+}
+fn blend_camera(a: Camera, b: Camera, t: f64) -> Camera {
+    Camera {
+        yaw: mix(a.yaw, b.yaw, t), pitch: mix(a.pitch, b.pitch, t), dist: mix(a.dist, b.dist, t),
+        target: mix3(a.target, b.target, t), half_w: mix(a.half_w, b.half_w, t)
+    }
+}
+
+fn band(w: Vec3, sho: Vec3, vis: Vec3, ir: Vec3) -> Vec3 { add(add(scale(sho, w.x), scale(vis, w.y)), scale(ir, w.z)) }
+
+// Line primaries from pillars_epochs_4x840.int8.bin.json `spectral_tables`, mixed by band weight.
+// Visible lines sit between the OKLab display fit and the clipped BT.2020 spectral locus.
+fn write_bands(mut out: [f32], state: [f32]) {
+    let sho = get(state, 2)
+    let vis = get(state, 3)
+    let ir = get(state, 4)
+    let w = v3(sho, vis, ir)
+    vec3w(mut out, 8, band(w, v3(0.96, 0.24, 0.06), v3(0.62, 0.075, 0.062), v3(0.98, 0.38, 0.08)), get(state, 23))
+    vec3w(mut out, 9, band(w, v3(0.22, 0.86, 0.28), v3(0.74, 0.085, 0.082), v3(0.95, 0.68, 0.22)), get(state, 22))
+    vec3w(mut out, 10, band(w, v3(0.08, 0.62, 0.98), v3(0.09, 0.396, 0.335), v3(0.18, 0.48, 0.92)), 0.0)
+    vec3w(mut out, 11, band(w, v3(0.85, 0.56, 0.24), v3(0.58, 0.44, 0.34), v3(0.76, 0.32, 0.14)), ir)
+    vec3w(mut out, 12, band(w, v3(0.78, 1.0, 1.3), v3(0.78, 1.0, 1.34), v3(0.86, 1.0, 1.1)), sho + vis + 0.14 * ir)
+    vec3w(mut out, 15, band(w, v3(0.62, 0.86, 1.0), v3(0.56, 0.7, 1.0), v3(0.66, 0.84, 1.0)), ir)
+    vec3w(mut out, 16, band(w, v3(1.0, 0.92, 0.78), v3(1.0, 0.7, 0.42), v3(1.0, 0.44, 0.14)), ir)
+    vec4(mut out, 21, sho, vis, ir, 0.0)
+}
+
+fn protostar(i: u64) -> Vec3 {
+    if i == 0 { v3(-0.475, 0.43, -0.01) }
+    else if i == 1 { v3(-0.2, 0.245, 0.07) }
+    else if i == 2 { v3(0.1, 0.335, -0.045) }
+    else if i == 3 { v3(0.435, 0.12, 0.04) }
+    else if i == 4 { v3(0.7, -0.005, -0.02) }
+    else if i == 5 { v3(-0.575, -0.12, 0.0) }
+    else if i == 6 { v3(0.065, -0.13, -0.05) }
+    else { v3(-0.28, -0.36, 0.09) }
+}
+
+fn write_sprite(mut out: [f32], slot: u64, p: Vec3, flux: f64, eye: Vec3, r: Vec3, up: Vec3, f: Vec3, tan: f64, aspect: f64) {
+    let d = sub(p, eye)
+    let depth = dot(d, f)
+    let safe = std.f64.max(depth, 0.05)
+    let on = if depth > 0.1 { flux } else { 0.0 }
+    vec4(mut out, slot, dot(d, r) / (safe * tan * aspect), dot(d, up) / (safe * tan), depth, on)
+}
+
+fn emit(mut out: [f32], state: [f32], w: f64, h: f64) {
+    let u = get(state, 0)
+    let uv = get(state, 6)
+    let turbulence = get(state, 7)
+    let shock = get(state, 8)
+    let seconds = get(state, 15)
+    let ir = get(state, 4)
+    let aspect = w / h
+
+    let seam = ramp(CLOCK_END, LOOP, u)
+    let ignite = ramp(0.68, 1.05, u) * (1.0 - ramp(2.5, 3.0, u))
+    let galaxy = ramp(2.4, 3.0, u) * (1.0 - seam)
+    let since = u - 1.7
+    let exploded = if since > 0.0 { 1.0 } else { 0.0 }
+    let flash = exploded * std.f64.exp(-since * 16.0)
+    let remnant = exploded * ramp(0.0, 0.03, since) * (1.0 - ramp(0.55, 1.05, since))
+    let shred = ramp(1.74, 2.5, u) * (1.0 - ramp(2.5, 3.0, u))
+
+    let pose = epoch_camera(u)
+    let yaw = pose.yaw + get(state, 9) + 0.1 * std.f64.sin(seconds * 0.11)
+    let pitch = std.f64.clamp(pose.pitch + get(state, 10) + 0.022 * std.f64.sin(seconds * 0.083 + 1.0), -0.2, 1.35)
+    let tan = 0.325
+    let fit = std.f64.max(1.0, pose.half_w / (tan * aspect * pose.dist))
+    let dist = pose.dist * fit * get(state, 11)
+    let toward = v3(std.f64.sin(yaw) * std.f64.cos(pitch), std.f64.sin(pitch), std.f64.cos(yaw) * std.f64.cos(pitch))
+    let lift = v3(0.0, -0.16 * ramp(1.0, 2.0, fit) * (1.0 - galaxy), 0.0)
+    let eye = add(add(pose.target, lift), scale(toward, dist))
+    let f = scale(toward, -1.0)
+    let r = unit(cross(f, v3(0.0, 1.0, 0.0)))
+    let up = cross(r, f)
+
+    vec3w(mut out, 0, eye, tan)
+    vec3w(mut out, 1, r, aspect)
+    vec3w(mut out, 2, up, seconds)
+    vec3w(mut out, 3, f, u)
+
+    let b = epoch_blend(u)
+    write_epoch(mut out, 4, b.a, 1.0 - b.w, b.log_a, shock)
+    write_epoch(mut out, 6, b.b, b.w, b.log_b, shock)
+    write_bands(mut out, state)
+
+    let progenitor = ignite * (1.0 - exploded) + 9.0 * flash + 0.3 * remnant
+    vec3w(mut out, 13, KEY_STAR, ignite * (0.35 + 0.9 * uv))
+    vec3w(mut out, 14, BLAST, (0.4 + 0.8 * uv) * progenitor)
+    vec4(mut out, 17, blast_radius(u, shock), remnant * (0.5 + 0.8 * shock), flash, shred * (0.45 + 0.4 * shock))
+    vec4(mut out, 18, 0.34 + 0.44 * turbulence, 0.012 + 0.07 * turbulence, 1.0 - ignite, seam)
+    vec4(mut out, 19, galaxy, 0.5 + 0.5 * ir + 0.45 * galaxy, ignite, 0.0)
+    vec4(mut out, 20, w, h, 1.0 / w, 1.0 / h)
+    vec4(mut out, 52, uv, turbulence, shock, 0.0)
+
+    let born = ramp(0.45, 0.9, u) * (1.0 - ramp(1.95, 2.3, u))
+    for i in 0..8 {
+        let k = i.to_f64()
+        let flicker = 0.9 + 0.1 * std.f64.sin(seconds * (0.7 + 0.13 * k) + k * 2.4)
+        let mass = if i < 5 { 1.0 } else { 0.55 }
+        let p = protostar(i)
+        vec3w(mut out, 22 + i, p, born * mass * flicker)
+        let lean = k * 2.399
+        let jet = unit(v3(0.75 * std.f64.cos(lean), 0.8, 0.5 * std.f64.sin(lean)))
+        vec3w(mut out, 30 + i, jet, if i < 5 { 0.15 + 0.03 * std.f64.sin(k * 1.7) } else { 0.09 })
+        write_sprite(mut out, 40 + i, p, born * mass * flicker * mix(0.02, 1.0, ir), eye, r, up, f, tan, aspect)
+    }
+    write_sprite(mut out, 38, KEY_STAR, ignite * (0.5 + 0.7 * uv), eye, r, up, f, tan, aspect)
+    write_sprite(mut out, 39, BLAST, (0.45 + 0.6 * uv) * (ignite * (1.0 - exploded) + 7.0 * flash), eye, r, up, f, tan, aspect)
+    for i in 0..4 {
+        let k = i.to_f64()
+        let p = v3(-0.62 + 0.47 * k + 0.16 * std.f64.sin(k * 2.1), 0.84 + 0.13 * std.f64.cos(k * 2.7), -0.55 - 0.1 * k)
+        write_sprite(mut out, 48 + i, p, ignite * (0.1 + 0.07 * std.f64.cos(k * 1.9)), eye, r, up, f, tan, aspect)
+    }
+}
+
+fn write_readout(mut state: [f32]) {
+    let u = std.f64.min(get(state, 0), CLOCK_END)
+    let myr = std.f64.pow(10.0, u - 1.0)
+    put(mut state, 18, if myr < 1000.0 { myr } else { myr / 1000.0 })
+    put(mut state, 19, if myr < 1000.0 { 0.0 } else { 1.0 })
+    put(mut state, 20, u + 5.0)
+    put(mut state, 21, if u < 1.0 { 0.0 } else if u < 1.7 { 1.0 } else if u < 2.5 { 2.0 } else { 3.0 })
+}
+
+fn ease(mut state: [f32], i: u64, target: f64, k: f64) { put(mut state, i, mix(get(state, i), target, k)) }
+
+@export("cosmic_reset")
+pub fn cosmic_reset(mut state: [f32]) {
+    if state.len() < STATE_LEN { return }
+    for i in 0..STATE_LEN { state[i] = 0.0 }
+    put(mut state, 0, 1.26)
+    put(mut state, 1, 1.0)
+    put(mut state, 2, 1.0)
+    put(mut state, 6, 0.7)
+    put(mut state, 7, 0.5)
+    put(mut state, 8, 0.6)
+    put(mut state, 11, 1.0)
+    put(mut state, 14, 1.0)
+    put(mut state, 16, 1.26)
+    write_readout(mut state)
+}
+
+// key: 0 spectral band, 1 log10 age (scrub), 2 playing, 3 uv_flux, 4 turbulence, 5 shock_strength,
+//      6 log10 age (eased travel), 7 settle every eased value now
+@export("cosmic_set")
+pub fn cosmic_set(mut state: [f32], key: i32, value: f64) {
+    if state.len() < STATE_LEN || !std.f64.is_finite(value) { return }
+    if key == 0 { put(mut state, 5, std.f64.clamp(value, 0.0, 2.0)) }
+    else if key == 1 || key == 6 {
+        let u = std.f64.clamp(value - 5.0, 0.0, CLOCK_END)
+        put(mut state, 16, u)
+        put(mut state, 17, if key == 6 { 1.0 } else { 0.0 })
+        if key == 1 { put(mut state, 0, u) }
+    }
+    else if key == 2 { put(mut state, 1, sat(value)) }
+    else if key >= 3 && key <= 5 { put(mut state, key.to_u64() + 3, sat(value)) }
+    else if key == 7 {
+        settle_bands(mut state, 1.0)
+        for i in 9..12 { state[i] = state[i + 3] }
+        state[0] = state[16]
+        state[22] = 0.0
+    }
+    write_readout(mut state)
+}
+
+fn settle_bands(mut state: [f32], k: f64) {
+    let band = get(state, 5)
+    for i in 0..3 {
+        let on = if (i.to_f64() - band).abs() < 0.5 { 1.0 } else { 0.0 }
+        ease(mut state, 2 + i, on, k)
+    }
+}
+
+@export("cosmic_drag")
+pub fn cosmic_drag(mut state: [f32], dx: f64, dy: f64) {
+    if state.len() < STATE_LEN { return }
+    put(mut state, 12, get(state, 12) - dx * 0.0042)
+    put(mut state, 13, std.f64.clamp(get(state, 13) + dy * 0.0034, -0.75, 1.3))
+}
+
+@export("cosmic_zoom")
+pub fn cosmic_zoom(mut state: [f32], delta: f64) {
+    if state.len() < STATE_LEN { return }
+    put(mut state, 14, std.f64.clamp(get(state, 14) * std.f64.exp(delta), 0.5, 1.5))
+}
+
+@export("cosmic_step")
+pub fn cosmic_step(mut state: [f32], mut out: [f32], dt_in: f64, w: f64, h: f64) -> i32 {
+    if state.len() < STATE_LEN || out.len() < OUT_LEN || !(w > 0.0) || !(h > 0.0) { return 0 }
+    let dt = std.f64.clamp(dt_in, 0.0, 0.1)
+    put(mut state, 15, get(state, 15) + dt)
+    let before = pose_sum(state)
+    let soft = 1.0 - std.f64.exp(-dt * 7.0)
+    for i in 9..12 { ease(mut state, i, get(state, i + 3), soft) }
+    settle_bands(mut state, 1.0 - std.f64.exp(-dt * 3.2))
+
+    if get(state, 17) > 0.5 {
+        ease(mut state, 0, get(state, 16), 1.0 - std.f64.exp(-dt * 2.6))
+        if (get(state, 0) - get(state, 16)).abs() < 0.004 { put(mut state, 17, 0.0) }
+    } else if get(state, 1) > 0.5 {
+        let next = get(state, 0) + dt * clock_rate(get(state, 0))
+        put(mut state, 0, if next >= LOOP { next - LOOP } else { next })
+    }
+    write_readout(mut state)
+    let motion = (pose_sum(state) - before).abs()
+    put(mut state, 22, std.f64.rem_euclid(get(state, 22) + 1.0, 64.0))
+    put(mut state, 23, if dt_in == 0.0 { 1.0 / std.f64.max(get(state, 22), 1.0) } else { std.f64.clamp(0.1 + motion * 30.0, 0.1, 0.6) })
+    emit(mut out, state, w, h)
+    1
+}
+
+fn pose_sum(state: [f32]) -> f64 {
+    get(state, 9) + 1.3 * get(state, 10) + 0.7 * get(state, 11) + 1.1 * get(state, 0) + 1.7 * get(state, 3) + 2.3 * get(state, 4)
+}
+
+// Deterministic five-second cut: cloud, pillars, infrared reveal, supernova, galaxy.
+// `pass` counts accumulated sub-frames from 0, so every frame resolves the same way without history.
+@export("cosmic_film")
+pub fn cosmic_film(mut state: [f32], mut out: [f32], t_in: f64, pass: f64, w: f64, h: f64) -> i32 {
+    if state.len() < STATE_LEN || out.len() < OUT_LEN || !(w > 0.0) || !(h > 0.0) { return 0 }
+    let t = std.f64.clamp(t_in, 0.0, 5.0)
+    let pillars = 0.55 + 0.65 * ramp(0.0, 0.8, t) + 0.46 * sat((t - 0.5) / 2.3)
+    let u = pillars + 0.7 * sat((t - 2.8) / 1.15) + 1.5 * ramp(3.85, 5.0, t)
+    let reveal = bump(1.35, 1.85, 2.65, 3.0, t)
+    let natural = ramp(3.9, 4.4, t)
+    put(mut state, 0, u)
+    put(mut state, 2, (1.0 - reveal) * (1.0 - natural))
+    put(mut state, 3, natural)
+    put(mut state, 4, reveal * (1.0 - natural))
+    put(mut state, 6, 0.7)
+    put(mut state, 7, 0.5)
+    put(mut state, 8, 0.6)
+    put(mut state, 9, 0.24 * (t - 2.0) / 2.5)
+    put(mut state, 10, 0.0)
+    put(mut state, 11, mix(1.04, 0.84, bump(0.6, 2.2, 2.6, 3.3, t)))
+    put(mut state, 15, t)
+    put(mut state, 22, pass)
+    put(mut state, 23, 1.0 / (pass + 1.0))
+    write_readout(mut state)
+    emit(mut out, state, w, h)
+    1
+}
