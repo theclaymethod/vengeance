@@ -205,7 +205,7 @@ export function createShutter(device, module, format, total) {
     },
     remember(view, proxies) {
       if (!last) return
-      history.set(view)
+      history.set(view.subarray(0, 16))
       for (let i = 0; i < total; i++) poses.set(proxies.subarray(i * 16, i * 16 + 4), i * 4)
     },
   }

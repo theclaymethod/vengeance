@@ -207,6 +207,7 @@
   <main hidden>
     <header>
       <h1>Slop City</h1>
+      <button id="fly" aria-pressed="false">Fly</button>
       <button id="wing">Wingsuit</button>
       <button id="swing">Swing</button>
       <button id="demolish">Demolish</button>
@@ -219,6 +220,15 @@
       </nav>
           <button id="car">Next car</button>
       <div class="optics">
+        <div>
+          <label for="mood">Atmosphere</label>
+          <select id="mood" aria-label="Neon atmosphere">
+            <option value="neon">Neon</option>
+            <option value="neon_storm">Storm</option>
+            <option value="neon_dusk">Dusk</option>
+            <option value="neon_haze">Haze</option>
+          </select>
+        </div>
         <div>
           <label for="shutter">Motion blur</label>
           <select id="shutter" aria-label="Shutter angle">
@@ -253,7 +263,7 @@
     </header>
     <p id="unavailable" role="status" hidden></p>
     <footer>
-      <output></output><span id="hint">↑ Accelerate　 ↓ Brake　 ← → Steer　 R Replay</span>
+      <output></output><span id="hint">↑ Accelerate　 ↓ Brake　 ← → Steer　 F Fly　 Shift Boost　 R Replay</span>
       <span id="distance"></span>
       <div id="pad">
         <button data-key="ArrowLeft" aria-label="Left">◀</button

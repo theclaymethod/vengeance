@@ -1,0 +1,345 @@
+// Original swappable driving/flying vehicle dynamics and chase-camera solver
+// for Slop City. Zero imports, flat 48-lane f64 state buffer:
+//   0..2   x, y (AGL), z
+//   3..5   vx, vy, vz
+//   6..11  yaw, yaw_rate, pitch, pitch_rate, roll, roll_rate
+//   12..15 speed, steer_wheel, slip, drift
+//   16..20 mode (0=drive, 1=fly), morph (0..1), boost_energy, boost_level, thruster_glow
+//   21..23 wheel_spin, brake_light, time
+//   24..27 target_alt, ground_y, water_depth, swap_cooldown
+//   28..38 cam_heading, cam_jerk, cam_jerk_v, cam_lat_g, cam_accel, cam_fov,
+//          cam_dist, cam_height, cam_pitch, cam_roll, gear
+//   39..41 auto_mode, start_z, takeoff_pulse
+//   42..47 reserved
+
+fn clampf(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn absf(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+fn maxf(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+fn minf(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+fn lerpf(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+fn smooth_rate(rate: f64, dt: f64) -> f64 {
+    1.0 - std.f64.exp(-rate * dt)
+}
+
+fn spring_step(mut s: [f64], val_idx: u64, vel_idx: u64, target: f64, omega: f64, zeta: f64, dt: f64) {
+    let x = s[val_idx]
+    let v = s[vel_idx]
+    let a = (target - x) * omega * omega - 2.0 * zeta * omega * v
+    let nv = v + a * dt
+    s[vel_idx] = nv
+    s[val_idx] = x + nv * dt
+}
+
+@export("init_vehicle")
+pub fn init_vehicle(mut s: [f64], start_x: f64, start_z: f64, start_fly: f64, auto_mode: f64) -> i32 {
+    if s.len() < 48 { return -1 }
+    for i in 0..48 { s[i] = 0.0 }
+    let flying: f64 = if start_fly > 0.5 { 1.0 } else { 0.0 }
+    let init_y: f64 = if flying > 0.5 { 18.0 } else { 0.0 }
+    let init_vz: f64 = if flying > 0.5 { 24.0 } else { 0.0 }
+    let init_dist: f64 = if flying > 0.5 { 10.2 } else { 8.4 }
+    let init_height: f64 = if flying > 0.5 { 2.6 } else { 2.0 }
+    let init_auto: f64 = if auto_mode > 0.5 { 1.0 } else { 0.0 }
+    s[0] = start_x
+    s[1] = init_y
+    s[2] = start_z
+    s[5] = init_vz
+    s[12] = s[5]
+    s[16] = flying
+    s[17] = flying
+    s[18] = 1.0
+    s[20] = flying
+    s[24] = init_y
+    s[34] = init_dist
+    s[35] = init_height
+    s[39] = init_auto
+    s[40] = start_z
+    0
+}
+
+@export("swap_mode")
+pub fn swap_mode(mut s: [f64], want_fly: f64) -> i32 {
+    if s.len() < 48 { return -1 }
+    let next_mode: f64 = if want_fly > 0.5 { 1.0 } else { 0.0 }
+    if next_mode != s[16] {
+        s[16] = next_mode
+        s[27] = 0.22
+        if next_mode > 0.5 {
+            // VTOL takeoff burst: kick upward and set initial cruise altitude above traffic.
+            s[41] = 1.0
+            s[24] = maxf(16.0, s[1] + 12.0)
+            s[4] = maxf(s[4], 11.5)
+            s[12] = maxf(s[12], 14.0)
+            s[9] += 1.6
+        } else {
+            // Controlled landing descent back to the avenue.
+            s[24] = 0.0
+        }
+    }
+    if next_mode > 0.5 { 1 } else { 0 }
+}
+
+@export("step_vehicle")
+pub fn step_vehicle(
+    mut s: [f64],
+    dt: f64,
+    throttle_in: f64,
+    brake_in: f64,
+    steer_in: f64,
+    lift_in: f64,
+    boost_in: f64,
+    drift_in: f64,
+    ground_y: f64,
+    water_depth: f64,
+) -> i32 {
+    if s.len() < 48 || dt <= 0.0 { return -1 }
+    let h = minf(dt, 0.05)
+    let prev_speed = s[12]
+    let prev_yaw = s[6]
+    s[23] += h
+    s[25] = ground_y
+    s[26] = water_depth
+    s[27] = maxf(0.0, s[27] - h)
+    s[41] = maxf(0.0, s[41] - h * 2.2)
+
+    let t = s[23]
+    let auto = s[39] > 0.5
+    let fly = s[16] > 0.5
+
+    // Smooth morph progress between street chassis (0) and aero hover-flight (1).
+    let morph_rate: f64 = if fly { 2.4 } else { 1.9 }
+    let target_morph: f64 = if fly { 1.0 } else if s[1] > 0.6 { 0.45 } else { 0.0 }
+    s[17] = clampf(s[17] + (target_morph - s[17]) * smooth_rate(morph_rate, h), 0.0, 1.0)
+    let morph = s[17]
+
+    // Autopilot choreography when no manual takeover is active.
+    let throttle: f64 = if auto {
+        if brake_in > 0.5 { 0.0 } else { 1.0 }
+    } else {
+        clampf(throttle_in, 0.0, 1.0)
+    }
+    let brake: f64 = if auto {
+        if brake_in > 0.5 { 1.0 } else { 0.0 }
+    } else {
+        clampf(brake_in, 0.0, 1.0)
+    }
+    let steer: f64 = if auto {
+        if fly {
+            0.28 * std.f64.sin(t * 0.92) + 0.12 * std.f64.cos(t * 1.75)
+        } else {
+            0.16 * std.f64.sin(t * 1.95)
+        }
+    } else {
+        clampf(steer_in, -1.0, 1.0)
+    }
+    let lift: f64 = if auto {
+        if fly {
+            let cruise_alt = 19.5 + 4.5 * std.f64.sin(t * 0.58)
+            clampf((cruise_alt - s[1]) * 0.14, -0.7, 0.7)
+        } else {
+            0.0
+        }
+    } else {
+        clampf(lift_in, -1.0, 1.0)
+    }
+    let drift_req: f64 = if auto { 0.0 } else { clampf(drift_in, 0.0, 1.0) }
+
+    // Boost energy capacitor: drains under boost, recharges while cruising or drifting.
+    let want_boost: f64 = if brake > 0.3 { 0.0 } else { clampf(boost_in, 0.0, 1.0) }
+    let boosting: f64 = if want_boost > 0.5 && s[18] > 0.04 { 1.0 } else { 0.0 }
+    let drain: f64 = if boosting > 0.5 { 0.34 } else { 0.0 }
+    let recharge: f64 = if boosting > 0.5 { 0.0 } else { 0.11 + s[15] * 0.24 }
+    s[18] = clampf(s[18] + (recharge - drain) * h, 0.0, 1.0)
+    s[19] += (boosting - s[19]) * smooth_rate(10.0, h)
+    let boost_lvl = s[19]
+
+    let brake_on: f64 = if brake > 0.25 { 1.0 } else { 0.0 }
+    s[22] = brake_on
+
+    if fly || s[1] > 0.35 {
+        // --- SWAPPED FLIGHT / LANDING MODE ---
+        let max_spd = lerpf(29.0, 48.0, boost_lvl)
+        let cruise_acc: f64 = if brake > 0.2 { -18.0 * brake } else if throttle > 0.05 { (13.5 + 14.0 * boost_lvl) * throttle } else { -3.8 }
+        let air_drag = 0.012 * s[12] * absf(s[12])
+        let min_fly_spd: f64 = if fly { 6.0 } else { 0.0 }
+        let next_spd = clampf(s[12] + (cruise_acc - air_drag * 0.08) * h, min_fly_spd, max_spd)
+        s[12] = next_spd
+
+        // Yaw steering with speed-adaptive bank rate and corridor cushion.
+        let low_corridor = 1.0 - clampf((s[1] - 24.0) / 14.0, 0.0, 1.0)
+        let max_x = lerpf(32.0, 9.2, low_corridor)
+        let edge_push: f64 = if absf(s[0]) > max_x - 2.2 {
+            let side: f64 = if s[0] > 0.0 { -1.0 } else { 1.0 }
+            side * clampf((absf(s[0]) - (max_x - 2.2)) / 2.2, 0.0, 1.0) * 0.55
+        } else {
+            0.0
+        }
+        let max_yaw: f64 = if fly { 0.62 } else { 0.42 }
+        let target_yaw = clampf(steer * max_yaw + edge_push, -max_yaw, max_yaw)
+        let prev_y = s[6]
+        s[6] += (target_yaw - s[6]) * smooth_rate(4.8, h)
+        s[7] = (s[6] - prev_y) / h
+
+        // Vertical lift & hover stabilization; gentle touchdown when swapped back to Drive.
+        let target_vy: f64 = if fly {
+            if absf(lift) > 0.05 {
+                lift * (16.5 + 6.0 * boost_lvl)
+            } else if s[41] > 0.05 {
+                clampf((s[24] - s[1]) * 1.6, 2.5, 13.5)
+            } else {
+                // Soft altitude hold with viaduct clearance floor when cruising.
+                let min_cruise = 2.4
+                if s[1] < min_cruise { (min_cruise - s[1]) * 2.4 } else { 0.0 }
+            }
+        } else {
+            // Descending to touch down on the avenue.
+            -clampf(5.5 + s[1] * 0.42, 3.5, 16.0)
+        }
+        let vy_rate: f64 = if absf(lift) > 0.05 { 6.5 } else { 4.2 }
+        s[4] += (target_vy - s[4]) * smooth_rate(vy_rate, h)
+
+        // Update 3D velocity & position.
+        s[3] = std.f64.sin(s[6]) * s[12]
+        s[5] = std.f64.cos(s[6]) * s[12]
+        s[0] = clampf(s[0] + s[3] * h, -max_x, max_x)
+        s[1] = clampf(s[1] + s[4] * h, 0.0, 112.0)
+        s[2] += s[5] * h
+
+        // Touchdown snap when descending in Drive mode.
+        if !fly && s[1] <= 0.12 {
+            s[1] = 0.0
+            s[4] = 0.0
+        }
+
+        // Aerodynamic pitch & bank springs.
+        let pitch_target = clampf(s[4] * 0.024 - boost_lvl * 0.075 + brake * 0.08, -0.32, 0.36)
+        let roll_target = clampf(-s[7] * 0.58 - steer * 0.24, -0.52, 0.52)
+        spring_step(mut s, 8, 9, pitch_target, 9.5, 0.78, h)
+        spring_step(mut s, 10, 11, roll_target, 10.5, 0.76, h)
+        s[14] *= std.f64.exp(-8.0 * h)
+        s[15] *= std.f64.exp(-8.0 * h)
+        s[20] += (maxf(morph, 0.35 + 0.65 * boost_lvl) - s[20]) * smooth_rate(9.0, h)
+    } else {
+        // --- STREET DRIVING & DRIFT MODE ---
+        s[1] = 0.0
+        s[4] = 0.0
+
+        let max_spd: f64 = if auto { 14.0 } else { lerpf(21.0, 31.0, boost_lvl) }
+        let accel: f64 = if brake > 0.2 {
+            -12.5 * brake
+        } else if throttle > 0.05 {
+            (6.2 + 9.5 * boost_lvl) * throttle
+        } else {
+            -2.4
+        }
+        let water_drag: f64 = if auto { 0.0 } else { water_depth * s[12] * 1.85 }
+        let drift_drag = s[15] * s[12] * 0.18
+        s[12] = clampf(s[12] + (accel - water_drag - drift_drag) * h, 0.0, max_spd)
+
+        // Speed-sensitive steering with handbrake drift slip and kerb straightening.
+        let spd_norm = clampf(s[12] / 21.0, 0.0, 1.0)
+        let lock = lerpf(0.48, 0.28, spd_norm) + drift_req * 0.14
+        let room_neg = maxf(0.0, 5.5 + s[0]) * 0.3
+        let room_pos = maxf(0.0, 5.5 - s[0]) * 0.3
+        let aim = clampf(steer * lock, -room_neg, room_pos)
+        let rolling = minf(1.0, s[12] / 2.2)
+
+        if auto {
+            let next_yaw = s[6] + (steer * 0.37 - s[6]) * smooth_rate(7.5, h)
+            s[7] = (next_yaw - s[6]) / h
+            s[6] = next_yaw
+            s[13] = steer * 0.37
+        } else {
+            s[13] += (aim - s[13]) * smooth_rate(14.0, h)
+            let yaw_gain = lerpf(8.5, 11.5, drift_req) * rolling
+            let next_yaw = s[6] + (s[13] - s[6]) * smooth_rate(yaw_gain, h)
+            s[7] = (next_yaw - s[6]) / h
+            s[6] = next_yaw
+        }
+
+        // Controlled drift slip angle: builds when holding drift at speed with steering input.
+        let can_drift: f64 = if !auto && drift_req > 0.5 && s[12] > 7.5 && absf(steer) > 0.15 { 1.0 } else { 0.0 }
+        let target_slip = can_drift * steer * 0.28 * clampf(s[12] / 18.0, 0.3, 1.0)
+        let slip_rate: f64 = if can_drift > 0.5 { 6.0 } else { 9.5 }
+        s[14] += (target_slip - s[14]) * smooth_rate(slip_rate, h)
+        let target_drift = clampf(absf(s[14]) / 0.22, 0.0, 1.0)
+        s[15] += (target_drift - s[15]) * smooth_rate(7.5, h)
+
+        // Travel heading blends nose yaw with drift slip lag.
+        let travel_heading = s[6] - s[14] * 0.65
+        s[3] = std.f64.sin(travel_heading) * s[12]
+        s[5] = std.f64.cos(travel_heading) * s[12]
+        s[0] = clampf(s[0] + s[3] * h, -5.5, 5.5)
+        s[2] += s[5] * h
+        s[21] += s[12] * h / 0.344
+
+        // Suspension pitch (squat on launch/boost, dive on brake) & body roll in corners.
+        let long_acc = (s[12] - prev_speed) / h
+        let pitch_target = clampf(long_acc * 0.0065 + boost_lvl * 0.032, -0.09, 0.085)
+        let roll_target = clampf(-s[7] * s[12] * 0.0065 - s[14] * 0.18, -0.14, 0.14)
+        spring_step(mut s, 8, 9, pitch_target, 13.0, 0.72, h)
+        spring_step(mut s, 10, 11, roll_target, 12.5, 0.74, h)
+        s[20] += (boost_lvl * 0.65 - s[20]) * smooth_rate(10.0, h)
+    }
+
+    // --- 4-TERM HIGH-PASS CHASE CAMERA SOLVER (ADAPTIVE DRIVE <-> FLY) ---
+    let real_accel = (s[12] - prev_speed) / h
+    let yaw_rate = (s[6] - prev_yaw) / h
+    let vel_heading = if s[12] > 0.4 { std.f64.atan2(s[3], s[5]) } else { s[6] }
+    let slip_ang = s[13] - s[6]
+    let target_cam_heading = lerpf(
+        0.5 * vel_heading + 0.5 * (s[6] + slip_ang * 0.85),
+        s[6],
+        morph * 0.65,
+    )
+    s[28] += (target_cam_heading - s[28]) * smooth_rate(lerpf(9.0, 6.2, morph), h)
+
+    // Virtual gearshift kick in drive mode; afterburner surge in flight.
+    let next_gear: f64 = if s[12] > 22.0 { 3.0 } else if s[12] > 14.0 { 2.0 } else if s[12] > 6.5 { 1.0 } else { 0.0 }
+    let shift_kick: f64 = if morph < 0.3 && next_gear > s[38] && real_accel > 1.5 { 2.6 } else { 0.0 }
+    s[38] = next_gear
+    let jerk_in = (real_accel - s[32]) * 0.42 + shift_kick + s[41] * 1.4
+    s[32] += (real_accel - s[32]) * smooth_rate(10.0, h)
+    s[30] += (jerk_in - 34.0 * s[29] - 11.5 * s[30]) * h
+    s[29] = clampf(s[29] + s[30] * h, -0.65, 1.05)
+
+    // Lateral G sway + horizon roll.
+    let raw_lat_g = clampf((s[12] * yaw_rate + s[12] * slip_ang * 1.2) / 9.81, -1.5, 1.5)
+    s[31] += (raw_lat_g - s[31]) * smooth_rate(8.0, h)
+
+    // Speed + boost FOV breathing (widens smoothly in boost and flight).
+    let spd_ratio = clampf(s[12] / lerpf(18.0, 44.0, morph), 0.0, 1.2)
+    let target_fov = clampf(
+        spd_ratio * spd_ratio * lerpf(0.072, 0.135, morph) + boost_lvl * 0.065 + clampf(s[32] / 8.0, -0.02, 0.045) * 0.55,
+        -0.02,
+        0.22,
+    )
+    s[33] += (target_fov - s[33]) * smooth_rate(6.0, h)
+
+    // Smooth camera follow distance, height, pitch & roll across Drive <-> Fly morph.
+    let target_dist = lerpf(8.4, 10.6, morph) + boost_lvl * 1.15
+    let target_height = lerpf(1.98, 2.75, morph) - s[4] * 0.035 * morph
+    let target_cam_pitch = lerpf(0.018, 0.045 - s[8] * 0.28, morph)
+    let target_cam_roll = lerpf(s[31] * 0.022, s[10] * 0.28, morph)
+    s[34] += (target_dist - s[34]) * smooth_rate(5.5, h)
+    s[35] += (target_height - s[35]) * smooth_rate(5.5, h)
+    s[36] += (target_cam_pitch - s[36]) * smooth_rate(6.0, h)
+    s[37] += (target_cam_roll - s[37]) * smooth_rate(7.0, h)
+
+    0
+}

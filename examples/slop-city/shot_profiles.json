@@ -104,6 +104,111 @@
       "chroma": 0.25
     }
   },
+  "neon_storm": {
+    "curve": "film",
+    "exposure": 0.04,
+    "speed": 1.92,
+    "contrast": 0.42,
+    "saturation": 1.08,
+    "fog": [
+      0.008,
+      0.016,
+      0.026
+    ],
+    "vignette": 0.19,
+    "fringe": 0.0008,
+    "bloom": {
+      "gain": 0.38,
+      "threshold": 0.68,
+      "knee": 0.52,
+      "spread": 0.8
+    },
+    "halation": {
+      "gain": 0.28,
+      "threshold": 0.9,
+      "spread": 0.44,
+      "tint": [
+        0.95,
+        0.26,
+        0.14
+      ]
+    },
+    "grain": {
+      "amount": 0.08,
+      "size": 1.25,
+      "chroma": 0.22
+    }
+  },
+  "neon_dusk": {
+    "curve": "film",
+    "exposure": 0.06,
+    "speed": 1.78,
+    "contrast": 0.34,
+    "saturation": 1.1,
+    "fog": [
+      0.02,
+      0.015,
+      0.022
+    ],
+    "vignette": 0.14,
+    "fringe": 0.0007,
+    "bloom": {
+      "gain": 0.4,
+      "threshold": 0.66,
+      "knee": 0.55,
+      "spread": 0.82
+    },
+    "halation": {
+      "gain": 0.34,
+      "threshold": 0.86,
+      "spread": 0.46,
+      "tint": [
+        1.0,
+        0.3,
+        0.12
+      ]
+    },
+    "grain": {
+      "amount": 0.065,
+      "size": 1.25,
+      "chroma": 0.28
+    }
+  },
+  "neon_haze": {
+    "curve": "film",
+    "exposure": 0.02,
+    "speed": 1.8,
+    "contrast": 0.3,
+    "saturation": 0.98,
+    "fog": [
+      0.016,
+      0.025,
+      0.028
+    ],
+    "vignette": 0.15,
+    "fringe": 0.0005,
+    "bloom": {
+      "gain": 0.44,
+      "threshold": 0.62,
+      "knee": 0.58,
+      "spread": 0.84
+    },
+    "halation": {
+      "gain": 0.32,
+      "threshold": 0.88,
+      "spread": 0.48,
+      "tint": [
+        1.0,
+        0.28,
+        0.08
+      ]
+    },
+    "grain": {
+      "amount": 0.075,
+      "size": 1.3,
+      "chroma": 0.2
+    }
+  },
   "noir": {
     "curve": "film",
     "exposure": 0.0,

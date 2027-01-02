@@ -1,0 +1,8 @@
+Package {
+    name: "vehicle",
+    version: "0.1.0",
+    ffi: Ffi {
+        symbols: ["init_vehicle", "swap_mode", "step_vehicle"],
+        common: Link { ld_flags: ["--export-memory"] }
+    }
+}

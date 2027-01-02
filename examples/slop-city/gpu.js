@@ -27,7 +27,20 @@ export function renderScale() {
   return Math.min(devicePixelRatio, Math.sqrt(1920 * 1080 / Math.max(1, innerWidth * innerHeight)))
 }
 
-const streetLooks = [shots.neon, shots.noir].map(shot => ({ ...shot, squeeze: 2.2 }))
+const streetLooks = {
+  neon: { ...shots.neon, squeeze: 2.2 },
+  neon_storm: { ...shots.neon_storm, squeeze: 2.2 },
+  neon_dusk: { ...shots.neon_dusk, squeeze: 2.2 },
+  neon_haze: { ...shots.neon_haze, squeeze: 2.2 },
+  noir: { ...shots.noir, squeeze: 2.2 },
+}
+const NEON_MOODS = {
+  neon: { shot: 'neon', skyTint: [1.0, 1.0, 1.0, 1.0], atmo: [1.0, 1.0] },
+  neon_storm: { shot: 'neon_storm', skyTint: [0.78, 0.94, 1.24, 1.18], atmo: [1.28, 1.22] },
+  neon_dusk: { shot: 'neon_dusk', skyTint: [1.24, 0.88, 0.84, 0.92], atmo: [1.14, 1.18] },
+  neon_haze: { shot: 'neon_haze', skyTint: [0.88, 1.14, 1.12, 1.48], atmo: [1.18, 1.42] },
+}
+const moodFor = (s) => (s.weather === 5 ? (NEON_MOODS[s.mood] ?? NEON_MOODS.neon) : NEON_MOODS.neon)
 const probeSize = [192, 80, 24]
 const bytes = probeSize[0] * probeSize[1] * probeSize[2] * 4
 export const reflectionBytes = bytes + 560
@@ -462,7 +475,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     const solid = { mirrored: +(id === 1), cutout: 0 }
     const cut = { ...solid, cutout: 1 }
     return {
-      uniform: buffer(64, U.UNIFORM),
+      uniform: buffer(112, U.UNIFORM),
       samples,
       wing: pipe('membrane', [panel], id === 2 ? undefined : 'fabric', samples),
       fleet: pipe('hauler', [boxes], id === 2 ? undefined : 'livery', samples, id === 2 ? undefined : { mirrored: +(id === 1) }),
@@ -552,7 +565,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       }),
     ),
   )
-  const probeUniforms = Array.from({ length: 6 }, () => buffer(64, U.UNIFORM))
+  const probeUniforms = Array.from({ length: 6 }, () => buffer(112, U.UNIFORM))
   const probeBox = pipe('box', [boxes], 'paint', 1, { mirrored: 0, cutout: 0 })
   const probeStorefronts = [0, 1].map(cutout => pipe('box', [boxes], 'storefront', 1, { mirrored: 0, cutout }))
   const probeSky = pipe('sky', [], 'horizon', 1)
@@ -562,6 +575,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   let probeFace = 0
   let probeNeedsInit = true
   let probeWeather = -1
+  let probeMood = ''
   const probeCenter = [0, 1.05, -468]
   const probeSpecs = [
     [Math.PI / 2, 1],
@@ -571,7 +585,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     [0, 1],
     [Math.PI, 1],
   ]
-  const probeScratch = new Float32Array(16)
+  const probeScratch = new Float32Array(28)
   function downsampleProbe(encoder, idx) {
     const cpass = encoder.beginComputePass({ label: 'car probe mip downsample' })
     cpass.setPipeline(cubeDownsample)
@@ -585,11 +599,15 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   }
   function renderProbeFace(encoder, dstIdx, f, s, districtMesh) {
     const [yaw, clockY] = probeSpecs[f]
+    const mood = moodFor(s)
     probeScratch.set([
       probeCenter[0], probeCenter[1], probeCenter[2], 1,
       yaw, 1, s.weather, 0,
       cubeSide, cubeSide, s.x, s.z,
       s.time, clockY, 0, 0,
+      0, 0, 0, 0,
+      ...mood.skyTint,
+      mood.atmo[0], mood.atmo[1], 0, 0,
     ])
     q.writeBuffer(probeUniforms[f], 0, probeScratch)
     const ppass = encoder.beginRenderPass({
@@ -791,7 +809,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     })
   }
   resize()
-  const uniforms = new Float32Array(16)
+  const uniforms = new Float32Array(28)
   let frameIndex = 0
   function draw(s) {
     frameIndex++
@@ -895,8 +913,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     // Runs in Drive mode only; Swing & Wingsuit skip probe updates cleanly.
     if (!swing && !s.probe) {
       const movedFar = !mobile && Math.hypot(s.x - probeCenter[0], s.z - probeCenter[2]) > 20
-      const carHillY = surfaceAt(s.x, s.z)
-      if (probeNeedsInit || probeWeather !== s.weather || movedFar) {
+      const carHillY = surfaceAt(s.x, s.z) + (s.y || 0)
+      if (probeNeedsInit || probeWeather !== s.weather || probeMood !== (s.mood || 'neon') || movedFar) {
         probeCenter[0] = s.x
         probeCenter[1] = carHillY + 1.05
         probeCenter[2] = s.z
@@ -905,6 +923,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         probeFace = 0
         probeNeedsInit = false
         probeWeather = s.weather
+        probeMood = s.mood || 'neon'
       } else if (!mobile) {
         const writeProbe = 1 - activeProbe
         if (probeFace === 0) {
@@ -941,10 +960,11 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       const hpScale = s.probe || reducedMotion.matches || swing ? 0 : 1
       const cam = s.cam
       const slipYaw = cam ? cam.heading : s.yaw
-      const follow = width < height ? 9 : 7.4
+      const morph = s.morph || 0
+      const follow = width < height ? 9 + morph * 2.2 : (cam?.dist ?? 7.4)
       uniforms.set([
-        s.x - slipYaw * 3,
-        2.95,
+        s.x - slipYaw * (3 + morph * 1.1),
+        (cam?.height ?? 2.95) + (s.y || 0),
         s.z - follow,
         width / height,
         slipYaw * 0.5,
@@ -958,27 +978,39 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         s.time,
       ])
       uniforms[13] = uniforms[14] = uniforms[15] = 0
+      const mood = moodFor(s)
+      uniforms.set([
+        s.pitch || 0,
+        s.roll || 0,
+        morph,
+        s.thrusterGlow || 0,
+        ...mood.skyTint,
+        mood.atmo[0],
+        mood.atmo[1],
+        s.boostLevel || 0,
+        s.probe ? 0 : hero + 1,
+      ], 16)
       const staged = [0, 2, 5, 6].includes(s.weather) && !s.probe
       if (staged) {
-        // A low chase car on a longer lens, with the weight of a stabilised head.
+        // A low chase car on a longer lens, smoothly opening up when swapped into flight.
         const sway = reducedMotion.matches ? 0 : 1
-        const chase = width < height ? 9.8 : 8.9
+        const chase = (width < height ? 9.8 : 8.9) + morph * 2.0
         uniforms.set([
-          s.x - slipYaw * 3.6 + sway * 0.035 * Math.sin(s.time * 0.83),
-          1.92 + sway * 0.022 * Math.sin(s.time * 1.31 + 0.6),
+          s.x - slipYaw * (3.6 + morph * 1.2) + sway * 0.035 * Math.sin(s.time * 0.83),
+          (1.92 + morph * 0.82) + (s.y || 0) + sway * 0.022 * Math.sin(s.time * 1.31 + 0.6),
           s.z - chase,
         ])
-        uniforms[5] = width < height ? 1.3 : 1.86
-        uniforms[14] = 0.018 + sway * 0.0022 * Math.sin(s.time * 0.59)
-        uniforms[15] = sway * (slipYaw * 0.035 + 0.0018 * Math.sin(s.time * 0.71))
+        uniforms[5] = (width < height ? 1.3 : 1.86) * (1 - morph * 0.14)
+        uniforms[14] = (cam?.pitch ?? 0.018) + sway * 0.0022 * Math.sin(s.time * 0.59)
+        uniforms[15] = sway * (slipYaw * 0.035 + (cam?.roll ?? 0) + 0.0018 * Math.sin(s.time * 0.71))
       }
-      // 4-term High Pass chase camera in Drive mode (zeroed under prefers-reduced-motion):
+      // 4-term High Pass chase camera in Drive & Fly mode (zeroed under prefers-reduced-motion):
       // (a) 50% slip-angle heading blend, (b) high-pass longitudinal jerk spring,
       // (c) lateral-G sway + subtle horizon roll, (d) speed + acceleration FOV breathing.
       if (hpScale > 0 && cam) {
         uniforms[0] -= cam.latG * 0.24
         uniforms[2] -= cam.jerk * 0.62
-        uniforms[15] += cam.latG * 0.022
+        uniforms[15] += cam.latG * 0.022 * (1 - morph * 0.5)
         uniforms[5] *= 1 - cam.fov
       }
       // Move both the reflection and main cameras. Swing blends from this
@@ -992,7 +1024,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         const baseEyeY = uniforms[1]
         uniforms[1] = Math.max(camGround + 1.35, baseEyeY + camGround * 0.55 + carGround * 0.45)
         const basePitch = staged ? uniforms[14] : Math.atan2(0.089, 0.996)
-        uniforms[14] = basePitch - Math.atan(slope.dz) * 0.72
+        uniforms[14] = basePitch - Math.atan(slope.dz) * 0.72 * (1 - morph)
       }
       if (swing) {
         uniforms[10] = swing.p[0]
@@ -1026,6 +1058,14 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           uniforms[14] += (pitch - uniforms[14]) * weight
           uniforms[15] += (roll - uniforms[15]) * weight
         }
+      }
+      if (s.cameraOverride && !s.probe) {
+        const o = s.cameraOverride
+        if (o.eye) uniforms.set(o.eye, 0)
+        if (Number.isFinite(o.yaw)) uniforms[4] = o.yaw
+        if (Number.isFinite(o.lens)) uniforms[5] = o.lens
+        if (Number.isFinite(o.pitch)) uniforms[14] = o.pitch
+        if (Number.isFinite(o.roll)) uniforms[15] = o.roll
       }
       if (s.probe) {
         uniforms.set([0, surfaceAt(0, s.probe.z) + 1.4, s.probe.z, 1, s.probe.yaw, 1])
@@ -1113,7 +1153,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         const x = proxies[i * 16], vz = proxies[i * 16 + 1], dz = vz - uniforms[2]
         const reach = Math.max(4, proxies[i * 16 + 5] + 1.5)
         if (id === 2) return Math.abs(x) < 85 && Math.abs(dz - 42) < 110
-        const vh = surfaceAt(x, vz) + 1
+        const vh = surfaceAt(x, vz) + 1 + (i === hero ? (s.y || 0) : 0)
         const dx = x - uniforms[0], dy = (id === 1 ? 2 * refY - vh : vh) - uniforms[1]
         const z = dx * sin + dz * cos
         const depth = z * cp - dy * sp
@@ -1215,7 +1255,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       }
       pass.end()
     }
-    const stock = districtMesh ? streetLooks[s.weather - 5] : shots.display
+    const stock = districtMesh ? (s.weather === 6 ? streetLooks.noir : streetLooks[moodFor(s).shot]) : shots.display
     film.develop(encoder, targets[lensed ? 5 : 4], context.getCurrentTexture().createView(), s.probe ? flat(stock) : stock, s.time)
     shutter.remember(uniforms, proxies)
     q.submit([encoder.finish()])
