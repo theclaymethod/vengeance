@@ -54,9 +54,15 @@ fn radiance(@builtin(global_invocation_id) gid:vec3u){
 @vertex fn screen(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
   return vec4f(select(-1.,3.,i==1u),select(-1.,3.,i==2u),0,1);
 }
-fn cocAt(z:f32)->f32{
-  let c=f.bokeh*(z-f.focus)/z;
-  return sign(c)*clamp(abs(c)-f.bokeh*.14,0.,f.bokeh*1.15);
+fn cocAt(z:f32,uv:vec2f,kind:f32)->f32{
+  let m=f.scale.x;
+  let slope=mix(1.,1.85,m);
+  let isTruck=select(0.,1.,kind>=TRUCK&&kind<=LAMP);
+  let dead=mix(mix(.14,.06,m),.17,isTruck*m);
+  let depthC=f.bokeh*slope*(z-f.focus)/max(z,.2);
+  let tilt=(uv.y-.54)*m*f.bokeh*.34*smoothstep(.12,.85,abs(z-f.focus));
+  let c=depthC+tilt*(1.-isTruck);
+  return sign(c)*clamp(abs(c)-f.bokeh*dead,0.,f.bokeh*1.25);
 }
 // Distant trunks dissolve into the mist behind the last instanced trees.
 fn backdrop(d:vec3f)->vec3f{
@@ -101,7 +107,7 @@ fn crease(p:vec3f,n:vec3f,pixel:vec2f,z:f32,turn:f32)->f32{
   let dir=ray(at.xy);
   let unit=normalize(dir);
   let field=textureSampleLevel(lightMap,smoothly,at.xy/(vec2f(textureDimensions(lightMap))*6.),0);
-  if(raw==0.){return vec4f(backdrop(unit)+f.haze.rgb*(field.z*f.grade.w*.42)+WARM*(field.w*f.skyTop.w*1.15),cocAt(200.));}
+  if(raw==0.){return vec4f(backdrop(unit)+f.haze.rgb*(field.z*f.grade.w*.42)+WARM*(field.w*f.skyTop.w*1.15),cocAt(200.,at.xy/f.size,0.));}
   let z=NEAR/raw;
   let p=f.eye+dir*z;
   let g=textureLoad(albedoMap,id,0);
@@ -146,7 +152,7 @@ fn crease(p:vec3f,n:vec3f,pixel:vec2f,z:f32,turn:f32)->f32{
   c=c*T+(mist(unit)*(.86+.2*field.x))*(1.-T);
   c+=f.haze.rgb*(field.z*f.grade.w*(.22+.62*pow(facing,3.))*smoothstep(.5,14.,d));
   c+=WARM*(field.w*f.skyTop.w*1.15);
-  return vec4f(c,cocAt(z));
+  return vec4f(c,cocAt(z,at.xy/f.size,kind));
 }
 
 // Traces the lit frame for reflections in puddles, slick mud and the truck's finish.

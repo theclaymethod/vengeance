@@ -44,15 +44,17 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   let m=mudAt(p);
   let bermMask=m.w*smoothstep(.0015,.014,m.x)*f.clay.z;
   let curlRidge=bermMask*(smoothstep(.35,.72,noise(turned*19.+3.5))*.0075+smoothstep(.4,.75,noise(p.yx*37.+11.))*.004);
-  return ground(p)+clump(p)+m.x+(clod+fine*rough+curlRidge-.019*rut*lug*rough)*trail;
+  let macroBump=mix(1.,1.38,f.scale.x);
+  return ground(p)+clump(p)+m.x+((clod+curlRidge)*macroBump+fine*rough-.019*rut*lug*rough)*trail;
 }
 @fragment fn soilPaint(v:V)->G{
   let p=v.world.xz;
-  let uv=p/3.;
+  let mScale=f.scale.x;
+  let uv=p/mix(3.,7.8,mScale);
   let scrap=textureSample(litter,tile,uv);
   let other=textureSample(litter,tile,vec2f(uv.y,-uv.x)*.73+.37);
-  let coarse=textureSample(loam,tile,p/.9);
-  let crumb=textureSample(loam,tile,vec2f(p.y,-p.x)/.37+.37);
+  let coarse=textureSample(loam,tile,p/mix(.9,2.25,mScale));
+  let crumb=textureSample(loam,tile,vec2f(p.y,-p.x)/mix(.37,.96,mScale)+.37);
   let squeeze=textureSample(ridges,tile,vec2f(v.uv.x/.62+noise(p*1.7)*.5,p.y/.46+noise(p*2.3+5.)*.4));
   let swell=textureSample(ridges,tile,p/vec2f(.83,.61)+f.time*vec2f(.021,.047));
   let chop=textureSample(ridges,tile,p.yx/vec2f(.47,.39)-f.time*vec2f(.052,.017));
@@ -66,7 +68,7 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   let h=relief(p,trail,rough);
   var n=normalize(vec3f(h-relief(p+vec2f(e,0),trail,rough),e,h-relief(p+vec2f(0,e),trail,rough)));
   let rut=smoothstep(.17,.06,abs(abs(v.uv.x)-.47));
-  let grit=(coarse.xy-.5)*1.5+vec2f(.5-crumb.y,crumb.x-.5)*1.1;
+  let grit=((coarse.xy-.5)*1.5+vec2f(.5-crumb.y,crumb.x-.5)*1.1)*mix(1.,1.48,mScale);
   let fresh=m.w*f.clay.z;
   let bermCurl=fresh*smoothstep(.001,.012,m.x);
   let rutWall=fresh*smoothstep(-.002,-.018,m.x);
@@ -112,8 +114,9 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   let n=cos(turn)*x+sin(turn)*cross(axis,x);
   let p=mix(a,b,t);
   let bulge=1.+.16*sin(turn*3.+m.z*40.)*smoothstep(.15,.5,p.w);
-  let world=p.xyz+shift+p.w*n*bulge;
-  return V(place(world),world,n,vec4f(turn,dot(p.xyz,axis),p.w,p.y-ground(p.xz)),m);
+  let girth=p.w*mix(1.,1.65,f.scale.x);
+  let world=p.xyz+shift+girth*n*bulge;
+  return V(place(world),world,n,vec4f(turn,dot(p.xyz,axis),girth,p.y-ground(p.xz)),m);
 }
 @fragment fn bark(v:V)->G{
   let q=vec2f(v.uv.x*max(1.,floor(v.uv.z*22.))*1.9,v.uv.y);
@@ -129,18 +132,22 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
 
 @vertex fn stone(@location(0) q:vec3f,@location(1) a:vec4f,@location(2) b:vec4f,@location(3) c:vec4f)->V{
   let s=c.x;
+  let isPebble=a.w<.075;
+  let chipAmt=mix(1.,select(1.,.48,isPebble),f.scale.x);
   let lump=noise(q.xy*2.1+s)+noise(q.yz*2.3+s*1.7)+noise(q.zx*1.9+s*.6)-1.5;
   let fine=noise(q.xy*6.+s)+noise(q.yz*6.+s*3.)-1.;
-  var p=q*(1.+.46*lump+.17*fine+.07*(noise(q.xy*15.+s)+noise(q.yz*14.+s)-1.));
+  var p=q*(1.+(.46*lump+.17*fine+.07*(noise(q.xy*15.+s)+noise(q.yz*14.+s)-1.))*chipAmt);
   for(var i=0;i<6;i++){
     let h=normalize(vec3f(sin(s*3.1+f32(i)*2.4),.25+.5*sin(s+f32(i)*1.9),cos(s*2.3+f32(i)*2.4)));
-    p-=h*max(0.,dot(p,h)-.6);
+    p-=h*max(0.,dot(p,h)-.6)*chipAmt;
   }
   let co=cos(b.w); let si=sin(b.w);
-  p*=b.xyz*a.w;
+  let rScale=a.w*mix(1.,select(1.85,2.85,isPebble),f.scale.x);
+  p*=b.xyz*rScale;
   p=vec3f(p.x*co-p.z*si,p.y,p.x*si+p.z*co);
-  let world=a.xyz+p+vec3f(0,0,nearestCopy(c.y));
-  return V(place(world),world,p/a.w,vec4f(p,a.w),c);
+  let sink=select(0.,a.w*.25*f.scale.x,isPebble);
+  let world=a.xyz+vec3f(0,-sink,0)+p+vec3f(0,0,nearestCopy(c.y));
+  return V(place(world),world,p/rScale,vec4f(p,rScale),c);
 }
 @fragment fn granite(v:V)->G{
   let face=normalize(cross(dpdx(v.world),dpdy(v.world)));
@@ -153,7 +160,8 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   let moss=smoothstep(.6,.85,n0.y*.75+(noise(q.xz*5.+v.kind.x)-.5)*.9);
   c=mix(c,vec3f(.08,.085,.035),moss*.4);
   c*=mix(.4,1.,smoothstep(-.1,.35,v.uv.y/v.uv.w+.2));
-  return surface(c,SOLID,n,(.4-.26*moss)*noise(q.xz*11.));
+  let wetPebble=select(0.,.32*f.scale.x,v.uv.w<.18);
+  return surface(c,SOLID,n,sat((.4-.26*moss)*noise(q.xz*11.)+wetPebble));
 }
 
 @vertex fn sprig(@builtin(vertex_index) id:u32,@location(0) a:vec4f,@location(1) b:vec4f,@location(2) m:vec4f)->V{
@@ -192,7 +200,8 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   l.y+=dot(l.xz,tilt);
   n=normalize(n-vec3f(tilt.x,0,tilt.y));
   let c=cos(turn); let s=sin(turn);
-  var p=vec3f(l.x*c-l.z*s,l.y,l.x*s+l.z*c)*a.w+a.xyz;
+  let leafScale=a.w*mix(1.,select(3.45,2.2,flying),f.scale.x);
+  var p=vec3f(l.x*c-l.z*s,l.y,l.x*s+l.z*c)*leafScale+a.xyz;
   n=vec3f(n.x*c-n.z*s,n.y,n.x*s+n.z*c);
   if(flying){
     let fall=fract(m.w-f.time*(.045+.03*m.y));
@@ -201,7 +210,7 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
     p.z+=.4*cos(fall*7.+m.w*9.);
   }else{
     let mud=mudAt(a.xz);
-    p.y=max(p.y+mud.x,waterline(a.z)+mudAt(p.xz).y+.006+.4*l.y*a.w);
+    p.y=max(p.y+mud.x,waterline(a.z)+mudAt(p.xz).y+.006+.4*l.y*leafScale);
   }
   p.z+=nearestCopy(a.z);
   return V(place(p),p,n,vec4f((g.x*.5+.5+m.x)*.25,g.y*.5+.5,mudAt(a.xz).w,0),m);
@@ -225,9 +234,10 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   let s=bends[u32(b.z)];
   let bend=s.bend*t*t;
   let grass=m.z;
-  var p=a.xyz+a.w*(out*t*mix(.9,.35,grass)+vec3f(0,(.92*t-.72*t*t*(1.-.6*grass))*b.y,0));
-  p+=vec3f(bend.x,-.45*dot(bend,bend),bend.y)*a.w*1.2;
-  let width=a.w*b.w*(1.-.15*t);
+  let frondScale=a.w*mix(1.,1.75,f.scale.x);
+  var p=a.xyz+frondScale*(out*t*mix(.9,.35,grass)+vec3f(0,(.92*t-.72*t*t*(1.-.6*grass))*b.y,0));
+  p+=vec3f(bend.x,-.45*dot(bend,bend),bend.y)*frondScale*1.2;
+  let width=frondScale*b.w*(1.-.15*t);
   p+=across*side*width+vec3f(0,-.25*abs(side)*width*(1.-grass),0);
   p.z+=nearestCopy(m.y);
   let n=normalize(vec3f(0,1,0)-out*(.9-1.3*t)+across*side*.3);
@@ -259,6 +269,12 @@ fn assemble(p:vec4f,part:f32)->vec3f{
     let side=normalize(vec3f(w.ahead.y,lean,-w.ahead.x));
     let ahead=vec3f(w.ahead.x,0,w.ahead.y);
     return w.hub+side*r.x+cross(ahead,side)*r.y+ahead*r.z;
+  }
+  if(part>=9.){
+    let bend=p.w*p.w;
+    let tip=f.scale.yz;
+    let local=p.xyz+vec3f(tip.x*bend,-.18*dot(tip,tip)*bend,tip.y*bend);
+    return (f.truck*vec4f(local,1)).xyz;
   }
   var world=(f.truck*vec4f(p.xyz,1)).xyz;
   if(part>=5.){
@@ -292,13 +308,16 @@ fn assemble(p:vec4f,part:f32)->vec3f{
     return surface(c,id,v.normal,gloss);
   }
   let worn=noise(q*3.4)*.65+noise(q*19.)*.35;
-  c*=.8+.4*worn;
-  c=mix(c,vec3f(luma(c))*vec3f(1.12,1.04,.9),smoothstep(.52,.78,noise(q*5.5+31.))*.4);
+  let lexan=select(0.,f.scale.x,id==TRUCK&&!wheel);
+  c*=.8+.4*mix(worn,.82,lexan*.55);
+  c=mix(c,vec3f(luma(c))*vec3f(1.12,1.04,.9),smoothstep(.52,.78,noise(q*5.5+31.))*.4*(1.-.55*lexan));
+  c=mix(c,c*vec3f(1.06,1.08,1.07),lexan*.35);
   var mud=mix(vec3f(.07,.048,.032),vec3f(.18,.128,.082),smoothstep(.3,.75,speck));
   if(wheel){mud=mix(mud*.55,mud*1.5,crown);}
   if(id==LAMP){c*=.6+.4*(.5+.5*sin(l.x*420.))*(.6+.4*sin(l.y*420.));}
   let keep=select(1.,.4,id!=TRUCK);
   c=mix(c,mud,sat((dirt*.92+dust)*keep));
+  gloss=mix(gloss,max(gloss,.82),lexan*(1.-dirt*.7));
   gloss=mix(gloss,select(.16,.4,wheel),dirt*keep);
   return surface(c,id,v.normal,gloss);
 }
@@ -306,7 +325,7 @@ fn assemble(p:vec4f,part:f32)->vec3f{
 @vertex fn splatter(@builtin(vertex_index) id:u32,@builtin(instance_index) i:u32)->V{
   let d=spray[i];
   let q=corner(id);
-  let r=abs(d.size)*step(.001,d.life)*min(1.,d.life*6.);
+  let r=abs(d.size)*mix(1.,1.45,f.scale.x)*step(.001,d.life)*min(1.,d.life*6.);
   let v=vec2f(dot(d.vel,f.right),dot(d.vel,f.up));
   let along=v/max(length(v),.01);
   let stretch=1.+min(2.6,length(v)*select(.55,.6,d.size>0.));
