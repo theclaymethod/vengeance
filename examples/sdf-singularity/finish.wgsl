@@ -1,3 +1,6 @@
+override MOTION_TAPS: i32 = 5;
+override BLOOM_TAPS: i32 = 4;
+
 @group(0) @binding(5) var output:texture_storage_2d<rgba8unorm, write>;
 // A flared tube around the two mouths, expressed in a common axial coordinate.
 // Intersect the ray with r² = a² + k²(z - d)². Only the wall bends the image.
@@ -270,23 +273,25 @@ fn finish(@builtin(global_invocation_id) id:vec3u){
     if(u.motion.y<0.){
         let velocity=radial*u.size*(.009+.057*rush*edge);
 
-        for(var j=1;j<=5;j++){
-            let d=vec2i(velocity*f32(j)*.2);
+        let mN=MOTION_TAPS;
+        for(var j=1;j<=mN;j++){
+            let d=vec2i(velocity*(f32(j)/f32(mN)));
             var tap=sampleHdr(xy-d);
             if(any(fringe!=vec2i(0))){tap=split(xy-d,fringe);}
             motion+=tap;
             bloom+=max(tap-1.45,vec3f(0));
             bloom+=max(sampleHdr(vec2i(id.xy)+d.yx)-1.45,vec3f(0));
         }
-        c=mix(c,motion*.2,.74*rush*edge)+bloom*(.021*u.motion.z);
+        c=mix(c,motion/f32(mN),.74*rush*edge)+bloom*(.105/f32(mN)*u.motion.z);
     }else{
         if(any(fringe!=vec2i(0))){c=max(vec3f(0),c+split(xy,fringe)-center.xyz);}
         // Keep bloom symmetric and independent of shutter length.
-        for(var j=0;j<4;j++){
+        let bN=BLOOM_TAPS;
+        for(var j=0;j<bN;j++){
             let d=array<vec2i,4>(vec2i(2,0),vec2i(-2,0),vec2i(0,2),vec2i(0,-2))[j];
             bloom+=max(sampleHdr(vec2i(id.xy)+d)-1.45,vec3f(0));
         }
-        c+=bloom*(.0525*u.motion.z);
+        c+=bloom*(.21/f32(bN)*u.motion.z);
     }
     c*=1.-.46*rush*edge*edge;
     c+=streaks(radial)*surge*.12;

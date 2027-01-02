@@ -235,11 +235,13 @@ export function makeMirrors({T,R,C,K,U,mods},uniforms,colourAt){
       if(items.length)queue(scene);
     }
   };
+  const mobileMirror=!new URLSearchParams(location.search).has('cinema')&&(innerWidth<=768||matchMedia('(pointer: coarse)').matches);
   return capture;
   function capture(st){
     const racer=mods?.racer;
     uniforms.planar.value=0;
     uniforms.dockMirror.value=0;
+    if(mobileMirror)return;
     if(!items.length&&!disabled&&racer?.rig&&racer?.levels)initialize(racer);
     const station=mods?.station;
     const active=station?.root?.visible&&st.s<96;

@@ -318,6 +318,10 @@ fn line(q:vec2f,width:f32)->f32{
  return vec4f(aces(color*exposure),1.-.93*wet);
 }
 
+override FIT_STEPS: i32 = 12;
+override AO_TAPS: i32 = 6;
+override HAZE_TAPS: i32 = 8;
+
 struct Overlay{@builtin(frag_depth) depth:f32,@location(0) color:vec4f}
 // Invert the angular parameterization used by fit.py. The distant field and
 // live entrance both sample the camera ray, not a stretched image of the disk.
@@ -325,7 +329,7 @@ fn fitted(d:vec3f)->vec3f{
  let theta=acos(clamp(d.z,-1.,1.));
  var lo=0.;
  var hi=1.;
- for(var i=0;i<12;i++){
+ for(var i=0;i<FIT_STEPS;i++){
    let r=.5*(lo+hi);
    let angle=mix(.3,.94,smoothstep(.2,.7,r))*r-.44*log(1.-.993*r*r);
    if angle<theta {lo=r;} else {hi=r;}
@@ -489,14 +493,15 @@ fn contact(pixel:vec2i)->f32{
  let z=linearZ(pixel);
  let radius=clamp(f32(textureDimensions(depths).y)*.048/z,2.,19.);
  var shadow=0.;
- for(var j=0;j<6;j++){
+ let aoN=AO_TAPS;
+ for(var j=0;j<aoN;j++){
    let a=f32(j)*1.618;
-   let offset=vec2i(round(vec2f(cos(a),sin(a))*radius*(.34+.13*f32(j))));
+   let offset=vec2i(round(vec2f(cos(a),sin(a))*radius*(.34+.13*f32(j)*6./f32(aoN))));
    let dz=vec2f(z-linearZ(pixel+offset),z-linearZ(pixel-offset));
    let valid=1.-smoothstep(vec2f(.16),vec2f(.75),abs(dz));
    shadow+=saturate(dot(clamp(dz*9.,vec2f(-1),vec2f(1)),valid)-.05);
  }
- return 1.-.058*shadow;
+ return 1.-(.348/f32(aoN))*shadow;
 }
 fn glow(q:vec2f)->vec3f{return textureSampleLevel(glowMap,linearFilter,q,0).rgb;}
 @fragment fn finish(v:Screen)->@location(0) vec4f{
@@ -542,10 +547,12 @@ fn glow(q:vec2f)->vec3f{return textureSampleLevel(glowMap,linearFilter,q,0).rgb;
  }
  rgb*=contact(vec2i(v.clip.xy));
  var haze=glow(uv)*.14;
- for(var j=0;j<8;j++){
-   let a=f32(j)*.785398;
+ let hN=HAZE_TAPS;
+ let hScale=8./f32(hN);
+ for(var j=0;j<hN;j++){
+   let a=f32(j)*(6.283185/f32(hN));
    let b=vec2f(cos(a)/c.aspect,sin(a));
-   haze+=glow(uv+b*.006)*.059+glow(uv+b*.019)*.043;
+   haze+=(glow(uv+b*.006)*.059+glow(uv+b*.019)*.043)*hScale;
  }
  rgb+=haze*select(.38,.15,c.world>1.);
  rgb=(rgb-.19)*1.06+.19;

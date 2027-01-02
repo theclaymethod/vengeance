@@ -342,10 +342,12 @@ fn mistSample(q:vec3f)->vec4f {
     let slits=exp(-1.38*pow(abs(h.x-6.7),2.))+.36*exp(-.35*h.x*h.x);
     return vec4f(d*s,rim*(.026+slits));
 }
+override AIR_STEPS: i32 = 48;
 fn air(v:vec3f,t:f32,shadows:bool)->f32 {
-    let ds=min(t,48.)/48.;
+    let steps=AIR_STEPS;
+    let ds=min(t,48.)/f32(steps);
     var flux=0.;
-    for(var j=0;j<48;j++){
+    for(var j=0;j<steps;j++){
         let r=(f32(j)+.5)*ds;
         let p=eye+v*r;
         let q=local(p);

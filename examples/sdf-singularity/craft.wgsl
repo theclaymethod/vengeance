@@ -63,13 +63,16 @@ fn roll(p:vec3f)->vec3f{
     let a=.32*u.lean+.36*u.bank[5].w+.09*u.bank[5].z;
     return vec3f(cos(a)*p.x-sin(a)*p.y,sin(a)*p.x+cos(a)*p.y-.145*p.z,p.z+.145*p.y);
 }
+override SHIP_STEPS: i32 = 56;
+override RIVAL_STEPS: i32 = 34;
+
 fn pixelSize()->f32{return 1./(u.size.y*u.focal);}
 // Hit distance (or -1), then the closest silhouette passed on the way with its
 // coverage. Blending the two antialiases outlines without extra rays.
 fn skim(o:vec3f,v:vec3f,start:f32,end:f32)->vec3f{
     let size=pixelSize();
     var t=start;var last=9.;var prior=t;var edge=vec2f(0.,1.);
-    for(var i=0;i<56 && t<end;i++){
+    for(var i=0;i<SHIP_STEPS && t<end;i++){
         let d=body(o+v*t).x;
         if(d<.003){return vec3f(t,edge.x,1.-edge.y);}
         let miss=d/(t*size);
@@ -367,7 +370,7 @@ fn pack(color:vec3f,dir:vec3f,depth:f32)->vec3f{
             vec4f(.72,.395,.38,.87),vec4f(.58,.16,-.94,.59),vec4f(.27,.17,.74,.55))[i];
         let tint=array<vec3f,5>(vec3f(1,.035,.014),vec3f(.02,.96,.51),vec3f(.65,.06,1),vec3f(1,.48,.008),vec3f(.04,.38,1))[i];
         var d=max(0.,(-1.76-o.z)/v.z);
-        for(var j=0;j<34 && d<limit && d<t+2.3;j++){
+        for(var j=0;j<RIVAL_STEPS && d<limit && d<t+2.3;j++){
             let p=o+v*d;
             let h=racer(p,k);
             if(h<.004){

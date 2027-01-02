@@ -1,3 +1,6 @@
+override BOKEH_TAPS: i32 = 41;
+override GLOW_RAD: i32 = 9;
+
 @vertex fn screen(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
   return vec4f(select(-1.,3.,i==1u),select(-1.,3.,i==2u),0,1);
 }
@@ -61,8 +64,9 @@ fn untame(c:vec4f)->vec4f{return vec4f(c.rgb/max(.02,1.-luma(c.rgb)),c.a);}
   let widest=f.bokeh*.58;
   let turn=dither(at.xy)*TAU;
   var sum=here.rgb; var total=1.; var front=0.;
-  for(var i=1;i<42;i++){
-    let r=widest*sqrt(f32(i)/41.);
+  let taps=BOKEH_TAPS;
+  for(var i=1;i<=taps;i++){
+    let r=widest*sqrt(f32(i)/f32(taps));
     let a=f32(i)*2.3999632+turn*.35;
     let q=textureSampleLevel(halfMap,smoothly,(at.xy+vec2f(cos(a),sin(a))*r)/size,0);
     var reach=abs(q.a);
@@ -72,7 +76,7 @@ fn untame(c:vec4f)->vec4f{return vec4f(c.rgb/max(.02,1.-luma(c.rgb)),c.a);}
     total+=1.;
     front+=m*smoothstep(-.8,-2.5,q.a);
   }
-  return vec4f(sum/total,sat(front/41.*2.1));
+  return vec4f(sum/total,sat(front/f32(taps)*2.1));
 }
 @fragment fn glowDown(@builtin(position) at:vec4f)->@location(0) vec4f{
   let size=vec2f(textureDimensions(halfMap));
@@ -86,7 +90,7 @@ fn untame(c:vec4f)->vec4f{return vec4f(c.rgb/max(.02,1.-luma(c.rgb)),c.a);}
 }
 fn smear(source:texture_2d<f32>,at:vec2f,step:vec2f)->vec4f{
   var sum=vec3f(0); var total=0.;
-  for(var i=-9;i<=9;i++){
+  for(var i=-GLOW_RAD;i<=GLOW_RAD;i++){
     let w=exp(-f32(i*i)/28.);
     sum+=w*textureSampleLevel(source,smoothly,(at+step*f32(i)*1.5)/vec2f(textureDimensions(source)),0).rgb;total+=w;
   }

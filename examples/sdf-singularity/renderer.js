@@ -56,10 +56,20 @@ export async function renderer(canvas, referencePass = null) {
   const info = await module.getCompilationInfo()
   if (info.messages.length)
     throw Error(info.messages.map((m) => m.lineNum + ' ' + m.message).join('\n'))
+  const q = new URLSearchParams(location.search)
+  const mobile = !referencePass && !q.has('studio') && !q.has('cinema') && (innerWidth <= 768 || matchMedia('(pointer: coarse)').matches)
   const names = ['trace', 'light', 'shade', 'finish']
+  const mobileConsts = {
+    light: { AIR_STEPS: 16 },
+    shade: { AIR_STEPS: 16 },
+    finish: { SHIP_STEPS: 28, RIVAL_STEPS: 16, MOTION_TAPS: 3, BLOOM_TAPS: 2 },
+  }
   const pipes = await Promise.all(
     names.map((entryPoint) =>
-      device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint } }),
+      device.createComputePipelineAsync({
+        layout: 'auto',
+        compute: { module, entryPoint, constants: mobile ? mobileConsts[entryPoint] : undefined },
+      }),
     ),
   )
   device.queue.writeBuffer(weights, 0, unpack(weightsFile))

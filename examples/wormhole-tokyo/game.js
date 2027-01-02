@@ -6,8 +6,11 @@ const canvas = $('canvas'),
 const touchLayout = matchMedia('(pointer: coarse), (max-width: 680px)')
 const mode = new URLSearchParams(location.search).get('mode') || 'game'
 function resize() {
+  const isMobile = mode === 'game' && (innerWidth <= 768 || matchMedia('(pointer: coarse)').matches)
   const scale =
-    mode === 'game' ? Math.min(devicePixelRatio, 1920 / innerWidth, 1200 / innerHeight) : 1
+    mode === 'game'
+      ? (isMobile ? Math.min(devicePixelRatio, 0.65) : Math.min(devicePixelRatio, 1920 / innerWidth, 1200 / innerHeight))
+      : 1
   canvas.width = mode === 'game' ? Math.round(innerWidth * scale) : 1920
   canvas.height = mode === 'game' ? Math.round(innerHeight * scale) : 1080
 }

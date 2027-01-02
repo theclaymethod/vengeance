@@ -1,5 +1,11 @@
 // Half-resolution volumetrics + ambient occlusion, bloom, and the filmic grade.
 
+override FOG_STEPS: i32 = 26;
+override AO_STEPS: i32 = 10;
+override BLUR_RAD: i32 = 6;
+override UP_LO: i32 = -1;
+override UP_HI: i32 = 2;
+
 struct Frame {
   vp: mat4x4f, sunVP: mat4x4f,
   cam: vec4f, res: vec4f, sun: vec4f, fwd: vec4f, right: vec4f, params: vec4f, flags: vec4f,
@@ -59,7 +65,7 @@ struct Half { @location(0) fog: vec4f, @location(1) ao: vec4f };
 
   var T = 1.0;
   var acc = vec3f(0.0);
-  const N = 26;
+  let N = FOG_STEPS;
   for (var k = 0; k < N; k++) {
     let a = (f32(k) + j) / f32(N);
     let t = end * a * (0.35 + 0.65 * a) + 0.05;
@@ -101,16 +107,17 @@ struct Half { @location(0) fog: vec4f, @location(1) ao: vec4f };
   var occ = 0.0;
   let rot = ign(i.pos.xy * 1.7 + 11.0) * 6.283;
   let rad = clamp(0.20 * F.cam.w / z * F.res.y * 0.5, 4.0, 70.0);
-  for (var k = 0; k < 10; k++) {
+  let aoN = AO_STEPS;
+  for (var k = 0; k < aoN; k++) {
     let a = rot + f32(k) * 2.39996;
-    let rr = rad * sqrt((f32(k) + 0.6) / 10.0);
+    let rr = rad * sqrt((f32(k) + 0.6) / f32(aoN));
     let q = linearZ(depthAt(full + vec2i(vec2f(cos(a), sin(a)) * rr)));
     let dz = z - q;
     occ += smoothstep(0.012, 0.10, dz) * (1.0 - smoothstep(0.25, 0.9, dz));
   }
   var o: Half;
   o.fog = vec4f(acc, T);
-  o.ao = vec4f(sat(1.0 - occ / 10.0 * 1.25), min(z, 60.0) / 60.0, 0.0, 1.0);
+  o.ao = vec4f(sat(1.0 - occ / f32(aoN) * 1.25), min(z, 60.0) / 60.0, 0.0, 1.0);
   return o;
 }
 
@@ -127,7 +134,7 @@ fn blur(uv: vec2f, dir: vec2f) -> vec4f {
   let px = dir / vec2f(textureDimensions(srcA));
   var c = vec3f(0.0);
   var w = 0.0;
-  for (var k = -6; k <= 6; k++) {
+  for (var k = -BLUR_RAD; k <= BLUR_RAD; k++) {
     let g = exp(-f32(k * k) / 14.0);
     c += textureSampleLevel(srcA, linClamp, uv + px * f32(k) * 1.5, 0.0).rgb * g;
     w += g;
@@ -154,7 +161,7 @@ fn filmic(x: vec3f) -> vec3f {
   var fog = vec4f(0.0);
   var ao = 0.0;
   var w = 0.0;
-  for (var y = -1; y <= 2; y++) { for (var x = -1; x <= 2; x++) {
+  for (var y = UP_LO; y <= UP_HI; y++) { for (var x = UP_LO; x <= UP_HI; x++) {
     let q = clamp(vec2i(b) + vec2i(x, y), vec2i(0), vec2i(hs) - 1);
     let a = textureLoad(srcC, q, 0).xy;
     let o = vec2f(f32(x), f32(y)) - f;

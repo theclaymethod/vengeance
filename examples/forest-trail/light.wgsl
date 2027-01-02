@@ -1,3 +1,7 @@
+override RAD_STEPS: i32 = 16;
+override AO_TAPS: i32 = 7;
+override SSR_STEPS: i32 = 18;
+
 fn shadowAt(p:vec3f)->f32{
   let s=sunSpace(p);
   if(any(abs(s.xy)>vec2f(.99))){return 1.;}
@@ -41,14 +45,15 @@ fn radiance(@builtin(global_invocation_id) gid:vec3u){
   let start=dither(vec2f(gid.xy));
   var beam=0.;
   var glare=0.;
-  for(var i=0;i<16;i++){
-    let q=f.eye+unit*(range*(f32(i)+start)/16.);
+  let radN=RAD_STEPS;
+  for(var i=0;i<radN;i++){
+    let q=f.eye+unit*(range*(f32(i)+start)/f32(radN));
     beam+=opening(q)*shadowAt(q);
     if(f.beam>0.){glare+=headlight(q,-.33).w+headlight(q,.33).w;}
   }
   let facing=max(0.,dot(unit,f.sun));
-  let n=neural(vec4f(opening(p),facing,sat((p.y-ground(p.xz))*.4),beam*range/416.));
-  textureStore(grid,gid.xy,vec4f(n.xyz,glare*range/16.));
+  let n=neural(vec4f(opening(p),facing,sat((p.y-ground(p.xz))*.4),beam*range/(26.*f32(radN))));
+  textureStore(grid,gid.xy,vec4f(n.xyz,glare*range/f32(radN)));
 }
 
 @vertex fn screen(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
@@ -91,14 +96,15 @@ fn ggx(n:vec3f,v:vec3f,l:vec3f,rough:f32)->f32{
 fn crease(p:vec3f,n:vec3f,pixel:vec2f,z:f32,turn:f32)->f32{
   let reach=clamp(.34*f.focal*f.size.y*.5/z,3.,90.);
   var hidden=0.;
-  for(var i=0;i<7;i++){
-    let a=(f32(i)+turn*7.)*2.39996;
-    let q=pixel+vec2f(cos(a),sin(a))*reach*sqrt((f32(i)+turn)/7.);
+  let aoN=AO_TAPS;
+  for(var i=0;i<aoN;i++){
+    let a=(f32(i)+turn*f32(aoN))*2.39996;
+    let q=pixel+vec2f(cos(a),sin(a))*reach*sqrt((f32(i)+turn)/f32(aoN));
     let v=f.eye+ray(q)*depthOf(q)-p;
     let d=dot(v,v);
     hidden+=max(0.,dot(v,n)-.006-z*.0012)/(d+.012)*(1.-smoothstep(.08,.3,d));
   }
-  return pow(sat(1.-hidden*.11),1.6);
+  return pow(sat(1.-hidden*(.77/f32(aoN))),1.6);
 }
 
 @fragment fn shade(@builtin(position) at:vec4f)->@location(0) vec4f{
@@ -174,7 +180,7 @@ fn crease(p:vec3f,n:vec3f,pixel:vec2f,z:f32,turn:f32)->f32{
   var hit=backdrop(normalize(r))*mix(vec3f(.62,.6,.58),vec3f(.9,.91,.93),smoothstep(.25,.0,abs(r.y-.12))*.5+.25);
   if(kind==WATER){hit=backdrop(normalize(vec3f(r.x,r.y+.08,r.z)))*vec3f(.92,.95,1.);}
   var t=.05+.05*turn;
-  for(var i=0;i<18;i++){
+  for(var i=0;i<SSR_STEPS;i++){
     let q=p+n*.008+r*t;
     let v=q-f.eye;
     let w=dot(v,f.forward);

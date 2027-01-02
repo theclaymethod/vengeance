@@ -13,6 +13,7 @@ const BB_N = 256;
 
 const query = new URLSearchParams(location.search);
 const FIXED_MODE = query.has('fixed');
+const IS_MOBILE = !FIXED_MODE && (window.innerWidth <= 768 || window.matchMedia('(pointer: coarse)').matches);
 
 // ---------------------------------------------------------------------------
 // Analytical Kerr formulas & Page-Thorne / Planck tables (G = c = M = 1)
@@ -237,7 +238,7 @@ const state = {
     period: 120.0,
     farRadius: 140.0,
     rAsymp: 24.0,
-    maxSteps: 86,
+    maxSteps: IS_MOBILE ? 40 : 86,
     diskGain: 1.0,
     distance: 28.0,
     targetDistance: 28.0,
@@ -327,7 +328,11 @@ async function init() {
   });
   const planetaryPipeline = device.createComputePipeline({
     layout: 'auto',
-    compute: { module: earthMod, entryPoint: 'trace_planetary' },
+    compute: {
+      module: earthMod,
+      entryPoint: 'trace_planetary',
+      constants: IS_MOBILE ? { AUR_SEG1: 24, AUR_SEG2: 20, AUR_FULL: 36 } : {},
+    },
   });
   const bakeDiscPipeline = device.createComputePipeline({
     layout: 'auto',
@@ -465,7 +470,7 @@ async function init() {
   let discBaked = false;
 
   function resize(forceW = 0, forceH = 0) {
-    const dpr = FIXED_MODE ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = FIXED_MODE ? 1 : (IS_MOBILE ? Math.min(window.devicePixelRatio || 1, 1.0) : Math.min(window.devicePixelRatio || 1, 2));
     const w = forceW || Math.max(1, Math.round(canvas.clientWidth * dpr));
     const h = forceH || Math.max(1, Math.round(canvas.clientHeight * dpr));
     if (w === width && h === height && radTex) return;
@@ -474,8 +479,8 @@ async function init() {
     canvas.width = w;
     canvas.height = h;
 
-    // Crisp internal resolution capped for locked 60 FPS at 1920x1080+
-    const maxPixels = 1024 * 576;
+    // Crisp internal resolution capped for locked 60 FPS at 1920x1080+; compact portrait-scaled compute trace on mobile
+    const maxPixels = IS_MOBILE ? 480 * 270 : 1024 * 576;
     const scale = w * h > maxPixels ? Math.sqrt(maxPixels / (w * h)) : 1.0;
     traceW = Math.max(160, Math.round(w * scale));
     traceH = Math.max(160, Math.round(h * scale));

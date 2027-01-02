@@ -337,10 +337,12 @@ async function run() {
   // Render at native density, including when moving between displays without resizing.
   const limits = gpu.device.limits
   const pixels = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize) / 16
+  const isMobile = !studio && !options.has('cinema') && (innerWidth <= 768 || matchMedia('(pointer: coarse)').matches)
   function fit() {
     if (stopped) return
-    const w = Math.max(1, Math.round(innerWidth * devicePixelRatio))
-    const h = Math.max(1, Math.round(innerHeight * devicePixelRatio))
+    const dpr = isMobile ? Math.min(devicePixelRatio, 0.70) : devicePixelRatio
+    const w = Math.max(1, Math.round(innerWidth * dpr))
+    const h = Math.max(1, Math.round(innerHeight * dpr))
     const scale = Math.min(1, limits.maxTextureDimension2D / Math.max(w, h), Math.sqrt(pixels / (w * h)))
     gpu.resize(Math.max(1, Math.floor(w * scale)), Math.max(1, Math.floor(h * scale)))
   }

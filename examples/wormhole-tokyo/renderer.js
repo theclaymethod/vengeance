@@ -112,14 +112,16 @@ export async function engine(canvas, mode, onLost) {
     layout: 'auto',
     compute: { module: device.createShaderModule({ code: decode }), entryPoint: 'main' },
   })
+  const isMobile = mode === 'game' && (innerWidth <= 768 || matchMedia('(pointer: coarse)').matches)
   const mix = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  function pipeline(v, f, blend = false) {
+  function pipeline(v, f, blend = false, constants = undefined) {
     return device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module, entryPoint: v, buffers: v === 'vertex' ? [meshLayout] : [] },
       fragment: {
         module,
         entryPoint: f,
+        constants,
         targets: [{ format, blend: blend ? { color: mix, alpha: mix } : undefined }],
       },
       depthStencil:
@@ -135,10 +137,10 @@ export async function engine(canvas, mode, onLost) {
   const [sky, scene, portal, motes, downsample, composite, forest] = await Promise.all([
     pipeline('fullscreen', 'sky'),
     pipeline('vertex', 'surface'),
-    pipeline('fullscreen', 'portal', true),
+    pipeline('fullscreen', 'portal', true, isMobile ? { FIT_STEPS: 7 } : undefined),
     pipeline('sprite', 'mote', true),
     pipeline('fullscreen', 'bloom'),
-    pipeline('fullscreen', 'finish'),
+    pipeline('fullscreen', 'finish', false, isMobile ? { AO_TAPS: 3, HAZE_TAPS: 4 } : undefined),
     pipeline('vertex', 'forest'),
   ])
   const meshes = [0, 1, 2, 3].map(build)
@@ -386,7 +388,7 @@ export async function engine(canvas, mode, onLost) {
       // Keep alpha rejection out of the opaque pipeline for early depth testing.
       const trees = meshes[id].data.length / 10 - slot.count
       if (trees) batch(forest, 3, trees, 1, slot.count)
-      batch(motes, 2, 6, id < 2 ? 2400 : 830)
+      batch(motes, 2, 6, isMobile ? (id < 2 ? 400 : 200) : (id < 2 ? 2400 : 830))
       pass.end()
       function post(pipe, set, attachment, end) {
         const p = enc.beginRenderPass({
