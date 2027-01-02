@@ -1,0 +1,405 @@
+/// Wet Dog motion solver: cyclic moods, planted-paw IK, swinging ears and seamless transitions, skinned on the GPU.
+///
+///     blood build . --target wasm32-unknown-unknown --emit cdylib --opt s -o ../dog_rig.wasm
+///
+/// A key is 29 slots of 8 floats: one dual quaternion per bone, then (breath, calm, 0...). `info` is 40 floats:
+/// [cycle, shake, env, wet | front, rain, blink, calm | follow xz, ground xz | heading, spill, spill end, 0 |
+/// spill xz yaw 0 | unused | paw xyz and contact per leg]. Callers own all memory, so the module holds no state.
+namespace dog_rig
+
+const SLOT: u64 = 8
+const KEY: u64 = 232
+
+const PELVIS: u64 = 0
+const SPINE_MID: u64 = 1
+const CHEST: u64 = 2
+const HEAD: u64 = 4
+const EAR_L: u64 = 5
+const EAR_R: u64 = 7
+const TAIL: u64 = 9
+
+/// Everything that carries over from one step to the next.
+@repr(C)
+pub struct Dog {
+    c: f32
+    age: f32
+    fresh: f32
+    home_x: f32
+    home_z: f32
+    home_yaw: f32
+    offset: [f32; 32]
+    drift: [f32; 32]
+    held: [Foot; 4]
+    wait: [f32; 4]
+    ears: [V3; 4]
+    sway: [V3; 4]
+    gaze_yaw: f32
+    gaze_pitch: f32
+    follow_x: f32
+    follow_z: f32
+    spill: f32
+    spill_end: f32
+    spill_live: f32
+    spill_x: f32
+    spill_z: f32
+    spill_yaw: f32
+}
+
+fn Dog.home(d: Dog) -> Spot { Spot { x: d.home_x, z: d.home_z, yaw: d.home_yaw } }
+
+/// How fast a channel forgets where it was before a jump. Water moves slower than muscle.
+@inline(never)
+fn haste(channel: u64) -> f32 {
+    if channel == WET { return 6.5 }
+    if channel == FRONT || channel == RAIN { return 3.2 }
+    if channel >= TWIST && channel < TWIST + 5 { return 10.0 }
+    if channel >= ROOT && channel < ROOT + 3 { return 6.0 }
+    7.0
+}
+
+/// Channels now: the score plus whatever is left of the last jump, as a critically damped spring (C1 at the jump).
+fn Dog.blended(d: Dog, mut x: [f32; 32]) {
+    channels(d.c, mut x)
+    if d.age < 4.0 {
+        for i in 0..CHANNELS {
+            let k = haste(i)
+            x[i] = x[i] + (d.offset[i] + (d.drift[i] + k * d.offset[i]) * d.age) * fade(k * d.age)
+        }
+    }
+}
+
+const SETTLE: f32 = 0.26
+
+/// A paw left out of place by a jump stays planted until its turn, then steps to where the score wants it.
+fn Dog.foot(d: Dog, leg: u64) -> Foot {
+    let now = foot_at(d.home(), d.c, leg)
+    let s = (d.age - d.wait[leg]) / SETTLE
+    if s >= 1.0 { return now }
+    let was = d.held[leg]
+    let old = was.ball
+    // A paw caught in the air just comes down.
+    let gap = std.f32.min(now.ball.sub(old).length() / 0.03, 1.0) * was.planted
+    let t = ease(0.0, 1.0, s)
+    let ball = old.mix(now.ball, t)
+    let up = swell(0.0, 1.0, s) * gap
+    Foot {
+        ball: v3(ball.x, ball.y + 0.055 * up, ball.z)
+        pastern: lerp(was.pastern, now.pastern, t) + 0.55 * up
+        paw: lerp(was.paw, now.paw, t) + 0.60 * up
+        yaw: was.yaw + wrap(now.yaw - was.yaw) * t
+        planted: if s <= 0.0 && old.y < ball.y + 0.001 { 1.0 } else { now.planted * t }
+    }
+}
+
+// ---------------------------------------------------------------- skeleton
+
+fn put(mut keys: [f32], base: u64, bone: u64, b: Bone) {
+    let t = b.at.sub(b.turn.apply(b.rest)).scale(0.5)
+    let q = b.turn
+    let o = base + bone * SLOT
+    let real = [q.x, q.y, q.z, q.w]
+    let dual = [
+        t.x * q.w + t.y * q.z - t.z * q.y
+        t.y * q.w + t.z * q.x - t.x * q.z
+        t.z * q.w + t.x * q.y - t.y * q.x
+        -(t.x * q.x + t.y * q.y + t.z * q.z)
+    ]
+    std.simd.f32x4.store_slice(std.simd.f32x4.from_array(real), mut keys, o)
+    std.simd.f32x4.store_slice(std.simd.f32x4.from_array(dual), mut keys, o + 4)
+}
+
+/// Two-bone IK from a shoulder or hip to a paw that is already where it has to be. Returns how far short the leg falls.
+@inline(never)
+fn leg(mut keys: [f32], base: u64, first: u64, trunk: Bone, foot: Foot, heading: f32, pastern: f32, splay: f32) -> f32 {
+    let j0 = joint(first)
+    let j1 = joint(first + 1)
+    let j2 = joint(first + 2)
+    let j3 = joint(first + 3)
+    let low = turn_y(heading).then(turn_x(pastern + foot.pastern))
+    let ankle = foot.ball.sub(low.apply(j3.sub(j2)))
+    let upper = j1.sub(j0)
+    let lower = j2.sub(j1)
+    let a = upper.length()
+    let b = lower.length()
+    let full = (a + b) * 0.992
+    let hip = trunk.carry(j0)
+    // The shoulder blade glides over the ribs when a stride outreaches the leg.
+    let over = limit(ankle.sub(hip).length() - full, 0.0, 0.07)
+    hip = hip.add(ankle.sub(hip).unit().scale(over))
+    let line = ankle.sub(hip)
+    let way = line.unit()
+    let span = limit(line.length(), std.f32.abs(a - b) + 0.012, full)
+    let cosine = limit((a * a + span * span - b * b) / (2.0 * a * span), -1.0, 1.0)
+    let sine = std.f32.sqrt(1.0 - cosine * cosine)
+
+    let way0 = j2.sub(j0).unit()
+    let bend0 = upper.reject(way0).unit()
+    let out = if j0.x > 0.0 { splay } else { -splay }
+    let bend = trunk.turn.apply(bend0.add(v3(out, 0.0, 0.0))).reject(way).unit()
+    let knee = hip.add(way.scale(a * cosine)).add(bend.scale(a * sine))
+    let reached = hip.add(way.scale(span))
+    let side0 = way0.cross(bend0)
+    let side = way.cross(bend)
+    put(mut keys, base, first, Bone { turn: align(upper.unit(), side0, knee.sub(hip).unit(), side), rest: j0, at: hip })
+    put(mut keys, base, first + 1, Bone { turn: align(lower.unit(), side0, reached.sub(knee).unit(), side), rest: j1, at: knee })
+    put(mut keys, base, first + 2, Bone { turn: low, rest: j2, at: reached })
+    let paw = reached.add(low.apply(j3.sub(j2)))
+    put(mut keys, base, first + 3, Bone { turn: turn_y(foot.yaw).then(turn_x(foot.paw)), rest: j3, at: paw })
+    line.length() - span
+}
+
+/// Keeps an ear link outside the skull and below straight-up, in the head's own frame.
+fn clear_skull(head: Quat, way: V3, rest: V3) -> V3 {
+    let side: f32 = if rest.x + rest.z * 0.001 > 0.0 { 1.0 } else { -1.0 }
+    let w = head.inverse().apply(way)
+    let open = std.f32.max(w.x * side, rest.x * side - 0.10)
+    head.apply(v3(open * side, std.f32.min(w.y, 0.55), w.z).unit())
+}
+
+/// Each ear is two weighted links on the hinge the head throws around: gravity, a springy root and air drag.
+@inline(never)
+fn Dog.swing_ears(mut d: Dog, mut keys: [f32], base: u64, head: Bone, h: f32) {
+    for e in 0..2u64 {
+        let bone = EAR_L + e * 2
+        let j0 = joint(bone)
+        let j1 = joint(bone + 1)
+        let j2 = bone_tip(bone + 1)
+        let hinge = head.carry(j0)
+        let parent = Bone { turn: head.turn, rest: j0, at: hinge }
+        for k in 0..2u64 {
+            let root = k == 0
+            let rest = if root { j1.sub(j0) } else { j2.sub(j1) }
+            let spring: f32 = if root { 92.0 } else { 58.0 }
+            let drag: f32 = if root { 6.5 } else { 4.5 }
+            let o = e * 2 + k
+            let goal = parent.at.add(parent.turn.apply(rest))
+            let p = goal
+            if h > 0.0 {
+                let old = d.ears[o]
+                let v = d.sway[o]
+                // At rest gravity and the root's spring balance, so only a tilted head lets the ears hang away.
+                let sag = head.turn.apply(v3(0.0, 9.81, 0.0)).sub(v3(0.0, 9.81, 0.0))
+                let push = goal.sub(old).scale(spring).add(sag)
+                let next = v.add(push.scale(h)).scale(1.0 / (1.0 + h * drag + h * h * spring))
+                let way = clear_skull(head.turn, old.add(next.scale(h)).sub(parent.at).unit(), rest.unit())
+                p = parent.at.add(way.scale(rest.length()))
+                d.sway[o] = p.sub(old).scale(1.0 / h)
+            } else {
+                d.sway[o] = v3(0.0, 0.0, 0.0)
+            }
+            d.ears[o] = p
+            let along = parent.turn.apply(rest).unit()
+            let turn = arc(along, p.sub(parent.at).unit()).then(parent.turn)
+            let link = Bone { turn, rest: joint(bone + k), at: parent.at }
+            put(mut keys, base, bone + k, link)
+            parent = Bone { turn, rest: joint(bone + 1), at: p }
+        }
+    }
+}
+
+/// Solves the whole skeleton at the current instant into one key. `h` is the time since the last solve, 0 to start over.
+fn Dog.solve(mut d: Dog, h: f32, az: f32, el: f32, mut keys: [f32], base: u64, mut info: [f32]) {
+    let x = [0.0f32; 32]
+    d.blended(mut x)
+    let spot = spot_at(d.home(), d.c)
+    let heading = spot.yaw + x[ROOT + 2]
+    let ground = Spot { x: spot.x + x[ROOT], z: spot.z + x[ROOT + 1], yaw: heading }
+    let env = shake_env(d.c)
+
+    let off = wrap(az - heading - x[BEND])
+    let want = limit(off * (1.0 - ease(1.5, 2.9, std.f32.abs(off))), -0.72, 0.72) * (1.0 - 0.9 * env)
+    let lift = limit(el - 0.05, 0.0, 0.5) * 0.4
+    let k = if h > 0.0 { 1.0 - fade(h * 3.5) } else { 1.0 }
+    let kf = if h > 0.0 { 1.0 - fade(h * 4.0) } else { 1.0 }
+    d.gaze_yaw = d.gaze_yaw + (want - d.gaze_yaw) * k
+    d.gaze_pitch = d.gaze_pitch + (lift - d.gaze_pitch) * k
+    d.follow_x = d.follow_x + (ground.x - d.follow_x) * kf
+    d.follow_z = d.follow_z + (ground.z - d.follow_z) * kf
+
+    let body = turn_y(heading + x[YAW])
+    let bend = x[BEND]
+    let roll = x[ROLL]
+    let look = x[HEAD_YAW] + d.gaze_yaw
+    let nod = d.gaze_pitch
+    let hips = joint(PELVIS)
+    let pelvis = Bone {
+        turn: body.pose(-0.35 * bend, x[PITCH] + x[FLEX], roll + x[TWIST])
+        rest: hips
+        at: ground.carry(hips.add(v3(x[SWAY], x[HIP_Y], x[HIP_Z])))
+    }
+    let chest = pelvis
+    let head = pelvis
+    put(mut keys, base, PELVIS, pelvis)
+    for i in SPINE_MID..=HEAD {
+        let turn = match i {
+            1 => body.pose(0.0, x[PITCH], roll + x[TWIST + 1])
+            2 => body.pose(0.45 * bend, x[PITCH] - x[FLEX], roll + x[TWIST + 2])
+            3 => body.pose(0.75 * bend + 0.35 * look, x[NECK_PITCH] - 0.4 * nod, x[TWIST + 3] + 0.3 * x[HEAD_ROLL])
+            _ => body.pose(bend + look, x[HEAD_PITCH] - nod, x[HEAD_ROLL] + x[TWIST + 4])
+        }
+        head = head.child(joint(i), turn)
+        if i == CHEST { chest = head }
+        put(mut keys, base, i, head)
+    }
+    d.swing_ears(mut keys, base, head, h)
+
+    let link = pelvis
+    for i in 0..3u64 {
+        let pitch = if i == 0 { x[TAIL_PITCH] } else { x[TAIL_CURL] }
+        link = link.child(joint(TAIL + i), link.turn.pose(0.0, pitch, x[WAG + i]))
+        put(mut keys, base, TAIL + i, link)
+    }
+
+    for i in 0..4u64 {
+        let trunk = if i < 2 { chest } else { pelvis }
+        let pastern = if i < 2 { x[FORE_PASTERN] } else { x[HIND_PASTERN] }
+        let foot = d.foot(i)
+        let o = 24 + i * 4
+        info[o] = foot.ball.x
+        info[o + 1] = foot.ball.y
+        info[o + 2] = foot.ball.z
+        let short = leg(mut keys, base, leg_bone(i), trunk, foot, heading, pastern, if i < 2 { 0.0 } else { x[SPLAY] })
+        // Landing from a cut-short hop, the paw touches down only once the body is low enough.
+        info[o + 3] = if short > 0.002 { 0.0 } else { foot.planted }
+    }
+    let extra = base + BONES * SLOT
+    keys[extra] = breath(d.c)
+    keys[extra + 1] = x[CALM]
+    let row = [
+        d.c, shake_phase(d.c), env, limit(x[WET], 0.0, 1.0)
+        x[FRONT], limit(x[RAIN], 0.0, 1.0), blink(d.c), x[CALM]
+        d.follow_x, d.follow_z, ground.x, ground.z
+        heading, d.spill, d.spill_end, 0.0
+        d.spill_x, d.spill_z, d.spill_yaw, 0.0
+    ]
+    for i in 0..20u64 { info[i] = row[i] }
+}
+
+// ---------------------------------------------------------------- clock
+
+fn Dog.tick(mut d: Dog, h: f32) {
+    let before = d.c
+    d.c = d.c + h
+    d.age = d.age + h
+    d.spill = d.spill + h
+    if d.c >= CYCLE { d.c = d.c - CYCLE }
+    // The lap brought the dog home.
+    if before < TROT_END && d.c >= TROT_END {
+        d.home_x = 0.0
+        d.home_z = 0.0
+        d.home_yaw = 0.0
+    }
+    if before < SHAKE_AT && d.c >= SHAKE_AT {
+        d.spill_live = 1.0
+        d.spill_end = 99.0
+    }
+    if d.spill_live > 0.5 && d.c >= SHAKE_AT {
+        let spot = spot_at(d.home(), SHAKE_AT)
+        d.spill = d.c - SHAKE_AT
+        if d.spill < SHAKE_SPAN {
+            d.spill_x = spot.x
+            d.spill_z = spot.z
+            d.spill_yaw = spot.yaw
+        }
+    }
+}
+
+fn start(mut d: Dog, c: f32) {
+    d.c = c - CYCLE * std.f32.floor(c / CYCLE)
+    d.age = 99.0
+    d.fresh = 1.0
+    d.home_x = 0.0
+    d.home_z = 0.0
+    d.home_yaw = 0.0
+    d.spill_live = 1.0
+    d.spill_end = 99.0
+    d.spill = d.c - SHAKE_AT
+    d.spill_x = 0.0
+    d.spill_z = 0.0
+    d.spill_yaw = 0.0
+}
+
+@export("dog_rig_state_bytes")
+pub fn dog_rig_state_bytes() -> u32 { std.mem.size_of<Dog>().to_u32() }
+
+/// Goes to cycle time `t` with no history. Play on for a second or more so ears, gaze and camera settle.
+@export("dog_rig_seek")
+pub fn dog_rig_seek(mut d: Dog, t: f32) { start(mut d, t) }
+
+/// Plays on by `dt` in `steps` solves, writing `steps` + 1 keys. Key 0 is the last key of the previous call, so bone
+/// velocity is never lost. `az` and `el` aim the gaze at the viewer.
+@export("dog_rig_advance")
+pub fn dog_rig_advance(mut d: Dog, dt: f32, steps: u32, last: u32, az: f32, el: f32, mut keys: [f32], mut info: [f32]) {
+    let from_ = last.to_u64() * KEY
+    for i in 0..KEY { keys[i] = keys[from_ + i] }
+    let fresh = d.fresh > 0.5
+    if fresh { d.solve(0.0, az, el, mut keys, 0, mut info) }
+    d.fresh = 0.0
+    let h = dt / steps.to_f32()
+    for i in 1..=steps.to_u64() {
+        d.tick(h)
+        d.solve(h, az, el, mut keys, i * KEY, mut info)
+    }
+}
+
+/// Jumps the score to a behaviour (0 shake, 1 soak, 2 trot, 3 play, 4 sit) and keeps the body where it is: every
+/// channel carries its offset and velocity across, the ground frame moves under the dog, and stray paws step home.
+@export("dog_rig_cue")
+pub fn dog_rig_cue(mut d: Dog, behaviour: u32) {
+    let to: f32 = match behaviour {
+        0 => SHAKE_AT - 0.50
+        1 => SOAK_AT
+        2 => TROT_AT - 0.10
+        3 => PLAY_AT
+        // Already seated: stay down and go straight to the head tilts.
+        _ => if d.c > SIT_AT + 0.6 && d.c < 20.8 { SIT_AT + 1.0 } else { SIT_AT }
+    }
+    let h: f32 = 0.004
+    let was = d.clone()
+    was.c = std.f32.max(d.c - h, 0.0)
+    was.age = d.age - h
+    let now = [0.0f32; 32]
+    let then = now
+    let aim = now
+    let next = now
+    d.blended(mut now)
+    was.blended(mut then)
+    channels(to, mut aim)
+    channels(to + h, mut next)
+    let here = spot_at(d.home(), d.c)
+    let there = spot_at(d.home(), was.c)
+
+    for i in 0..4u64 {
+        let f = d.foot(i)
+        d.held[i] = f
+        // Diagonal pairs take turns, and a paw already in the air keeps going.
+        let turn: f32 = if i == 0 || i == 3 { 0.0 } else { 0.17 }
+        // From a bow or a sit the folded end has to rise before its paws have room to swing.
+        let rise = limit(if i < 2 { 0.55 * now[PITCH] } else { -0.40 * now[PITCH] }, 0.0, 0.40)
+        d.wait[i] = if f.planted < 0.5 { 0.0 } else { turn + rise }
+    }
+
+    // A dry coat is either wet = 0 or a drying front past the tail; carry whichever keeps the water continuous.
+    let soggy = if now[FRONT] > 1.2 { 0.0 } else { now[WET] }
+    for i in 0..CHANNELS {
+        d.offset[i] = now[i] - aim[i]
+        d.drift[i] = (now[i] - then[i] - next[i] + aim[i]) / h
+    }
+    d.offset[WET] = soggy - aim[WET]
+    d.drift[WET] = 0.0
+    d.drift[FRONT] = 0.0
+    d.drift[RAIN] = 0.0
+    if aim[FRONT] < 0.0 && now[FRONT] > 1.2 { d.offset[FRONT] = 0.0 }
+    if aim[FRONT] > 1.2 && now[FRONT] > 1.2 { d.offset[WET] = 0.0 }
+    d.drift[ROOT] = d.drift[ROOT] + (here.x - there.x) / h
+    d.drift[ROOT + 1] = d.drift[ROOT + 1] + (here.z - there.z) / h
+    d.drift[ROOT + 2] = d.drift[ROOT + 2] + wrap(here.yaw - there.yaw) / h
+
+    d.home_x = here.x
+    d.home_z = here.z
+    d.home_yaw = wrap(here.yaw)
+    if d.spill_live > 0.5 && d.spill < SHAKE_SPAN { d.spill_end = d.spill }
+    d.spill_live = 0.0
+    d.c = to
+    d.age = 0.0
+}

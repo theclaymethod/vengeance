@@ -1,0 +1,124 @@
+/// Vectors, quaternions and rigid bones.
+namespace dog_rig
+
+@repr(C)
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+@derive(Copy)
+pub struct Quat { x: f32, y: f32, z: f32, w: f32 }
+
+/// A rigid bone: `rest` is its joint in the bind pose, `at` is where that joint is now.
+@derive(Copy)
+pub struct Bone { turn: Quat, rest: V3, at: V3 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline(never)
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline(never)
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline(never)
+pub fn V3.scale(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+@inline(never)
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline(never)
+pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline(never)
+pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline(never)
+pub fn V3.unit(a: V3) -> V3 { a.scale(1.0 / std.f32.max(a.length(), 0.000001)) }
+@inline(never)
+pub fn V3.mix(a: V3, b: V3, t: f32) -> V3 { a.add(b.sub(a).scale(t)) }
+
+/// The part of `a` at right angles to the unit vector `n`.
+@inline(never)
+pub fn V3.reject(a: V3, n: V3) -> V3 { a.sub(n.scale(a.dot(n))) }
+
+@inline(never)
+pub fn turn_x(a: f32) -> Quat { Quat { x: sine(a * 0.5), y: 0.0, z: 0.0, w: cosine(a * 0.5) } }
+@inline(never)
+pub fn turn_y(a: f32) -> Quat { Quat { x: 0.0, y: sine(a * 0.5), z: 0.0, w: cosine(a * 0.5) } }
+@inline(never)
+pub fn turn_z(a: f32) -> Quat { Quat { x: 0.0, y: 0.0, z: sine(a * 0.5), w: cosine(a * 0.5) } }
+
+@inline(never)
+pub fn Quat.then(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn Quat.inverse(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+@inline(never)
+pub fn Quat.apply(q: Quat, v: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = u.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(u.cross(t))
+}
+
+/// `q`, then yaw, pitch and roll in the turned frame.
+@inline(never)
+pub fn Quat.pose(q: Quat, yaw: f32, pitch: f32, roll: f32) -> Quat { q.then(turn_y(yaw)).then(turn_x(pitch)).then(turn_z(roll)) }
+
+/// Shortest turn that carries unit `a` onto unit `b`.
+@inline(never)
+pub fn arc(a: V3, b: V3) -> Quat {
+    let c = a.cross(b)
+    let w = 1.0 + a.dot(b)
+    let k = 1.0 / std.f32.max(std.f32.sqrt(c.dot(c) + w * w), 0.000001)
+    Quat { x: c.x * k, y: c.y * k, z: c.z * k, w: w * k }
+}
+
+/// Turn that carries unit direction `a` onto `b` and the perpendicular `m` onto `n`.
+@inline(never)
+pub fn align(a: V3, m: V3, b: V3, n: V3) -> Quat {
+    let swing = arc(a, b)
+    arc(swing.apply(m), n).then(swing)
+}
+
+@inline(never)
+pub fn Bone.carry(b: Bone, p: V3) -> V3 { b.at.add(b.turn.apply(p.sub(b.rest))) }
+
+@inline(never)
+pub fn Bone.child(b: Bone, rest: V3, turn: Quat) -> Bone { Bone { turn, rest, at: b.carry(rest) } }
+
+pub fn limit(x: f32, low: f32, high: f32) -> f32 { std.f32.min(std.f32.max(x, low), high) }
+
+/// 0 to 1 with zero slope at both ends.
+@inline(never)
+pub fn ease(a: f32, b: f32, x: f32) -> f32 {
+    let t = limit((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Rises and returns to zero between `a` and `b`, smooth at both ends.
+@inline(never)
+pub fn swell(a: f32, b: f32, x: f32) -> f32 {
+    let s = sine(std.f32.PI * limit((x - a) / (b - a), 0.0, 1.0))
+    s * s
+}
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// The same angle in [-pi, pi).
+pub fn wrap(a: f32) -> f32 { a - std.f32.TAU * std.f32.floor(a / std.f32.TAU + 0.5) }
+
+/// Close to exp(-x) for x >= 0, without pulling in the exponential's tables.
+pub fn fade(x: f32) -> f32 { 1.0 / (1.0 + x * (1.0 + x * (0.48 + 0.235 * x))) }
+
+/// Sine for any angle, within 4e-6: one turn is folded onto a quarter wave and summed to the ninth power.
+@inline(never)
+pub fn sine(a: f32) -> f32 {
+    let turns = a * 0.15915494
+    let t = turns - std.f32.floor(turns + 0.5)
+    let quarter = if t > 0.25 { 0.5 - t } else if t < -0.25 { -0.5 - t } else { t }
+    let x = quarter * std.f32.TAU
+    let s = x * x
+    x * (1.0 - s * (0.16666667 - s * (0.008333333 - s * (0.0001984127 - s * 0.0000027557))))
+}
+
+pub fn cosine(a: f32) -> f32 { sine(a + std.f32.HALF_PI) }

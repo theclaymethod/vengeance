@@ -1,8 +1,10 @@
-"""Sculpt, groom, bake and reference-render the Wet Dog in headless Blender 5.3.
+"""Sculpt, groom, rig, bake and reference-render the Wet Dog in headless Blender 5.3.
 
-    Blender -b --factory-startup -P examples/wet-dog/build_dog_blender.py -- [geo] [maps] [ref] [face]
+    Blender -b --factory-startup -P examples/wet-dog/build_dog_blender.py -- [geo] [rig] [maps] [ref] [face]
 
-geo   writes dog_mesh.bin and dog_locks.bin next to this file.
+geo   writes dog_mesh.bin and dog_locks.bin next to this file, then rigs them.
+rig   binds the written dog to the quadruped armature without touching its shape: adds joints and weights to both
+      files, writes rig/joints.blood for the motion solver and saves .scratch/wet-dog-rig/dog_rig.blend.
 maps  writes the coat and flow+AO bakes. Independent of geo, so both can run at once.
 ref   renders .scratch/wet-dog-ref4/blender_ref.png with Cycles hair from the same lock data.
 face  renders a portrait of the same scene.
@@ -30,6 +32,7 @@ SCRATCH = ROOT / ".scratch" / "wet-dog-ref4"
 sys.path.insert(0, str(HERE))
 
 import dog_groom as G  # noqa: E402
+import dog_rig as R  # noqa: E402
 import dog_sculpt as S  # noqa: E402
 
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else ["geo", "maps", "ref"]
@@ -442,6 +445,96 @@ def pack_locks(L):
     log("dog_locks.bin", len(blob), "B", N, "locks")
 
 
+def load_mesh_parts():
+    """Records, triangles and part ranges of dog_mesh.bin, rigged or not."""
+    blob = (HERE / "dog_mesh.bin").read_bytes()
+    magic, parts, count, indices = struct.unpack_from("<4sIII", blob)
+    ranges = [struct.unpack_from("<III", blob, 16 + 12 * i) for i in range(parts)]
+    start = 16 + 12 * parts
+    rec = np.frombuffer(blob, dtype=[("p", "<u2", 4), ("n", "i1", 4), ("uv", "<f2", 2), ("w", "u1", 4), ("s", "u1", 4)], count=count, offset=start).copy()
+    if magic == b"DOG1":
+        flap = (rec["s"][:, 0] == 46) & (rec["w"][:, 1] == 255)
+        rec["p"][:, 3] = rec["s"][:, 0].astype(np.uint16) * 257
+        rec["n"][:, 3] = np.where(flap, -127, np.round(rec["w"][:, 1] / 255 * 127))
+    return rec, np.frombuffer(blob, "<u2", indices, start + count * 24), ranges
+
+
+def load_lock_roots():
+    blob = (HERE / "dog_locks.bin").read_bytes()
+    _, count, points, _ = struct.unpack_from("<4sIII", blob)
+    base = blob[16:16 + count * (6 + (points - 1) * 6 + 16)]
+    meta = np.frombuffer(base[-16 * count:], np.uint8).reshape(-1, 16)
+    root = np.frombuffer(base, "<u2", count * 3).reshape(-1, 3)
+    return base, count, points, root, (meta[:, 9] == 46) & (meta[:, 12] == 255)
+
+
+def build_armature():
+    ob = bpy.data.objects.new("dog", bpy.data.armatures.new("dog"))
+    bpy.context.scene.collection.objects.link(ob)
+    activate(ob)
+    bpy.ops.object.mode_set(mode="EDIT")
+    for name, parent, head, tail in R.BONES:
+        bone = ob.data.edit_bones.new(name)
+        bone.head, bone.tail = to_blender(head), to_blender(tail)
+        if parent:
+            bone.parent = ob.data.edit_bones[parent]
+            bone.use_connect = bool(np.allclose(bone.parent.tail, bone.head, atol=1e-5))
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return ob
+
+
+def bind(ob, armature, w):
+    """Vertex groups plus a preserve-volume armature modifier, the same dual-quaternion blend scene.wgsl runs."""
+    for b, (name, *_) in enumerate(R.BONES):
+        group = ob.vertex_groups.new(name=name)
+        for v in np.flatnonzero(w[:, b] > 1e-4):
+            group.add([int(v)], float(w[v, b]), "REPLACE")
+    ob.parent = armature
+    mod = ob.modifiers.new("armature", "ARMATURE")
+    mod.object, mod.use_deform_preserve_volume = armature, True
+    activate(ob)
+    bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=R.INFLUENCES)
+    bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
+    out = np.zeros_like(w)
+    for v in ob.data.vertices:
+        for g in v.groups:
+            out[v.index, g.group] = g.weight
+    return R.quantize(out)
+
+
+def rig_dog():
+    rec, tri, ranges = load_mesh_parts()
+    base, count, points, root, lock_flap = load_lock_roots()
+    span = S.HI - S.LO
+    where = rec["p"][:, :3] / 65535 * span + S.LO
+    armature = build_armature()
+    names = ("body", "nose", "bandana", "eye_R", "eye_L", "lid_R", "lid_L")
+    ends = [*(r[2] for r in ranges[1:]), len(rec)]
+    for name, (first, size, lo), hi in zip(names, ranges, ends):
+        p, flap = where[lo:hi], rec["n"][lo:hi, 3] == -127
+        if name in ("body", "bandana"):
+            w = R.weights(p, flap, cloth=name == "bandana")
+        else:
+            w = np.zeros((hi - lo, len(R.BONES)))
+            w[:, R.INDEX["head"]] = 1
+        ob = add_mesh(name, p, tri[first:first + size].reshape(-1, 3))
+        rec["w"][lo:hi], rec["s"][lo:hi] = bind(ob, armature, w)
+        log("bound", name, hi - lo)
+    fur = add_mesh("fur_roots", root / 65535 * span + S.LO, [])
+    joints, weight = bind(fur, armature, R.weights(root / 65535 * span + S.LO, lock_flap))
+    log("bound fur", count)
+
+    head = struct.pack("<4sIII", b"DOG2", len(ranges), len(rec), len(tri)) + b"".join(struct.pack("<III", *r) for r in ranges)
+    (HERE / "dog_mesh.bin").write_bytes(head + rec.tobytes() + tri.tobytes())
+    (HERE / "dog_locks.bin").write_bytes(struct.pack("<4sIII", b"LOC2", count, points, len(R.BONES)) + base + joints.tobytes() + weight.tobytes())
+    (HERE / "rig").mkdir(exist_ok=True)
+    R.write_joints(HERE / "rig" / "joints.blood")
+    path = ROOT / ".scratch" / "wet-dog-rig" / "dog_rig.blend"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(path), compress=True)
+    log("rigged", len(R.BONES), "bones")
+
+
 def principled(name, color, rough, **inputs):
     m = bpy.data.materials.new(name)
     b = m.node_tree.nodes["Principled BSDF"]
@@ -610,6 +703,9 @@ def bake_maps(body):
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     SCRATCH.mkdir(parents=True, exist_ok=True)
+    if set(ARGS) == {"rig"}:
+        rig_dog()
+        return
     sc = bpy.context.scene
     sc.render.engine = "CYCLES"
     prefs = bpy.context.preferences.addons["cycles"].preferences
@@ -673,6 +769,9 @@ def main():
         if "face" in ARGS:
             shoot(SCRATCH / "blender_face.png", 0.14, 0.16, 1.05, (0.0, 0.710, 0.34), (700, 700), samples=32)
             shoot(SCRATCH / "blender_side.png", 1.50, 0.08, 2.40, (0.0, 0.46, -0.05), (600, 600), samples=20)
+    if "geo" in ARGS:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        rig_dog()
     log("done")
 
 

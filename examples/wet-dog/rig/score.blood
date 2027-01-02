@@ -1,0 +1,397 @@
+/// What the dog does over one seamless cycle: moods, control channels, footfalls and weather.
+/// Everything here is a pure function of the cycle clock, so any instant can be drawn on its own.
+namespace dog_rig
+
+pub const CYCLE: f32 = 24.0
+pub const SHAKE_AT: f32 = 1.5
+pub const SHAKE_SPAN: f32 = 1.5
+const SHAKES: f32 = 4.6
+
+pub const TROT_AT: f32 = 4.8
+pub const TROT_END: f32 = 11.28
+const TROT_RADIUS: f32 = 0.62
+const STRIDE: f32 = 0.62
+const STRIDES: u64 = 10
+const DUTY: f32 = 0.58
+
+pub const PLAY_AT: f32 = 12.3
+pub const SIT_AT: f32 = 16.4
+pub const SOAK_AT: f32 = 21.2
+
+pub const HIP_Y: u64 = 0
+pub const HIP_Z: u64 = 1
+pub const SWAY: u64 = 2
+pub const PITCH: u64 = 3
+pub const ROLL: u64 = 4
+pub const YAW: u64 = 5
+pub const FLEX: u64 = 6
+pub const BEND: u64 = 7
+pub const NECK_PITCH: u64 = 8
+pub const HEAD_PITCH: u64 = 9
+pub const HEAD_YAW: u64 = 10
+pub const HEAD_ROLL: u64 = 11
+pub const TAIL_PITCH: u64 = 12
+pub const TAIL_CURL: u64 = 13
+pub const WAG: u64 = 14
+pub const TWIST: u64 = 17
+pub const FORE_PASTERN: u64 = 22
+pub const HIND_PASTERN: u64 = 23
+pub const SPLAY: u64 = 24
+pub const WET: u64 = 25
+pub const FRONT: u64 = 26
+pub const RAIN: u64 = 27
+pub const ROOT: u64 = 28
+pub const CALM: u64 = 31
+pub const CHANNELS: u64 = 32
+
+const IDLE: u64 = 0
+const SOAKED: u64 = 1
+const TROT: u64 = 2
+const BOW: u64 = 3
+const SIT: u64 = 4
+
+
+/// One term of the cyclic FiLM layer: a mood shifts a channel by `beta` and scales harmonic `h` of its clock by
+/// `gamma`. Whole harmonics close the loop. The trot's clock is its stride, every other mood's is the full cycle.
+/// Stored in thousandths to keep the module small.
+@derive(Copy)
+struct Film { mood: u8, channel: u8, h: u8, beta: i16, gamma: i16, phase: i16 }
+
+fn milli(x: f32) -> i16 { std.f32.round(x * 1000.0).to_i16() }
+
+fn film(mood: u64, channel: u64, beta: f32, gamma: f32, h: f32, phase: f32) -> Film {
+    Film { mood: mood.to_u8(), channel: channel.to_u8(), h: h.to_u8(), beta: milli(beta), gamma: milli(gamma), phase: milli(phase) }
+}
+
+const FILMS: [Film; 84] = [
+    film(IDLE, HIP_Y, 0.0, 0.004, 3.0, 0.0)
+    film(IDLE, SWAY, 0.0, 0.015, 5.0, 0.4)
+    film(IDLE, SWAY, 0.0, 0.006, 11.0, 2.0)
+    film(IDLE, ROLL, 0.0, 0.014, 5.0, 0.4)
+    film(IDLE, PITCH, 0.0, 0.010, 7.0, 0.0)
+    film(IDLE, FLEX, 0.0, 0.012, 10.0, 0.0)
+    film(IDLE, BEND, 0.0, 0.060, 4.0, 1.0)
+    film(IDLE, NECK_PITCH, 0.0, 0.045, 6.0, 0.0)
+    film(IDLE, HEAD_PITCH, 0.0, 0.050, 8.0, 1.0)
+    film(IDLE, HEAD_PITCH, 0.0, 0.022, 19.0, 0.0)
+    film(IDLE, HEAD_YAW, 0.0, 0.090, 5.0, 2.0)
+    film(IDLE, HEAD_YAW, 0.0, 0.045, 13.0, 0.0)
+    film(IDLE, HEAD_ROLL, 0.0, 0.080, 4.0, 0.9)
+    film(IDLE, HEAD_ROLL, 0.0, 0.030, 11.0, 0.0)
+    film(IDLE, TAIL_PITCH, 0.0, 0.050, 6.0, 0.0)
+    film(IDLE, WAG, 0.0, 0.240, 44.0, 0.0)
+    film(IDLE, WAG, 0.0, 0.080, 40.0, 0.0)
+    film(IDLE, WAG + 1, 0.0, 0.200, 44.0, -0.7)
+    film(IDLE, WAG + 2, 0.0, 0.200, 44.0, -1.5)
+    film(IDLE, YAW, 0.0, 0.012, 44.0, 0.5)
+    film(IDLE, CALM, 1.0, 0.0, 0.0, 0.0)
+
+    film(SOAKED, HIP_Y, -0.008, 0.003, 9.0, 0.0)
+    film(SOAKED, SWAY, 0.0, 0.012, 4.0, 0.0)
+    film(SOAKED, PITCH, 0.015, 0.008, 6.0, 0.0)
+    film(SOAKED, FLEX, 0.020, 0.012, 9.0, 0.0)
+    film(SOAKED, BEND, 0.0, 0.050, 5.0, 2.0)
+    film(SOAKED, NECK_PITCH, 0.08, 0.040, 7.0, 0.0)
+    film(SOAKED, HEAD_PITCH, 0.10, 0.045, 7.0, 0.7)
+    film(SOAKED, HEAD_YAW, 0.0, 0.090, 6.0, 0.0)
+    film(SOAKED, HEAD_ROLL, 0.0, 0.055, 5.0, 0.0)
+    film(SOAKED, TAIL_PITCH, -0.28, 0.040, 6.0, 0.0)
+    film(SOAKED, WAG, 0.0, 0.085, 27.0, 0.0)
+    film(SOAKED, WAG + 1, 0.0, 0.090, 27.0, -0.8)
+    film(SOAKED, WAG + 2, 0.0, 0.090, 27.0, -1.6)
+    film(SOAKED, TWIST, 0.0, 0.010, 214.0, 0.0)
+    film(SOAKED, TWIST + 2, 0.0, 0.008, 214.0, 2.0)
+    film(SOAKED, CALM, 0.3, 0.0, 0.0, 0.0)
+
+    film(TROT, HIP_Y, -0.014, 0.011, 2.0, -0.6)
+    film(TROT, PITCH, 0.0, 0.020, 2.0, 0.9)
+    film(TROT, ROLL, -0.03, 0.040, 1.0, 1.2)
+    film(TROT, SWAY, 0.0, 0.010, 1.0, 1.2)
+    film(TROT, YAW, 0.0, 0.060, 1.0, 0.2)
+    film(TROT, BEND, -0.30, -0.100, 1.0, 0.2)
+    film(TROT, FLEX, 0.0, 0.030, 2.0, 0.0)
+    film(TROT, NECK_PITCH, -0.06, 0.055, 2.0, 2.2)
+    film(TROT, HEAD_PITCH, 0.0, 0.050, 2.0, 1.4)
+    film(TROT, HEAD_ROLL, 0.0, 0.035, 1.0, 0.0)
+    film(TROT, TWIST, 0.0, 0.030, 1.0, 1.2)
+    film(TROT, TWIST + 2, 0.0, -0.040, 1.0, 1.2)
+    film(TROT, TAIL_PITCH, -0.10, 0.070, 2.0, 0.0)
+    film(TROT, WAG, 0.0, 0.300, 1.0, 0.0)
+    film(TROT, WAG + 1, 0.0, 0.260, 1.0, -0.8)
+    film(TROT, WAG + 2, 0.0, 0.260, 1.0, -1.6)
+    film(TROT, CALM, 1.0, 0.0, 0.0, 0.0)
+
+    film(BOW, HIP_Y, 0.005, 0.006, 24.0, 0.0)
+    film(BOW, HIP_Z, -0.050, 0.008, 12.0, 0.0)
+    film(BOW, PITCH, 0.580, 0.020, 24.0, 1.0)
+    film(BOW, FLEX, -0.060, 0.0, 0.0, 0.0)
+    film(BOW, NECK_PITCH, -0.300, 0.040, 24.0, 0.0)
+    film(BOW, HEAD_PITCH, -0.100, 0.050, 24.0, 0.8)
+    film(BOW, HEAD_ROLL, 0.0, 0.130, 13.0, 0.0)
+    film(BOW, FORE_PASTERN, -1.080, 0.0, 0.0, 0.0)
+    film(BOW, TAIL_PITCH, 0.250, 0.0, 0.0, 0.0)
+    film(BOW, WAG, 0.0, 0.460, 70.0, 0.0)
+    film(BOW, WAG + 1, 0.0, 0.360, 70.0, -0.9)
+    film(BOW, WAG + 2, 0.0, 0.320, 70.0, -1.8)
+    film(BOW, YAW, 0.0, 0.050, 70.0, 0.6)
+    film(BOW, TWIST, 0.0, 0.070, 70.0, 0.4)
+    film(BOW, CALM, 1.0, 0.0, 0.0, 0.0)
+
+    film(SIT, HIP_Y, -0.415, 0.0, 0.0, 0.0)
+    film(SIT, HIP_Z, 0.165, 0.0, 0.0, 0.0)
+    film(SIT, PITCH, -0.890, 0.012, 10.0, 0.0)
+    film(SIT, FLEX, -0.330, 0.012, 10.0, 1.5)
+    film(SIT, SWAY, 0.0, 0.007, 7.0, 0.0)
+    film(SIT, NECK_PITCH, -0.220, 0.030, 8.0, 0.0)
+    film(SIT, HEAD_PITCH, 0.030, 0.035, 9.0, 0.0)
+    film(SIT, HEAD_YAW, 0.0, 0.060, 6.0, 0.0)
+    film(SIT, HIND_PASTERN, -1.120, 0.0, 0.0, 0.0)
+    film(SIT, SPLAY, 0.450, 0.0, 0.0, 0.0)
+    film(SIT, TAIL_PITCH, 0.550, 0.0, 0.0, 0.0)
+    film(SIT, WAG, 0.0, 0.300, 42.0, 0.0)
+    film(SIT, WAG + 1, 0.0, 0.260, 42.0, -0.8)
+    film(SIT, WAG + 2, 0.0, 0.220, 42.0, -1.6)
+    film(SIT, CALM, 1.0, 0.0, 0.0, 0.0)
+]
+
+pub fn shake_phase(c: f32) -> f32 { limit((c - SHAKE_AT) / SHAKE_SPAN, 0.0, 1.0) }
+
+pub fn shake_env(c: f32) -> f32 {
+    let phase = shake_phase(c)
+    ease(0.0, 0.12, phase) * (1.0 - ease(0.62, 1.0, phase))
+}
+
+/// The torsion wave of the shake: how far each channel swings, and how many turns it trails the nose.
+@derive(Copy)
+struct Whip { channel: u8, gain: f32, lag: f32 }
+
+fn whip(channel: u64, gain: f32, lag: f32) -> Whip { Whip { channel: channel.to_u8(), gain, lag } }
+
+const WHIPS: [Whip; 11] = [
+    whip(TWIST + 4, 0.78, 0.082)
+    whip(BEND, 0.12, 0.164)
+    whip(TWIST + 3, 0.68, 0.246)
+    whip(TWIST + 2, 0.60, 0.410)
+    whip(TWIST + 1, 0.62, 0.533)
+    whip(YAW, -0.05, 0.574)
+    whip(SWAY, 0.022, 0.604)
+    whip(TWIST, 0.60, 0.656)
+    whip(WAG, 0.45, 0.852)
+    whip(WAG + 1, 0.45, 0.963)
+    whip(WAG + 2, 0.40, 1.059)
+]
+
+fn moods(c: f32) -> [f32; 5] {
+    let soaked = 1.0 - ease(2.5, 3.5, c) + ease(21.6, 22.8, c)
+    let trot = ease(TROT_AT - 0.15, TROT_AT + 0.35, c) * (1.0 - ease(TROT_END - 0.45, TROT_END + 0.15, c))
+    let bow = ease(PLAY_AT + 0.05, PLAY_AT + 0.65, c) * (1.0 - ease(14.0, 14.5, c))
+    let sit = ease(SIT_AT + 0.10, SIT_AT + 1.0, c) * (1.0 - ease(20.8, 21.75, c))
+    [std.f32.max(1.0 - soaked - trot - bow - sit, 0.0), soaked, trot, bow, sit]
+}
+
+/// Every control channel at cycle time `c`.
+pub fn channels(c: f32, mut x: [f32; 32]) {
+    for i in 0..CHANNELS { x[i] = 0.0 }
+    let mood = moods(c)
+    let base = std.f32.TAU * c / CYCLE
+    let step = std.f32.TAU * (c - TROT_AT) / STRIDE
+    for f in FILMS {
+        let clock = if f.mood.to_u64() == TROT { step } else { base }
+        let i = f.channel.to_u64()
+        x[i] = x[i] + mood[f.mood.to_u64()] * 0.001 * (f.beta.to_f32() + f.gamma.to_f32() * sine(f.h.to_f32() * clock + 0.001 * f.phase.to_f32()))
+    }
+
+    let env = shake_env(c)
+    let whirl = SHAKES * shake_phase(c)
+    for w in WHIPS {
+        let i = w.channel.to_u64()
+        x[i] = x[i] + env * w.gain * sine(std.f32.TAU * (whirl - w.lag))
+    }
+    x[HIP_Y] = x[HIP_Y] - 0.022 * env - 0.018 * swell(SHAKE_AT - 0.45, SHAKE_AT + 0.20, c)
+    x[HEAD_PITCH] = x[HEAD_PITCH] + 0.06 * env + 0.10 * swell(SHAKE_AT - 0.45, SHAKE_AT + 0.20, c)
+
+    // A curious tilt once dry, then one to each side while seated.
+    x[HEAD_ROLL] = x[HEAD_ROLL] + 0.24 * plateau(3.65, 4.65, 0.30, c) + 0.38 * plateau(17.5, 18.95, 0.34, c) - 0.34 * plateau(19.15, 20.55, 0.34, c)
+    x[HEAD_YAW] = x[HEAD_YAW] + 0.05 * plateau(17.5, 18.95, 0.34, c) + 0.07 * plateau(19.15, 20.55, 0.34, c)
+    x[HEAD_PITCH] = x[HEAD_PITCH] + 0.07 * plateau(17.5, 20.55, 0.5, c)
+
+    hop(mut x, c, 14.62, 0.30, 0.095)
+    hop(mut x, c, 15.27, 0.26, 0.085)
+
+    x[WET] = if c < SOAK_AT { 1.0 } else { ease(SOAK_AT + 0.2, CYCLE - 0.8, c) }
+    x[FRONT] = if c < SOAK_AT { lerp(-0.35, DRY, ease(0.10, 1.12, (c - SHAKE_AT) / SHAKE_SPAN)) } else { -0.35 }
+    x[RAIN] = std.f32.max(1.0 - ease(SHAKE_AT - 0.5, SHAKE_AT + 0.5, c), ease(SOAK_AT, SOAK_AT + 1.0, c))
+}
+
+/// Where the drying front rests once the whole coat is dry.
+pub const DRY: f32 = 1.35
+
+fn plateau(a: f32, b: f32, edge: f32, c: f32) -> f32 { ease(a, a + edge, c) * (1.0 - ease(b - edge, b, c)) }
+
+/// Crouch, spring, fly and land.
+fn hop(mut x: [f32; 32], c: f32, at: f32, air: f32, height: f32) {
+    let s = limit((c - at) / air, 0.0, 1.0)
+    let up = 4.0 * s * (1.0 - s)
+    x[HIP_Y] = x[HIP_Y] + height * up - 0.045 * swell(at - 0.24, at + 0.02, c) - 0.050 * swell(at + air - 0.03, at + air + 0.24, c)
+    x[PITCH] = x[PITCH] - 0.20 * swell(at - 0.06, at + air * 0.8, c) + 0.10 * swell(at + air * 0.55, at + air + 0.16, c)
+    x[FLEX] = x[FLEX] + 0.12 * swell(at - 0.20, at + 0.06, c) - 0.10 * swell(at, at + air, c)
+    x[NECK_PITCH] = x[NECK_PITCH] + 0.16 * swell(at + air - 0.08, at + air + 0.22, c)
+}
+
+pub fn blink(c: f32) -> f32 {
+    let shut: f32 = 0.0
+    for at in [0.55f32, 3.35, 4.9, 7.4, 7.68, 10.3, 11.8, 13.3, 15.05, 16.9, 18.15, 19.05, 20.3, 20.58, 22.1, 23.3] {
+        shut = std.f32.max(shut, 1.0 - ease(0.0, 0.11, std.f32.abs(c - at)))
+    }
+    let phase = shake_phase(c)
+    std.f32.max(shut, ease(0.02, 0.14, phase) * (1.0 - ease(0.80, 0.96, phase)))
+}
+
+/// Chest expansion: slow at rest, panting after a run.
+pub fn breath(c: f32) -> f32 {
+    let base = std.f32.TAU * c / CYCLE
+    let pant = plateau(6.0, 17.5, 2.0, c)
+    0.016 * (1.0 - pant) * sine(10.0 * base) + 0.012 * pant * sine(50.0 * base)
+}
+
+// ---------------------------------------------------------------- where the dog is
+
+/// Ground pose of the dog.
+@derive(Copy)
+pub struct Spot { x: f32, z: f32, yaw: f32 }
+
+pub fn Spot.carry(s: Spot, p: V3) -> V3 {
+    let q = turn_y(s.yaw).apply(p)
+    v3(q.x + s.x, q.y, q.z + s.z)
+}
+
+/// Distance along the circle, 0 to 1, with soft starts and stops.
+fn lap(s: f32) -> f32 {
+    let ramp: f32 = 0.16
+    let t = limit(s, 0.0, 1.0)
+    let m = if t > 0.5 { 1.0 - t } else { t }
+    let k = std.f32.min(m / ramp, 1.0)
+    let run = ramp * (k * k * k - 0.5 * k * k * k * k) + std.f32.max(m - ramp, 0.0)
+    let part = run / (1.0 - ramp)
+    if t > 0.5 { 1.0 - part } else { part }
+}
+
+/// The lap starts wherever `home` is and drifts back to the middle of the patio while the dog trots.
+pub fn spot_at(home: Spot, c: f32) -> Spot {
+    if c < TROT_AT || c >= TROT_END { return home }
+    let s = (c - TROT_AT - 0.05) / (TROT_END - TROT_AT - 0.33)
+    let a = std.f32.TAU * lap(s)
+    let keep = 1.0 - ease(0.05, 0.95, s)
+    let from_ = Spot { x: home.x * keep, z: home.z * keep, yaw: wrap(home.yaw) * keep }
+    let p = from_.carry(v3(TROT_RADIUS * (cosine(a) - 1.0), 0.0, TROT_RADIUS * sine(a)))
+    Spot { x: p.x, z: p.z, yaw: from_.yaw - a }
+}
+
+// ---------------------------------------------------------------- footfalls
+
+/// `ball` is the paw joint in the world. Its height is the rest height whenever the paw is planted.
+@repr(C)
+@derive(Copy)
+pub struct Foot { ball: V3, pastern: f32, paw: f32, yaw: f32, planted: f32 }
+
+/// Legs are left fore, right fore, left hind, right hind.
+pub fn leg_bone(leg: u64) -> u64 { 12 + leg * 4 }
+@inline(never)
+pub fn joint(bone: u64) -> V3 { v3(REST[bone * 6], REST[bone * 6 + 1], REST[bone * 6 + 2]) }
+pub fn bone_tip(bone: u64) -> V3 { v3(REST[bone * 6 + 3], REST[bone * 6 + 4], REST[bone * 6 + 5]) }
+
+/// A single footfall outside the trot: reach is relative to the standing print, in the dog's own frame.
+@derive(Copy)
+struct Step { leg: u8, lift: f32, land: f32, x: f32, z: f32, height: f32 }
+
+fn step(leg: u64, lift: f32, land: f32, x: f32, z: f32, height: f32) -> Step { Step { leg: leg.to_u8(), lift, land, x, z, height } }
+
+const STEPS: [Step; 20] = [
+    step(1, 3.45, 3.68, 0.0, 0.0, 0.030)
+    step(2, 4.10, 4.32, 0.0, 0.0, 0.026)
+    step(3, 11.70, 11.92, 0.0, 0.0, 0.028)
+    step(0, 12.35, 12.57, 0.014, 0.165, 0.050)
+    step(1, 12.52, 12.74, -0.014, 0.110, 0.050)
+    step(0, 14.57, 14.94, 0.0, 0.0, 0.150)
+    step(1, 14.59, 14.95, 0.0, 0.0, 0.150)
+    step(2, 14.63, 14.91, 0.0, 0.0, 0.130)
+    step(3, 14.62, 14.92, 0.0, 0.0, 0.130)
+    step(0, 15.23, 15.53, 0.0, 0.0, 0.110)
+    step(1, 15.22, 15.55, 0.0, 0.0, 0.110)
+    step(2, 15.27, 15.51, 0.0, 0.0, 0.095)
+    step(3, 15.28, 15.53, 0.0, 0.0, 0.095)
+    step(2, 16.52, 16.76, 0.026, 0.235, 0.055)
+    step(3, 16.72, 16.96, -0.026, 0.215, 0.055)
+    step(3, 21.05, 21.29, 0.0, 0.0, 0.055)
+    step(2, 21.26, 21.50, 0.0, 0.0, 0.055)
+    step(0, 22.35, 22.57, 0.0, 0.0, 0.028)
+    step(3, 22.95, 23.17, 0.0, 0.0, 0.026)
+    step(1, 23.45, 23.67, 0.0, 0.0, 0.030)
+]
+
+@derive(Copy)
+struct Walk { from_: V3, yaw: f32, foot: Foot }
+
+/// Advances a leg through one footfall. Prints never move: only a lifted paw travels.
+fn Walk.fall(mut w: Walk, c: f32, lift: f32, land: f32, height: f32, to: V3, yaw: f32, fore: bool) {
+    if c < lift - 0.14 { return }
+    let s = (c - lift) / (land - lift)
+    let heel = 0.30 * ease(lift - 0.14, lift, c)
+    let reach = -0.14 * (1.0 - ease(land, land + 0.12, c))
+    if s <= 0.0 {
+        w.foot.pastern = heel
+        return
+    }
+    if s >= 1.0 {
+        w.from_ = to
+        w.yaw = yaw
+        w.foot = Foot { ball: to, pastern: reach, paw: 0.0, yaw, planted: 1.0 }
+        return
+    }
+    let fold = swell(0.0, 1.0, std.f32.sqrt(s) * 0.35 + s * 0.65) * std.f32.min(height / 0.055, 1.2)
+    let ball = w.from_.mix(to, ease(0.0, 1.0, s))
+    let arch = swell(0.0, 1.0, std.f32.sqrt(s) * 0.4 + s * 0.6)
+    w.foot = Foot {
+        ball: v3(ball.x, ball.y + height * arch, ball.z)
+        pastern: lerp(0.30, -0.14, ease(0.2, 1.0, s)) + (if fore { 0.85 } else { 0.50 }) * fold
+        paw: (if fore { 0.95 } else { 0.75 }) * fold
+        yaw: w.yaw + wrap(yaw - w.yaw) * s
+        planted: 0.0
+    }
+}
+
+/// Order of the four-beat gait: each hind paw lands just before the fore paw on its own side lifts away.
+fn beat_of(leg: u64) -> f32 {
+    match leg {
+        0 => 0.30
+        1 => 0.80
+        2 => 0.0
+        _ => 0.50
+    }
+}
+
+pub fn foot_at(home: Spot, c: f32, leg: u64) -> Foot {
+    let ball = joint(leg_bone(leg) + 3)
+    let fore = leg < 2
+    let stand = spot_at(home, c)
+    let print = if c < TROT_AT || c >= TROT_END { stand } else { home }
+    let start = print.carry(ball)
+    let w = Walk { from_: start, yaw: print.yaw, foot: Foot { ball: start, pastern: 0.0, paw: 0.0, yaw: print.yaw, planted: 1.0 } }
+    if c >= TROT_AT && c < TROT_END {
+        let even = v3(ball.x * 0.84, ball.y, if fore { 0.172 } else { -0.362 })
+        for k in 0..STRIDES {
+            let lift = TROT_AT + (k.to_f32() + beat_of(leg)) * STRIDE
+            let last = k + 1 == STRIDES
+            let land = lift + (1.0 - DUTY) * STRIDE
+            if c < lift - 0.14 { break }
+            let middle = if last { TROT_END - 0.001 } else { land + 0.5 * DUTY * STRIDE }
+            let under = spot_at(home, middle)
+            w.fall(c, lift, land, if fore { 0.070 } else { 0.058 }, under.carry(if last { ball } else { even }), under.yaw, fore)
+        }
+        return w.foot
+    }
+    for s in STEPS {
+        if s.leg.to_u64() == leg { w.fall(c, s.lift, s.land, s.height, stand.carry(v3(ball.x + s.x, ball.y, ball.z + s.z)), stand.yaw, fore) }
+    }
+    w.foot
+}
