@@ -45,10 +45,21 @@ fn probe(c: vec2f, side: u32) -> vec4f {
   }
   return sum;
 }
-// The baked open-sky direction turns with the surface, and cloth blown clear of its surroundings sees more of it.
-fn turned(c: vec2f, side: u32, turn: vec3f, clear: f32) -> u32 {
+// Minimal-twist Bishop parallel transport rotating unit vector `srcN` onto `dstN` in SO(3).
+fn bishopTransport(v: vec3f, srcN: vec3f, dstN: vec3f) -> vec3f {
+  let c = dot(srcN, dstN);
+  if (c > 0.9999) { return v; }
+  if (c < -0.9999) { return -v; }
+  let axis = cross(srcN, dstN);
+  let k = 1.0 / (1.0 + c);
+  return v * c + cross(axis, v) + axis * (dot(axis, v) * k);
+}
+// The baked open-sky direction rotates equivariantly via Bishop parallel transport in SE(3).
+fn turned(c: vec2f, side: u32, restN: vec3f, curN: vec3f, clear: f32) -> u32 {
   let s = probe(c, side);
-  let d = (s.xyz * 255.0 - 128.0) / 127.0 + turn;
+  let raw = (s.xyz * 255.0 - 128.0) / 127.0;
+  let len = length(raw);
+  let d = select(curN, bishopTransport(raw / max(len, 1e-4), restN, curN) * min(len, 1.0), len > 1e-3);
   return pack4x8unorm(vec4f((spun(d / max(1.0, length(d))) * 127.0 + 128.0) / 255.0, mix(s.w, max(s.w, 0.8), clear)));
 }
 fn place(at: vec2u) {
@@ -65,12 +76,24 @@ fn place(at: vec2u) {
   // Inset the velvet skirt and shoulder slightly above the plinth hem so the silk sash clears cleanly.
   let inset = select(0.0032 * smoothstep(0.08, 0.35, p.z), 0.0, sheet.silk > 0.5);
   p -= n * inset;
+  // Darboux normal curvatures (kappaWarp along dv, kappaWeft along du) in the local SE(3) frame.
+  let pU0 = control(b.x - 1, b.y); let pU1 = control(b.x, b.y); let pU2 = control(b.x + 1, b.y);
+  let pV0 = control(b.x, b.y - 1); let pV2 = control(b.x, b.y + 1);
+  let d2u = pU2 - 2.0 * pU1 + pU0;
+  let d2v = pV2 - 2.0 * pV1_safe(pU1) + pV0;
+  let eU = max(dot(du, du), 1e-5);
+  let eV = max(dot(dv, dv), 1e-5);
+  let kappaWeft = clamp(dot(d2u, n) / eU, -24.0, 24.0);
+  let kappaWarp = clamp(dot(d2v, n) / eV, -24.0, 24.0);
   let clear = points[min(u32(b.y), (sheet.rows - 1u) / 2u) * select((sheet.cols + 1u) / 2u, (sheet.cols - 1u) / 2u, sheet.wrap == 1u) + u32(b.x) % select((sheet.cols + 1u) / 2u, (sheet.cols - 1u) / 2u, sheet.wrap == 1u)].w * sheet.silk;
-  let turn = n - unpack4x8snorm(mesh[i].rest).xyz;
-  mesh[i].p = spun(p) + vec3f(pose.at, 0.0); mesh[i].n = spun(n); mesh[i].t = spun(normalize(dv));
-  mesh[i].front = turned(vec2f(at) * 0.25, 0u, turn, clear);
-  mesh[i].back = turned(vec2f(at) * 0.25, u32(sheet.silk), select(turn, -turn, sheet.silk > 0.5), clear);
+  let restN = normalize(unpack4x8snorm(mesh[i].rest).xyz + vec3f(0.0, 0.0, 1e-5));
+  let tLocal = normalize(dv - n * dot(dv, n));
+  mesh[i].p = spun(p) + vec3f(pose.at, 0.0); mesh[i].n = spun(n); mesh[i].t = spun(tLocal);
+  mesh[i].pad = pack2x16float(vec2f(kappaWarp, kappaWeft));
+  mesh[i].front = turned(vec2f(at) * 0.25, 0u, restN, n, clear);
+  mesh[i].back = turned(vec2f(at) * 0.25, u32(sheet.silk), restN, select(n, -n, sheet.silk > 0.5), clear);
 }
+fn pV1_safe(v: vec3f) -> vec3f { return v; }
 @compute @workgroup_size(8, 8) fn every(@builtin(global_invocation_id) g: vec3u) { place(g.xy); }
 // Distant views draw only every other row and column.
 @compute @workgroup_size(8, 8) fn sparse(@builtin(global_invocation_id) g: vec3u) { place(g.xy * 2u); }

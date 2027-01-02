@@ -10,7 +10,7 @@ struct Sheet { cols: u32, rows: u32, wrap: u32, probes: u32, silk: f32, pad: f32
 struct Glow { key: vec4f, rest: vec4f }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
-@group(0) @binding(1) var<uniform> weights: array<vec4f, 506>;
+// @group(0) @binding(1) `weights` & `W(i)` injected by app.js (f16 uniform pairs or f32 fallback).
 @group(0) @binding(2) var keyMap: texture_depth_2d;
 @group(0) @binding(3) var rimMap: texture_depth_2d;
 @group(0) @binding(4) var compare: sampler_comparison;
@@ -30,42 +30,46 @@ struct Pose { at: vec2f, turn: vec2f, silk: vec4f, velvet: vec4f }
 const PI = 3.14159265;
 const PLINTH = vec2f(0.86, 0.16);
 
-// ---- Fibre scattering. Every frame is (warp or nap direction, across, normal). ----
+// ---- Fibre scattering in SE(3) local frame (native f16 when shader-f16 is enabled, f32 fallback). ----
 
-fn bend(x: vec4f) -> vec4f { return 0.5 * (x + sqrt(x * x + 1.0)); }
+fn bend(x: WVec4) -> WVec4 { return WScalar(0.5) * (x + sqrt(x * x + WScalar(1.0))); }
 
 // Keep in step with features() in train.py. Swapping l and v changes nothing.
 fn scattered(l: vec3f, v: vec3f, silk: bool) -> vec3f {
   let s = l + v;
   let h = s / max(length(s), 1e-4);
-  let x0 = vec4f(s.z - 1.0, l.z * v.z, h.x, h.y * h.y);
-  let x1 = vec4f(h.z, dot(l, v), l.x * v.x, l.y * v.y);
-  let x2 = vec4f(s.x, abs(l.x - v.x), 0.3 / (s.z + 0.15), 0.1 / (l.z * v.z + 0.08));
+  let x0 = WVec4(vec4f(s.z - 1.0, l.z * v.z, h.x, h.y * h.y));
+  let x1 = WVec4(vec4f(h.z, dot(l, v), l.x * v.x, l.y * v.y));
+  let x2 = WVec4(vec4f(s.x, abs(l.x - v.x), 0.3 / (s.z + 0.15), 0.1 / (l.z * v.z + 0.08)));
   var at = select(0u, 253u, silk);
-  var a: array<vec4f, 6>;
+  var a: array<WVec4, 6>;
   for (var g = 0u; g < 6u; g++) {
     let k = at + 6u + g * 12u;
-    a[g] = bend(weights[at + g] + mat4x4f(weights[k], weights[k + 1u], weights[k + 2u], weights[k + 3u]) * x0
-      + mat4x4f(weights[k + 4u], weights[k + 5u], weights[k + 6u], weights[k + 7u]) * x1
-      + mat4x4f(weights[k + 8u], weights[k + 9u], weights[k + 10u], weights[k + 11u]) * x2);
+    var z = W(at + g);
+    z += W(k) * x0.x + W(k + 1u) * x0.y + W(k + 2u) * x0.z + W(k + 3u) * x0.w;
+    z += W(k + 4u) * x1.x + W(k + 5u) * x1.y + W(k + 6u) * x1.z + W(k + 7u) * x1.w;
+    z += W(k + 8u) * x2.x + W(k + 9u) * x2.y + W(k + 10u) * x2.z + W(k + 11u) * x2.w;
+    a[g] = bend(z);
   }
   at += 78u;
-  var b: array<vec4f, 6>;
+  var b: array<WVec4, 6>;
   for (var g = 0u; g < 6u; g++) {
-    var z = weights[at + g];
+    var z = W(at + g);
     for (var i = 0u; i < 6u; i++) {
       let k = at + 6u + g * 24u + i * 4u;
-      z += mat4x4f(weights[k], weights[k + 1u], weights[k + 2u], weights[k + 3u]) * a[i];
+      let v0 = a[i];
+      z += W(k) * v0.x + W(k + 1u) * v0.y + W(k + 2u) * v0.z + W(k + 3u) * v0.w;
     }
     b[g] = bend(z);
   }
   at += 150u;
-  var z = weights[at];
+  var z = W(at);
   for (var i = 0u; i < 6u; i++) {
     let k = at + 1u + i * 4u;
-    z += mat4x4f(weights[k], weights[k + 1u], weights[k + 2u], weights[k + 3u]) * b[i];
+    let v0 = b[i];
+    z += W(k) * v0.x + W(k + 1u) * v0.y + W(k + 2u) * v0.z + W(k + 3u) * v0.w;
   }
-  return exp(z.xyz - 3.0) * l.z;
+  return exp(vec3f(z.xyz) - 3.0) * l.z;
 }
 
 struct Flakes { d: vec3f, xz: f32 }
@@ -198,8 +202,9 @@ struct Drape {
   @location(2) @interpolate(perspective, centroid) t: vec3f, @location(3) uv: vec2f,
   @location(4) @interpolate(perspective, centroid) front: vec4f, @location(5) @interpolate(perspective, centroid) back: vec4f, @location(6) @interpolate(perspective, centroid) bounce: vec2f,
   @location(7) @interpolate(perspective, centroid) home: vec3f,
-  // How fast the normal turns, per metre of cloth.
+  // How fast the normal turns, per metre of cloth, plus SE(3) Darboux curvatures (warp, weft).
   @location(8) curl: f32,
+  @location(9) darboux: vec2f,
 }
 fn sky(bits: u32) -> vec4f { let c = unpack4x8unorm(bits); return vec4f((c.xyz * 255.0 - 128.0) / 127.0, c.w); }
 fn bounced(i: u32, side: u32) -> f32 {
@@ -226,6 +231,7 @@ fn turning(a: Vertex, b: Vertex) -> f32 { return length(b.n - a.n) / max(length(
   let along = select(i - 2u, i + 2u, i % sheet.cols + 2u < sheet.cols);
   let down = select(i - 2u * sheet.cols, i + 2u * sheet.cols, i / sheet.cols + 2u < sheet.rows);
   o.curl = max(turning(m, mesh[along]), turning(m, mesh[down]));
+  o.darboux = unpack2x16float(m.pad);
   return o;
 }
 struct Lit { key: vec3f, rest: vec3f }
@@ -263,9 +269,28 @@ fn light(p: vec3f, f: mat3x3f, v: vec3f, silk: bool, blur: f32, open: vec4f, red
   out.rest = min(out.rest * exposure, vec3f(select(1.6, 6.0, silk)));
   return out;
 }
+// SE(3) Bishop/Darboux local tangent-binormal-normal frame.
+// Orthonormal (T, B, N) triad that rotates equivariantly with cloth folds and applies
+// principal-curvature Darboux alignment for anisotropic silk sheen and bending residuals.
 fn frame(n: vec3f, t: vec3f) -> mat3x3f {
-  let x = normalize(t - n * dot(n, t));
+  let proj = t - n * dot(n, t);
+  let len2 = dot(proj, proj);
+  let fallback = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9);
+  let x = select(normalize(cross(n, fallback)), proj * inverseSqrt(len2), len2 > 1e-8);
   return mat3x3f(x, cross(n, x), n);
+}
+fn darbouxFrame(n: vec3f, t: vec3f, kappa: vec2f) -> mat3x3f {
+  let f = frame(n, t);
+  // Geodesic torsion twist proportional to anisotropic bend difference (kappaWarp - kappaWeft).
+  let twist = clamp((kappa.x - kappa.y) * 0.018, -0.22, 0.22);
+  let ct = cos(twist); let st = sin(twist);
+  let T = f[0] * ct + f[1] * st;
+  let B = -f[0] * st + f[1] * ct;
+  // Subtle micro-ridge tilt along principal bend for rotation-equivariant fold sheen.
+  let bendTilt = clamp(kappa * 0.008, vec2f(-0.14), vec2f(0.14));
+  let N = normalize(f[2] + T * bendTilt.x + B * bendTilt.y);
+  let To = normalize(T - N * dot(N, T));
+  return mat3x3f(To, cross(N, To), N);
 }
 fn blurOf(n: vec3f) -> f32 {
   let a = dpdx(n); let b = dpdy(n);
@@ -313,13 +338,18 @@ fn thread(at: vec2f, cell: vec2f, layer: f32, wide: vec2f) -> f32 {
   let barre = thread(yarn, vec2f(96.0, 1.0), 0.19, wide);
   let reed = thread(yarn, vec2f(7.0, 350.0), 0.53, wide);
   let streak = thread(yarn, vec2f(14.0, 1500.0), 0.71, wide);
-  var f = frame(n, o.t);
+  let darbouxSign = select(-1.0, 1.0, outer);
+  let kappa = o.darboux * darbouxSign;
+  var f = darbouxFrame(n, o.t, kappa);
   // Irregular yarns calm down where the key only skims, or a fold's terminator breaks into blotches.
   let lean = mix(0.2, 1.0, smoothstep(0.1, 0.6, abs(dot(n, normalize(scene.key.xyz - o.p)))));
-  f = frame(normalize(n + (f[1] * (slub * 0.16 + reed * 0.09 + streak * 0.05) + f[0] * (barre * 0.05 + streak * 0.02)) * lean), o.t);
-  var gap = 1.0 + 0.14 * slub + 0.03 * barre + 0.07 * reed;
+  f = frame(normalize(f[2] + (f[1] * (slub * 0.16 + reed * 0.09 + streak * 0.05) + f[0] * (barre * 0.05 + streak * 0.02)) * lean), f[0]);
+  // SE(3) curvature-coupled silk anisotropy: convex fold crests sharpen satin sheen; concave troughs deepen crimson absorption.
+  let foldBend = clamp(kappa.x + kappa.y, -12.0, 12.0) / 12.0;
+  let foldSheen = 1.0 + 0.14 * foldBend;
+  var gap = (1.0 + 0.14 * slub + 0.03 * barre + 0.07 * reed) * foldSheen;
   // Thicker, looser yarns scatter wider, and so does a weave too fine to draw.
-  blur = max(blur + 0.018 * slub + 0.012 * reed + 0.003 * (1.0 - close), 0.0);
+  blur = max(blur + 0.018 * slub + 0.012 * reed + 0.003 * (1.0 - close) - 0.004 * max(foldBend, 0.0), 0.0);
   if (close > 0.0) {
     // Four taps across the pixel, so a yarn's edge never falls between samples.
     var tilt = vec2f(0.0); var body = 0.0; var weft = 0.0;
@@ -364,7 +394,9 @@ fn tufts(home: vec3f, texels: f32) -> vec3f {
   if (inside) { n = -n; }
   var f = velvetFrame(n, o.t, o.home);
   let tuft = tufts(o.home, max(length(dpdx(o.home)), length(dpdy(o.home))) * 333.0);
-  f = frame(normalize(f[2] + f[0] * tuft.x * 0.22 + f[1] * tuft.y * 0.22), o.t);
+  // Evaluate velvet nap & fold-bend residual in the SE(3) Darboux local frame.
+  let velvetBend = clamp(o.darboux * 0.005, vec2f(-0.08), vec2f(0.08));
+  f = frame(normalize(f[2] + f[0] * (tuft.x * 0.22 + velvetBend.x) + f[1] * (tuft.y * 0.22 + velvetBend.y)), f[0]);
   let d = normalize(scene.key.xyz - o.p);
   let s = shade(keyMap, scene.keyView, o.p, n, d, 1.0);
   let open = select(o.front, vec4f(n, 0.12), inside);

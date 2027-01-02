@@ -1,5 +1,5 @@
 @group(0) @binding(6) var probes:texture_3d<f32>;
-@group(0) @binding(7) var<storage,read> weights:array<vec4f,35>;
+@group(0) @binding(7) var<storage,read> weights:array<MetroVec4,35>;
 @group(0) @binding(8) var wrap:sampler;
 struct Vehicle {
  pose:vec4f, // x, z, cos(yaw), sin(yaw)
@@ -51,25 +51,26 @@ fn proportions(seed:u32)->vec4f {
  b.motion=vec2f(dims.z,f32(code.x));
  return b;
 }
-// Decode the interpolated street probe into sharp and satin reflections.
+// Decode the interpolated street probe into sharp and satin reflections (native f16 when shader-f16 is enabled).
 // Weights are row-major, packed in groups of four by reflections.py.
 fn lacquer(r:vec3f,p:vec3f,rough:f32)->vec3f {
  let dir=r+vec3f(p.x,p.y-1.4,0.)/22.;
  let slope=dir.y/max(.001,length(dir.xz));
  let uvw=vec3f(atan2(dir.x,dir.z)/6.2831853,(atan(slope)+.42)/1.9907963,((p.z+472.)/8.+.5)/24.);
- let latent=textureSampleLevel(probes,wrap,uvw,0.);
- var h:array<vec4f,3>;
+ let latent=MetroVec4(textureSampleLevel(probes,wrap,uvw,0.));
+ var h:array<MetroVec4,3>;
  for(var i=0u;i<3;i++){
   let j=4*i;
-  h[i]=max(vec4f(0.),weights[12+i]+vec4f(dot(weights[j],latent),dot(weights[j+1],latent),
+  h[i]=max(MetroVec4(MetroScalar(0.)),weights[12+i]+MetroVec4(dot(weights[j],latent),dot(weights[j+1],latent),
                    dot(weights[j+2],latent),dot(weights[j+3],latent)));
  }
+ let rh=MetroScalar(rough);
  var rgb:vec3f;
  for(var i=0u;i<3;i++){
   let j=15+3*i;
-  let bias=mix(weights[33][i],weights[33+(i+3)/4][(i+3)%4],rough);
-  rgb[i]=bias+dot(h[0],mix(weights[j],weights[j+9],rough))+
-    dot(h[1],mix(weights[j+1],weights[j+10],rough))+dot(h[2],mix(weights[j+2],weights[j+11],rough));
+  let bias=mix(weights[33][i],weights[33+(i+3)/4][(i+3)%4],rh);
+  rgb[i]=f32(bias+dot(h[0],mix(weights[j],weights[j+9],rh))+
+    dot(h[1],mix(weights[j+1],weights[j+10],rh))+dot(h[2],mix(weights[j+2],weights[j+11],rh)));
  }
  let street=mix(vec3f(.105,.116,.13),saturate(rgb),smoothstep(-.68,-.36,slope));
  return street*select(1.,.78,c.params.z==1.);

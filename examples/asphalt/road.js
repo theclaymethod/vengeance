@@ -1,10 +1,21 @@
-import {openCanvas, shaderSource, bindGroup} from '../../web/gpu.js'
+import {configureCanvas, shaderSource, bindGroup} from '../../web/gpu.js'
 import {createOptics,dof,bloom} from '../../web/weather-optics.js'
 import {dolly,focusDistance} from '../../web/weather-camera.js'
 import {createShutter} from '../../web/weather-shutter.js'
 import {loadRelic} from '../../web/relic.js'
 import {wheelMesh} from './wheels.js'
 import {slopCity} from './traffic.js'
+
+async function openCanvasF16(canvas, fail){
+  const adapter=await navigator.gpu?.requestAdapter()
+  if(!adapter)throw Error('WebGPU required')
+  const hasF16=adapter.features.has('shader-f16')
+  const device=await adapter.requestDevice({requiredFeatures:hasF16?['shader-f16']:[]})
+  device.onuncapturederror=e=>fail(e.error)
+  device.lost.then(()=>fail(Error('WebGPU device lost. Reload to resume.')))
+  const format=navigator.gpu.getPreferredCanvasFormat()
+  return {device, format, context:configureCanvas(canvas, device, format), hasF16}
+}
 
 const $=s=>document.querySelector(s)
 const canvas=$('canvas'),pause=$('#pause'),view=$('#view'),slow=$('#slow')
@@ -22,15 +33,18 @@ function fail(e){
 async function main(){
   const isMobile=innerWidth<=768||matchMedia('(pointer: coarse)').matches
   const msaaSamples=isMobile?1:4
-  const {device, format, context} = await openCanvas(canvas, fail)
-  const [field,fleet]=await Promise.all([loadRelic('./relief/relic.json',device),slopCity(device)])
+  const {device, format, context, hasF16} = await openCanvasF16(canvas, fail)
+  const [field,fleet]=await Promise.all([loadRelic('./relief/relic.json',device),slopCity(device,hasF16)])
   const source = name => shaderSource(name + ".wgsl")
   const [common,water,traffic,weather,resolve,road]=await Promise.all(
     ['common','water','traffic','../../web/weather','../../web/weather-shutter','road'].map(source))
-  const shader=code=>device.createShaderModule({code:common+'\n'+code})
+  const shader=(code,prefix='')=>device.createShaderModule({code:prefix+common+'\n'+code})
   const hydro=shader(water)
   const surface=shader([field.tally,water,weather,resolve,road].join('\n'))
-  const car=shader(fleet.shader+'\n'+traffic)
+  const f16Header=hasF16
+    ?'enable f16;\nalias MetroScalar=f16;\nalias MetroVec4=vec4<f16>;\n'
+    :'alias MetroScalar=f32;\nalias MetroVec4=vec4<f32>;\n'
+  const car=shader(fleet.shader+'\n'+traffic,f16Header)
   const compute=(module,entryPoint)=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})
   // With shutter and optics off, skip the auxiliary motion/depth attachments.
   function variants(descriptor){

@@ -59,6 +59,8 @@ struct ObjectData {
 @group(0) @binding(9) var aniso_samp: sampler;
 @group(0) @binding(10) var refl_tex: texture_2d<f32>;
 @group(0) @binding(11) var screen_tex: texture_2d<f32>;
+@group(0) @binding(12) var track_tex: texture_2d<f32>;
+@group(0) @binding(13) var<uniform> track_info: vec4<f32>; // xy = grid min world XY, z = invSpan, w = cell (m)
 
 // Push/uniform draw index selecting into the contiguous `objects` storage buffer.
 struct DrawIndex {

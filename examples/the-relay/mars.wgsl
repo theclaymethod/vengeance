@@ -236,6 +236,31 @@ fn bump(N: vec3<f32>, slope: vec2<f32>, amount: f32) -> vec3<f32> {
     return normalize(N + vec3<f32>(-(slope - 0.5) * 2.0 * amount, 0.0));
 }
 
+fn sample_regolith_track(wp: vec2<f32>) -> vec4<f32> {
+    let uv = (wp - track_info.xy) * track_info.z;
+    if (any(uv <= vec2<f32>(0.02)) || any(uv >= vec2<f32>(0.98))) {
+        return vec4<f32>(0.0);
+    }
+    let edge = smoothstep(0.02, 0.12, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+    return textureSampleLevel(track_tex, linear_samp, uv, 0.0) * edge;
+}
+
+fn apply_regolith_track(wp: vec2<f32>, N_in: vec3<f32>, albedo_in: vec3<f32>, open_in: f32) -> mat3x3<f32> {
+    let uv = (wp - track_info.xy) * track_info.z;
+    if (any(uv <= vec2<f32>(0.02)) || any(uv >= vec2<f32>(0.98))) {
+        return mat3x3<f32>(N_in, albedo_in, vec3<f32>(open_in, 0.0, 0.0));
+    }
+    let edge = smoothstep(0.02, 0.12, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+    let tr = textureSampleLevel(track_tex, linear_samp, uv, 0.0) * edge;
+    let N = normalize(N_in + vec3<f32>(-tr.z * 2.4, -tr.w * 2.4, 0.0));
+    // Compacted wheel rut (h < 0) darkens and deepens cavity; displaced berm (h > 0) catches warm dust light.
+    let rut = clamp(-tr.x * 11.0, 0.0, 1.0);
+    let berm = clamp(tr.x * 12.0, 0.0, 1.0);
+    let albedo = albedo_in * (1.0 - 0.24 * rut + 0.14 * berm);
+    let open = open_in * (1.0 - 0.28 * rut + 0.08 * berm);
+    return mat3x3<f32>(N, albedo, vec3<f32>(open, tr.y, 0.0));
+}
+
 fn light_matte(wp: vec3<f32>, N: vec3<f32>, albedo: vec3<f32>, px: vec2<f32>, open: f32, micro: f32) -> vec3<f32> {
     let L = frame.sun_dir_night.xyz;
     let V = normalize(frame.cam_pos_focal.xyz - wp);
@@ -340,7 +365,9 @@ fn fs_valley(in: GroundOut) -> Lit {
     N = normalize(N - (side * sx + vec3<f32>(0.0, 0.0, 1.0) * sz) * steep * 1.15);
 
     let cavity = mix(1.0, 0.45 + 1.1 * mix(g1.g, near_cliff.g, steep), 0.6);
-    let open = sky_vis(p, vec3<f32>(0.0, 0.0, 1.0), 0.75) * in.ao * in.ao * cavity;
+    var open = sky_vis(p, vec3<f32>(0.0, 0.0, 1.0), 0.75) * in.ao * in.ao * cavity;
+    let trv = apply_regolith_track(p.xy, N, albedo, open);
+    N = trv[0]; albedo = trv[1]; open = trv[2].x;
     var out: Lit;
     out.color = vec4<f32>(mars_air(light_matte(p, N, albedo, in.clip.xy, open, relief.shadow), p), 1.0);
     out.velocity = motion(in.now, in.before);
@@ -386,10 +413,12 @@ fn fs_road(in: GroundOut) -> Lit {
     N = bump(N, grain.ba, 0.50 * exp(-dist / 12.0) * (1.0 - 0.4 * worn));
     N = bump(N, fines.ba, 0.34 * exp(-dist / 5.0));
 
-    let open = sky_vis(p, vec3<f32>(0.0, 0.0, 1.0), 0.75) * in.ao * (0.62 + 0.76 * trail.g);
+    var open = sky_vis(p, vec3<f32>(0.0, 0.0, 1.0), 0.75) * in.ao * (0.62 + 0.76 * trail.g);
     var out: Lit;
     let shoulder = smoothstep(3.1, 3.9, abs(in.lane) + chatter * 0.5);
     albedo = mix(albedo, albedo * vec3<f32>(1.06, 1.03, 1.0), shoulder);
+    let trr = apply_regolith_track(p.xy, N, albedo, open);
+    N = trr[0]; albedo = trr[1]; open = trr[2].x;
     out.color = vec4<f32>(mars_air(light_matte(p, N, albedo, in.clip.xy, open, relief.shadow), p), 1.0);
     out.velocity = motion(in.now, in.before);
     return out;
@@ -731,7 +760,11 @@ fn plume_density(p: vec3<f32>, back: vec2<f32>, mid: vec3<f32>) -> f32 {
     let drift = vec3<f32>(0.0, frame.scene_flags.z * 0.35, -frame.scene_flags.z * 0.25);
     let a = textureSampleLevel(air_noise, wrap_samp, (p + drift) * 0.115, 0.0).r;
     let b = textureSampleLevel(air_noise, wrap_samp, (p + drift * 1.7) * 0.41, 0.0).r;
-    d *= smoothstep(0.26, 0.86, a * 0.66 + b * 0.34) * 2.1;
+    var trDust = 0.0;
+    if (age < 12.0 && side < 4.0) {
+        trDust = sample_regolith_track(p.xy).y * exp(-max(z, 0.0) / max(height * 1.4, 0.25));
+    }
+    d = (d + trDust * 0.55) * smoothstep(0.26, 0.86, a * 0.66 + b * 0.34) * 2.1;
     return d;
 }
 

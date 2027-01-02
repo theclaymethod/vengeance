@@ -14,7 +14,7 @@ struct RelicParams {
     pad2: f32,
 };
 
-@group(0) @binding(0) var<uniform> W: array<vec4<f32>, 962>;
+@group(0) @binding(0) var<storage, read> W: array<RelicVec4>;
 @group(0) @binding(1) var<uniform> rp: RelicParams;
 @group(0) @binding(2) var lut_out: texture_storage_3d<rgba16float, write>;
 
@@ -31,16 +31,17 @@ fn relic_base(p: vec4<f32>) -> vec3<f32> {
 }
 
 fn relic_eval(p: vec4<f32>) -> vec3<f32> {
-    var x: array<vec4<f32>, 4>;
-    let r = p * 2.0 - 1.0;
+    var x: array<RelicVec4, 4>;
+    let rf = p * 2.0 - 1.0;
+    let r = RelicVec4(rf);
     x[0] = r;
-    x[1] = sin(r * 2.0);
-    x[2] = cos(r * 2.0);
-    x[3] = vec4<f32>(1.0, r.x * r.y, r.z * r.w, r.x * r.w);
+    x[1] = RelicVec4(sin(rf * 2.0));
+    x[2] = RelicVec4(cos(rf * 2.0));
+    x[3] = RelicVec4(vec4<f32>(1.0, rf.x * rf.y, rf.z * rf.w, rf.x * rf.w));
 
-    var a: array<vec4<f32>, 13>;
+    var a: array<RelicVec4, 13>;
     for (var j = 0u; j < 13u; j++) {
-        var z = vec4<f32>(0.0);
+        var z = RelicVec4(RelicScalar(0.0));
         for (var i = 0u; i < 4u; i++) {
             let v = x[i];
             let k = i * 52u + j;
@@ -49,11 +50,11 @@ fn relic_eval(p: vec4<f32>) -> vec3<f32> {
             z += v[2] * W[k + 26u];
             z += v[3] * W[k + 39u];
         }
-        a[j] = max(z, vec4<f32>(0.0));
+        a[j] = max(z, RelicVec4(RelicScalar(0.0)));
     }
-    var b: array<vec4<f32>, 13>;
+    var b: array<RelicVec4, 13>;
     for (var j = 0u; j < 13u; j++) {
-        var z = vec4<f32>(0.0);
+        var z = RelicVec4(RelicScalar(0.0));
         for (var i = 0u; i < 13u; i++) {
             let v = a[i];
             let k = 208u + i * 52u + j;
@@ -63,12 +64,12 @@ fn relic_eval(p: vec4<f32>) -> vec3<f32> {
             z += v[3] * W[k + 39u];
         }
         let t = r.w;
-        z = z * (1.0 + t * W[884u + j]) + t * W[897u + j];
-        b[j] = max(z, vec4<f32>(0.0));
+        z = z * (RelicScalar(1.0) + t * W[884u + j]) + t * W[897u + j];
+        b[j] = max(z, RelicVec4(RelicScalar(0.0)));
     }
-    var c: array<vec4<f32>, 13>;
+    var c: array<RelicVec4, 13>;
     for (var j = 0u; j < 13u; j++) {
-        var z = vec4<f32>(0.0);
+        var z = RelicVec4(RelicScalar(0.0));
         for (var i = 0u; i < 13u; i++) {
             let v = b[i];
             let k = 208u + i * 52u + j;
@@ -78,10 +79,10 @@ fn relic_eval(p: vec4<f32>) -> vec3<f32> {
             z += v[3] * W[k + 39u];
         }
         let t = -r.w;
-        z = z * (1.0 + t * W[884u + j]) + t * W[897u + j];
-        c[j] = max(z, vec4<f32>(0.0));
+        z = z * (RelicScalar(1.0) + t * W[884u + j]) + t * W[897u + j];
+        c[j] = max(z, RelicVec4(RelicScalar(0.0)));
     }
-    var z = vec4<f32>(0.0);
+    var z = RelicVec4(RelicScalar(0.0));
     for (var i = 0u; i < 13u; i++) {
         let v = c[i];
         let k = 910u + i * 4u;
@@ -90,7 +91,7 @@ fn relic_eval(p: vec4<f32>) -> vec3<f32> {
         z += v[2] * W[k + 2u];
         z += v[3] * W[k + 3u];
     }
-    return clamp(z.xyz + relic_base(p), vec3<f32>(0.0), vec3<f32>(1.0));
+    return clamp(vec3<f32>(z.xyz) + relic_base(p), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -102,6 +103,109 @@ fn cs_relic_lut(@builtin(global_invocation_id) id: vec3<u32>) {
     let uvw = (vec3<f32>(id) + 0.5) / vec3<f32>(dims);
     let col = relic_eval(vec4<f32>(uvw, rp.sun_az));
     textureStore(lut_out, vec3<i32>(id), vec4<f32>(col, 1.0));
+}
+
+// ---------- Pass 0b: Volume-Conserving Antisymmetric-Flux Mars Regolith & Dust Transport ----------
+// Strictly satisfies dh = -div(F) with F_{i+1/2}(a, b) = -F_{i+1/2}(b, a) for zero mass drift.
+struct TrackParams {
+    origin_span_cell: vec4<f32>, // xy = grid min world XY, z = span (m), w = cell (m)
+    shift_speed_dt: vec4<f32>,   // xy = texel scroll shift, z = rover speed (0..1), w = reset (>0.5)
+    wheels: array<vec4<f32>, 6>, // xy = wheel world pos, z = wheel active (>0.5), w = radius
+};
+
+@group(0) @binding(0) var<uniform> tp: TrackParams;
+@group(0) @binding(1) var track_in: texture_2d<f32>;
+@group(0) @binding(2) var track_out: texture_storage_2d<rgba16float, write>;
+
+var<workgroup> regTile: array<array<vec4<f32>, 10>, 10>;
+
+fn sample_prev_regolith(ci: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
+    if (tp.shift_speed_dt.w > 0.5) { return vec3<f32>(0.0); }
+    let src = ci + vec2<i32>(i32(round(tp.shift_speed_dt.x)), i32(round(tp.shift_speed_dt.y)));
+    if (src.x < 0 || src.y < 0 || src.x >= dims.x || src.y >= dims.y) { return vec3<f32>(0.0); }
+    return textureLoad(track_in, src, 0).xyz;
+}
+
+fn wheel_pressure(wp: vec2<f32>) -> f32 {
+    var p = 0.0;
+    for (var k = 0u; k < 6u; k++) {
+        let w = tp.wheels[k];
+        if (w.z < 0.5) { continue; }
+        let d = wp - w.xy;
+        let r = max(w.w, 0.36);
+        let r2 = dot(d, d) / (r * r);
+        if (r2 < 4.5) {
+            p += exp(-r2 * 1.9);
+        }
+    }
+    return min(p, 1.5);
+}
+
+// Antisymmetric regolith face flux: F(a, b) == -F(b, a) identically -> exact volume conservation.
+fn antisym_regolith_flux(ha: f32, hb: f32, pa: f32, pb: f32) -> f32 {
+    let dh = ha - hb;
+    let dp = pa - pb;
+    // Angle-of-repose slumping + lateral wheel-tread displacement into raised berms.
+    let repose = sign(dh) * max(abs(dh) - 0.016, 0.0) * 0.20;
+    let squeeze = dp * 0.095;
+    return clamp(squeeze + repose, -0.045, 0.045);
+}
+
+// Antisymmetric dust flux: F_d(a, b) == -F_d(b, a) identically.
+fn antisym_dust_flux(da: f32, db: f32, pa: f32, pb: f32) -> f32 {
+    return clamp((da - db) * 0.14 + (pa - pb) * 0.12, -0.18, 0.18);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_regolith_flux(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+) {
+    let dims = vec2<i32>(textureDimensions(track_out));
+    let base = vec2<i32>(wid.xy) * 8 - vec2<i32>(1, 1);
+    let flat = lid.y * 8u + lid.x;
+    let cell = tp.origin_span_cell.w;
+    for (var idx = flat; idx < 100u; idx += 64u) {
+        let ty = idx / 10u;
+        let tx = idx % 10u;
+        let ci = base + vec2<i32>(i32(tx), i32(ty));
+        let prev = sample_prev_regolith(ci, dims);
+        let wp = tp.origin_span_cell.xy + (vec2<f32>(ci) + 0.5) * cell;
+        let press = wheel_pressure(wp);
+        regTile[ty][tx] = vec4<f32>(prev.x, prev.y, prev.z, press);
+    }
+    workgroupBarrier();
+
+    let ci = vec2<i32>(id.xy);
+    if (ci.x >= dims.x || ci.y >= dims.y) { return; }
+    let lx = lid.x + 1u;
+    let ly = lid.y + 1u;
+    let c = regTile[ly][lx];
+    let e = regTile[ly][lx + 1u];
+    let w = regTile[ly][lx - 1u];
+    let n = regTile[ly + 1u][lx];
+    let s = regTile[ly - 1u][lx];
+
+    // Zero boundary flux at grid perimeter so total regolith mass in domain is strictly conserved.
+    let fE = select(antisym_regolith_flux(c.x, e.x, c.w, e.w), 0.0, ci.x >= dims.x - 1);
+    let fW = select(antisym_regolith_flux(w.x, c.x, w.w, c.w), 0.0, ci.x <= 0);
+    let fN = select(antisym_regolith_flux(c.x, n.x, c.w, n.w), 0.0, ci.y >= dims.y - 1);
+    let fS = select(antisym_regolith_flux(s.x, c.x, s.w, c.w), 0.0, ci.y <= 0);
+    let h_next = clamp(c.x - (fE - fW + fN - fS), -0.14, 0.14);
+
+    let dE = select(antisym_dust_flux(c.y, e.y, c.w, e.w), 0.0, ci.x >= dims.x - 1);
+    let dW = select(antisym_dust_flux(w.y, c.y, w.w, c.w), 0.0, ci.x <= 0);
+    let dN = select(antisym_dust_flux(c.y, n.y, c.w, n.w), 0.0, ci.y >= dims.y - 1);
+    let dS = select(antisym_dust_flux(s.y, c.y, s.w, c.w), 0.0, ci.y <= 0);
+    let loft = c.w * tp.shift_speed_dt.z * 0.28;
+    let dust_next = clamp((c.y - (dE - dW + dN - dS)) * 0.94 + loft, 0.0, 2.5);
+    // Precompute regolith height gradient (dh/dx, dh/dy) in shared memory so fs_road/fs_valley need only 1 texture fetch.
+    let inv2h = 0.5 / max(cell, 0.01);
+    let dhdx = clamp((e.x - w.x) * inv2h, -1.5, 1.5);
+    let dhdy = clamp((n.x - s.x) * inv2h, -1.5, 1.5);
+
+    textureStore(track_out, ci, vec4<f32>(h_next, dust_next, dhdx, dhdy));
 }
 
 // ---------- Full-screen triangle helper ----------

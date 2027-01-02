@@ -5,6 +5,7 @@
 @group(0) @binding(6) var film:texture_2d<f32>;
 @group(0) @binding(7) var touchWave:texture_2d<f32>;
 @group(0) @binding(8) var touchLight:texture_2d<f32>;
+@group(0) @binding(9) var<storage, read> netW:array<TideVec4>;
 @vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
     return vec4f(vec2f(f32((i<<1u)&2u),f32(i&2u))*2.-1.,1,1);
 }
@@ -24,9 +25,13 @@ fn planktonLight(p:vec2f)->f32 {
 fn soft(w:f32)->f32 { return w/(1.+1.7*w); }
 fn glow(p:vec2f)->f32 { return .5*soft(water(p).w)+.3*soft(planktonLight(p)); }
 fn aces(x:vec3f)->vec3f { return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),vec3f(0),vec3f(1)); }
-// Deep blue through azure to ice, with a filmic shoulder (after Glowing Plankton).
+// Deep blue through azure to ice, with a filmic shoulder and f16 neural spectral residual.
 fn emission(g:f32)->vec3f {
-    return vec3f(.004,.2,.9)*g*.8+vec3f(.01,.34,.74)*g*g*.42+vec3f(.5,.8,1.)*g*g*g*.13;
+    let base=vec3f(.004,.2,.9)*g*.8+vec3f(.01,.34,.74)*g*g*.42+vec3f(.5,.8,1.)*g*g*g*.13;
+    let gh=TideScalar(clamp(g,0.,3.));
+    let feat=TideVec4(gh,gh*gh,gh*gh*gh,TideScalar(1.));
+    let res=vec3f(f32(dot(netW[4],feat)),f32(dot(netW[5],feat)),f32(dot(netW[6],feat)))*0.035*smoothstep(.15,1.2,g);
+    return base+max(res,vec3f(0.));
 }
 fn dist(p:vec2f)->f32 { return sqrt(dot(p,p)); }
 const gold=vec3f(1.,.77,.48);

@@ -2,10 +2,10 @@ import {loadShader, bindGroup} from '../../web/gpu.js'
 
 const maxSteps = 6
 
-export async function createTouchLayer(device, tide, isMobile = false) {
+export async function createTouchLayer(device, tide, isMobile = false, {f16Header = 'alias TideScalar=f32;\nalias TideVec4=vec4<f32>;\n', netWeights = null} = {}) {
   const size = isMobile ? [256,160] : [512,320]
   const hz = isMobile ? 60 : 120
-  const module = await loadShader(device,'touch.wgsl',tide.common)
+  const module = await loadShader(device,'touch.wgsl',f16Header+tide.common)
   const pipeline = await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'step'}})
   const texture = () => device.createTexture({size,format:'rgba16float',
     usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING}).createView()
@@ -13,7 +13,7 @@ export async function createTouchLayer(device, tide, isMobile = false) {
   const steps = Array.from({length:maxSteps},()=>{
     const uniform = device.createBuffer({size:80,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     const groups = [0,1].map(i=>bindGroup(device,pipeline,[tide.lattice,tide.repeat,tide.bed,tide.sampler,
-      uniform,waves[i],lights[i],waves[1-i],lights[1-i]]))
+      uniform,waves[i],lights[i],waves[1-i],lights[1-i],netWeights]))
     return {uniform,groups}
   })
   const fingers = [0,1].map(()=>({stroke:null,x:0,z:0,depth:0,hold:0}))
