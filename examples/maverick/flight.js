@@ -189,6 +189,120 @@ function reset(at = 40) {
   S.combat = patrol(Math.floor(S.z / MISSION) * MISSION, path)
 }
 
+function respawn() {
+  const ahead = mod(S.z + 420, LOOP)
+  const x = path(ahead)
+  const y = Math.max(profile(ahead), ground(x, ahead) + 140)
+  const dir = route(ahead)
+  const right = unit(cross(vertical, dir))
+  const kills = S.combat?.kills ?? 0
+  Object.assign(S, {
+    z: ahead,
+    distance: 0,
+    x,
+    y,
+    direction: dir,
+    right,
+    pitchRate: 0,
+    rollRate: 0,
+    yawRate: 0,
+    aoa: 0,
+    roll: 0,
+    pitch: Math.asin(dir[1]),
+    yaw: Math.atan2(dir[0], dir[2]),
+    throttle: 0.78,
+    spool: 0.78,
+    controls: [0, 0, 0],
+    held: [0, 0],
+    rest: 1.2,
+    speed: 270,
+    accel: 0,
+    boost: 0,
+    brake: 0,
+    buffet: 0,
+    g: 1,
+    gBlood: 1,
+    gGrey: 0,
+    redout: 0,
+    auto: false,
+    tour: false,
+    gcas: S.gcas ?? true,
+    recovery: 0,
+    recovering: false,
+    warning: false,
+    impact: false,
+    cause: null,
+    wreck: null,
+    shake: 0,
+    hitch: 0,
+    lift: 0,
+    deck: 1,
+    wet: 0,
+    dew: 0,
+    gust: [0, 0],
+    surf: [0, 0, 0, 0],
+    trails: emitters.map(() => []),
+    boom: [...dir],
+    boomVelocity: [0, 0, 0],
+    cameraRight: [...right],
+    pull: [0, 0],
+    kick: [0, 0],
+    veil: 1,
+  })
+  wake.fill(0)
+  S.combat = patrol(Math.floor(ahead / MISSION) * MISSION, path)
+  S.combat.kills = kills
+}
+
+function rebaseWorld(dx, dz) {
+  S.x += dx
+  S.z += dz
+  S.distance = mod(S.distance, 256)
+  for (let k = 0; k < 64; k++) {
+    const i = k * 4
+    if (wake[i] || wake[i + 1] || wake[i + 2]) {
+      wake[i] += dx
+      wake[i + 2] += dz
+    }
+  }
+  for (const trail of S.trails)
+    for (const pt of trail) {
+      pt.p[0] += dx
+      pt.p[2] += dz
+    }
+  const c = S.combat
+  if (!c) return
+  c.base += dz
+  for (const b of c.targets) {
+    b.center[0] += dx
+    b.center[2] += dz
+    b.p[0] += dx
+    b.p[2] += dz
+  }
+  for (const a of c.shots) {
+    a.p[0] += dx
+    a.p[2] += dz
+  }
+  for (const a of c.particles) {
+    a.p[0] += dx
+    a.p[2] += dz
+  }
+  for (const a of c.chunks) {
+    a.p[0] += dx
+    a.p[2] += dz
+  }
+  for (const b of c.blasts) {
+    b.p[0] += dx
+    b.p[2] += dz
+    b.from[0] += dx
+    b.from[2] += dz
+  }
+  if (c.shelter) {
+    c.shelter.p[0] += dx
+    c.shelter.p[2] += dz
+  }
+}
+
 function basis() {
   const up = cross(S.direction, S.right)
   const nose = rotate(S.direction, up, S.aoa)
@@ -347,7 +461,7 @@ function step(dt) {
   if (S.wreck) return burnOut(dt)
   // A survivable hit drags time for a moment.
   S.hitch = Math.max(0, S.hitch - dt * 3.2)
-  S.veil = Math.max(0, (S.veil ?? 0) - dt * 2.8)
+  S.veil = Math.max(0, (S.veil ?? 0) - dt * 1.35)
   dt *= 1 - 0.6 * smooth(S.hitch)
   const ease = (k) => 1 - Math.exp(-dt * k)
   S.time += dt
@@ -445,10 +559,16 @@ function step(dt) {
   follow(dt, S.direction, 196, 27)
   if (S.combat && !S.impact) {
     const base = Math.floor(S.z / MISSION) * MISSION
-    if (base !== S.combat.base) relocate(S, base, path)
+    if (base !== S.combat.base) relocate(S, base, path, ground)
     fight(S, dt, keys.has('Space'), { ground, cover, path, period: MISSION })
   }
   if (S.impact) crash()
+  else if (location.search !== '?replay') {
+    if (S.z >= 4 * LOOP) rebaseWorld(0, -2 * LOOP)
+    else if (S.z < -2 * LOOP) rebaseWorld(0, 2 * LOOP)
+    if (S.x >= 8192) rebaseWorld(-8192, 0)
+    else if (S.x <= -8192) rebaseWorld(8192, 0)
+  }
   announce()
   engine?.set(
     S.impact
@@ -503,8 +623,8 @@ function crash() {
 function burnOut(real) {
   const w = S.wreck
   w.age += real
-  if (w.age >= WRECK) return reset()
-  S.veil = smooth((w.age - WRECK + 0.45) / 0.4)
+  if (w.age >= WRECK) return respawn()
+  S.veil = smooth((w.age - (WRECK - 0.85)) / 0.72)
   // Full speed for the flash, then slow motion while the fireball opens.
   const slow = S.still ? 0 : smooth((w.age - 0.07) / 0.1) * (1 - smooth((w.age - 0.6) / 0.9))
   const dt = real * (1 - 0.8 * slow)
@@ -1418,9 +1538,10 @@ async function start() {
     terrainAxis(axes, 0, COLUMNS, V.position[0], 2)
     terrainAxis(axes, COLUMNS, ROWS, V.position[2], 4)
     device.queue.writeBuffer(terrainGrid, 0, axes)
+    const shaderTime = location.search === '?replay' ? S.time : mod(S.time, 3600)
     params.set([
       ...V.position,
-      S.time,
+      shaderTime,
       ...V.right,
       V.tan,
       ...V.up,

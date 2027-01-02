@@ -184,7 +184,7 @@ async function main(){
   }
   function write(binding,angle=0,frameRate=0,post=false){
     values.set([canvas.width,canvas.height,ticks/90,rain.valueAsNumber/100,studio()?rotation:steer,view.selectedIndex,
-      ...(press??[99,99]),ticks,fog.valueAsNumber/100,lighting.selectedIndex])
+      ...(press??[99,99]),ticks%516961,fog.valueAsNumber/100,lighting.selectedIndex])
     fleet.pose(values,studio()?0:ticks/90,steer)
     if(binding===frame){
       values[76]=movingCamera.checked&&!studio()?dolly(ticks/90):0

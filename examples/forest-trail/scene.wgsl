@@ -294,7 +294,8 @@ fn assemble(p:vec4f,part:f32)->vec3f{
   let along=v/max(length(v),.01);
   let stretch=1.+min(2.2,length(v)*select(.35,.6,d.size>0.));
   let o=along*q.x*stretch+vec2f(-along.y,along.x)*q.y;
-  let p=d.pos+(f.right*o.x+f.up*o.y)*r;
+  let pos=d.pos+vec3f(0,0,nearestCopy(d.pos.z));
+  let p=pos+(f.right*o.x+f.up*o.y)*r;
   return V(place(p),p,-f.forward,vec4f(q,o),vec4f(d.size,f32(i),0,0));
 }
 @fragment fn splatterPaint(v:V)->G{

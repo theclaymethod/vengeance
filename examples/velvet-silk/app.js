@@ -278,9 +278,11 @@ async function start() {
     // Triangles smaller than a few pixels cost more shading than they add detail.
     detail = pixel > (ensemble ? 0.0024 : 0.0008) ? ensemble ? 'far' : 'coarse' : ensemble && pixel > 0.0008 ? 'coarse' : 'fine'
     // Every figure has the same lamps, standing around it.
+    const ambientRim = shot === null && !params.has('step') && !follow
+    const rimDrift = 64.6 + 8 * Math.sin(time * 0.27)
     for (const f of figures) {
       const [dx, dy] = f.role.at, here = p => [p[0] + dx, p[1] + dy, p[2]], middle = here(centre)
-      const key = around(middle, 3.4, angle * rad, 25 * rad), rim = follow ? around(middle, 3.7, back * rad, 26 * rad) : here([1.35, 2.85, 2.25]), fill = here([0.6, -2.6, 3.6])
+      const key = around(middle, 3.4, angle * rad, 25 * rad), rim = follow ? around(middle, 3.7, back * rad, 26 * rad) : ambientRim ? around(middle, 3.6, rimDrift * rad, 26 * rad) : here([1.35, 2.85, 2.25]), fill = here([0.6, -2.6, 3.6])
       const mapped = p => multiply(lens(40 * rad, 1, 1.6, 6.5), look(p, here([0.1, -0.1, 0.62])))
       const data = new Float32Array(100)
       data.set(view, 0); data.set(mapped(key), 16); data.set(mapped(rim), 32); data.set(inverse, 48)
@@ -407,9 +409,11 @@ async function start() {
     return [dt * s.scale, figures.map((f, i) => [strength * s.gusts[i].wind * GALE, s.gusts[i]])]
   }
   function advance(dt) {
+    const ambient = shot === null && !params.has('step')
     if (!paused && !held) time += dt
     if (!paused && dt > 0) {
-      const [step, blasts] = shot === null ? [dt, figures.map(() => [strength * GALE])] : direct(dt)
+      const breezeWave = ambient ? strength * (0.88 + 0.24 * Math.sin(time * 0.48) + 0.1 * Math.sin(time * 1.17 + 0.9)) : strength
+      const [step, blasts] = shot === null ? [dt, figures.map(() => [breezeWave * GALE])] : direct(dt)
       figures.forEach(({wind}, i) => {
         const still = wind.still
         wind.advance(Math.min(step, 1 / 40), ...blasts[i])
@@ -419,6 +423,7 @@ async function start() {
     if (shot === null) {
       glide *= Math.exp(-2.5 * dt)
       if (!held) angle = sweep(time) + glide
+      if (ambient && !paused && dt > 0 && frames % 2) rimReady = false
     }
     if (shot === null || framed) fov += (24 - fov) * (1 - Math.exp(-5.2 * dt))
     // Critically damped springs, so a new view can interrupt the current move.

@@ -25,11 +25,11 @@ async function main(){
   let paused=matchMedia('(prefers-reduced-motion: reduce)').matches
   const contacts=[null,null]
   let stroke=0,last=0,time=0,raf=0
-  const drive=.82
+  const tidalDrive=t=>.76+.14*Math.sin(t*.22)+.05*Math.sin(t*.53+1.1)
   // Establish a moving shore before the first presentation.
   for(let i=0;i<36;i++){
     const encoder=device.createCommandEncoder()
-    time=tide.advance(encoder,5/90,{drive})
+    time=tide.advance(encoder,5/90,{drive:tidalDrive(time)})
     device.queue.submit([encoder.finish()])
   }
   function schedule(){
@@ -45,6 +45,7 @@ async function main(){
     const w=Math.max(1,Math.round(innerWidth*scale)),h=Math.max(1,Math.round(innerHeight*scale))
     if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
     const encoder=device.createCommandEncoder()
+    const drive=tidalDrive(time)
     finger.encode(encoder,dt,contacts)
     const next=tide.advance(encoder,dt,{strokes:contacts,drive,learned})
     // Even a swipe completed between frames gets one simulation tick.

@@ -97,12 +97,16 @@ async function start(){
     }
     const k=Math.min(1,t/4.4),s=k*k*k*(k*(k*6-15)+10)
     const {sin,cos}=Math
-    const angle=yaw-.42*(1-s)+.05*sin(t*.4),tilt=Math.max(-1.45,Math.min(1.45,pitch+.16*(1-s)+.03))
+    const wave=fixed?0:Math.max(0,t-4.4)
+    const orbitDrift=fixed?0:.28*sin(wave*.17)
+    const pitchDrift=fixed?0:.08*sin(wave*.13+.7)
+    const zoomBreath=fixed?1:Math.pow(.72,.5-.5*cos(wave*.21))
+    const angle=yaw-.42*(1-s)+.05*sin(t*.4)+orbitDrift,tilt=Math.max(-1.45,Math.min(1.45,pitch+.16*(1-s)+.03+pitchDrift))
     const back=[sin(angle)*cos(tilt),sin(tilt),cos(angle)*cos(tilt)]
     const focus=opening.map((v,i)=>v+(wide[i]-v)*s)
-    const distance=zoom*3.4*Math.pow(16.4/3.4,s)
+    const distance=zoom*zoomBreath*3.4*Math.pow(16.4/3.4,s)
     const eye=focus.map((v,i)=>v+distance*back[i])
-    const key=-.42+.2*sin(t*.5)
+    const key=fixed?-.42+.2*sin(t*.5):-.42+.32*sin(t*.38)
     const sun=[sin(key)*.62,.785,cos(key)*.62]
     const sunRight=[cos(key),0,-sin(key)]
     const sunUp=[-sin(key)*.785,.62,-cos(key)*.785]

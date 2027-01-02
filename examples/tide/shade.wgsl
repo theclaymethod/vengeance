@@ -48,11 +48,13 @@ fn sky(p:vec2f)->vec3f {
     let c=n(p*vec2f(44,100)+b.zw);
     let cloud=.74*a.x+.44*b.y+.26*c.z+.11*n(p*vec2f(130,350)).y;
     let dusk=exp(-sq((x+.29)*2.4));
-    let rose=vec3f(.57,.296,.181)*dusk*exp(-y*13.);
+    let duskBreath=1.+.08*sin(t*.18);
+    let rose=vec3f(.57,.296,.181)*dusk*duskBreath*exp(-y*13.);
     var rgb=mix(vec3f(.28,.34,.455),vec3f(.046,.099,.21),smoothstep(-.093,.278,y))+rose;
     rgb+=cloud*vec3f(.11,.11,.125)-smoothstep(.06,.41,cloud)*.066;
     let star=hash(floor(p*510.));
-    rgb+=smoothstep(.9989,1.,star)*.37*smoothstep(.03,.16,y);
+    let starBreath=.78+.22*sin(t*(1.1+2.3*star)+star*97.);
+    rgb+=smoothstep(.9989,1.,star)*.37*starBreath*smoothstep(.03,.16,y);
     let ridge=.003+.031*exp(-sq((x+.52)*3.))+.024*exp(-sq((x-.73)*4.));
     let detail=n(vec2f(x*13.,.5)).x*.012+n(vec2f(x*78.,.5)).z*.004+n(vec2f(x*366.,.5)).x*.0017;
     let land=smoothstep(-.001,.001,ridge+detail-y);
@@ -234,7 +236,8 @@ fn sea(p:vec2f)->vec3f {
         let shallows=exp(-max(0.,h-bed(q).x)*38.);
         let patch_=smoothstep(.02,.34,n(q*2.6+vec2f(t*.035,0)).x);
         let lap=shallows*patch_*sq(sq(max(0.,sin(t*.9+q.x*4.3+q.y*6.7+broad.x*14.))));
-        let idle=twinkle(q+.01*wind.xy,t)*1.5+lap*(.07+.22*motes);
+        let driftWake=exp(-sq((q.y-(2.15+.42*sin(t*.31+q.x*.42)))*1.45))*(.5+.5*sin(q.x*1.8-t*.52))*smoothstep(.04,.34,patch_);
+        let idle=twinkle(q+.01*wind.xy,t)*1.5+lap*(.07+.22*motes)+driftWake*(.06+.18*motes);
         let g=1.35*(1.-exp(-(energy+idle)*.72));
         var light=emission(g)+vec3f(.002,.09,.34)*(.34*halo+.08*spread+.18*soft(struck))
             +vec3f(.55,.8,1.)*spark*min(1.,struck*.8+soft(s.w)*.6);
