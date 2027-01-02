@@ -55,6 +55,7 @@
   }
   nav:not([hidden]) {
     display: flex;
+    width: max-content;
     flex-wrap: wrap;
     justify-content: center;
     gap: 6px;
@@ -86,9 +87,10 @@
     outline: 2px solid #9ecbff;
     outline-offset: 2px;
   }
-  @media (max-width: 380px) {
+  @media (max-width: 430px) {
     nav { padding: 4px; border-radius: 26px; }
-    button { padding: 0 15px; font-size: 14px; }
+    nav:not([hidden]) { gap: 3px; }
+    button { padding: 0 clamp(11px, 3.6vw, 16px); font-size: 14px; }
   }
 </style>
 <canvas aria-label="Wet Dog Shake. Drag to orbit, scroll to zoom."></canvas>
@@ -96,6 +98,9 @@
 <nav hidden>
   <button id="shake" type="button">Shake</button>
   <button id="soak" type="button">Soak</button>
+  <button id="trot" type="button">Trot</button>
+  <button id="play" type="button">Play</button>
+  <button id="sit" type="button">Sit</button>
 </nav>
 <script type="module" src="../../web/nav.js"></script>
 <script type="module">import { installCinematicLook } from '../../web/lens.js'; installCinematicLook('wet-dog');</script>

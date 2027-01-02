@@ -1,33 +1,21 @@
 import { lookAt, mul, orthographic, perspective } from './math.js';
 import { mobileRenderScale } from '../../web/mobile-perf.js';
+import { CUES, KEY_FLOATS, MAX_STEPS, SHAKE_AT, SHAKE_SPAN, loadRig } from './rig.js';
 
 const canvas = document.querySelector('canvas');
 const statusEl = document.querySelector('output');
 const navEl = document.querySelector('nav');
-const shakeBtn = document.querySelector('#shake');
-const soakBtn = document.querySelector('#soak');
 const query = new URLSearchParams(location.search);
 const fixedMode = query.has('fixed');
 const PHONE_SCALE = { maxMobilePixels: 550000, mobileDprMin: 1.3, mobileDprMax: 1.3 };
 const mobile = !fixedMode && mobileRenderScale(window, PHONE_SCALE).isMobile;
 
 const WEIGHT_BYTES = 3848;
-const CYCLE = 9.0;
-const SHAKE_AT = 1.5;
-const SHAKE_SPAN = 1.5;
-const SHAKES = 4.6;
-const SPINE_WAVE = 0.82;
-const HEAD_ROLL = 0.78;
-const BODY_TWIST = 0.60;
-const EAR_SAMPLES = 256;
-const EAR_SPAN = SHAKE_SPAN + 1.3;
-const EAR_LENGTH = 0.165;
 const EMITTERS = 2048;
 const TIP_SAMPLES = 128;
 const TIP_STEPS = 6;
 const STEP = 1 / 240;
 const WARM_UP = 0.75;
-const SOAK_AT = 7.5;
 const CHILDREN = 24;
 const SHADOW_CHILDREN = 6;
 const MIRROR_CHILDREN = 4;
@@ -46,6 +34,7 @@ const LIGAMENTS = 8000;
 const SHEETS = 3200;
 const LIGAMENT_POINTS = 14;
 const SHELLS = 5;
+const FRAME_FLOATS = 124;
 
 const Q = mobile
   ? {
@@ -68,10 +57,8 @@ const headPoint = ([x, y, z]) => {
 const EYE_POS = headPoint([0.0415, 0.75, 0.4745]);
 const EYE_SIZE = 0.0126 * HEAD_SCALE;
 const NOSE_POS = headPoint([0, 0.714, 0.581]);
-const EAR_HINGE = headPoint([0.07, 0.786, 0.384]);
-const TAIL_BASE = [0, 0.586, -0.401];
-const FRONT_PAW = [0.086, 0.17, 0.034];
-const HIND_PAW = [0.094, -0.366, 0.012];
+const FACE = [0, 0.715, 0.33];
+const HEAD = 4;
 
 const SUN_DIR = [0.1001, 0.4204, -0.9018];
 const KEY_DIR = [0.35, 0.6, 0.7194];
@@ -107,12 +94,8 @@ const LIGAMENT_POINTS = ${LIGAMENT_POINTS}u;
 const EMITTERS = ${EMITTERS}u;
 const TIP_SAMPLES = ${TIP_SAMPLES}u;
 const TIP_STEPS = ${TIP_STEPS}u;
-const EAR_SAMPLES = ${EAR_SAMPLES}u;
-const EAR_SPAN = ${num(EAR_SPAN)};
-const SHAKES = ${num(SHAKES)};
-const SPINE_WAVE = ${num(SPINE_WAVE)};
-const HEAD_ROLL = ${num(HEAD_ROLL)};
-const BODY_TWIST = ${num(BODY_TWIST)};
+const KEY = ${KEY_FLOATS / 4}u;
+const SHAKE_KEYS = ${num(MAX_STEPS)};
 const SHUTTER = 0.0105;
 const LID_HALF = 0.76;
 const SHADOW_SIZE = ${num(Q.shadowSize)};
@@ -129,10 +112,6 @@ const EYE_FWD = vec3f(0.24, 0.02, 0.971);
 const EYE_SIZE = ${num(EYE_SIZE)};
 const NOSE_POS = ${vec(NOSE_POS)};
 const NOSE_SIZE = 1.4;
-const EAR_HINGE = ${vec(EAR_HINGE.slice(0, 2))};
-const TAIL_BASE = ${vec(TAIL_BASE)};
-const FRONT_PAW = ${vec(FRONT_PAW)};
-const HIND_PAW = ${vec(HIND_PAW)};
 `;
 }
 
@@ -145,7 +124,9 @@ function decodeLocks(buffer) {
   const guide = new Int16Array(buffer, 16 + count * 6, count * offsets * 3);
   const meta = new Uint8Array(buffer, 16 + count * (6 + offsets * 6), count * 16);
   const stride = 24 + offsets * 4;
+  const skin = new Uint32Array(buffer.slice(16 + count * (22 + offsets * 6)));
   const out = new Float32Array(count * stride);
+  const bits = new Uint32Array(out.buffer);
   let seed = 9;
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   // Weighted shuffle: the first locks shed the water, and most of it leaves the ears, tail and long fringe.
@@ -181,6 +162,8 @@ function decodeLocks(buffer) {
     for (let g = 0; g < offsets; g++) {
       for (let c = 0; c < 3; c++) out[o + 24 + g * 4 + c] = (guide[(i * offsets + g) * 3 + c] / 32767) * 0.2;
     }
+    bits[o + 27] = skin[i];
+    bits[o + 31] = skin[count + i];
   }
   clumpLeaders(out, count, stride);
   return { count, data: out };
@@ -216,57 +199,6 @@ function clumpLeaders(out, count, stride) {
   }
 }
 
-/**
- * Each ear is a damped pendulum on a hinge the rolling head throws around, with a flexible tip.
- * Integrated once for the whole shake: (left swing, left flex, right swing, right flex) per sample.
- */
-function swingEars() {
-  const steps = 8;
-  const h = EAR_SPAN / (EAR_SAMPLES - 1) / steps;
-  const roll = (t) => {
-    const phase = clamp(t / SHAKE_SPAN, 0, 1);
-    const env = smooth(0, 0.12, phase) * (1 - smooth(0.62, 1, phase));
-    return HEAD_ROLL * env * Math.sin(2 * Math.PI * (SHAKES * phase - SPINE_WAVE * 0.1));
-  };
-  const out = new Float32Array(EAR_SAMPLES * 4);
-  [1, -1].forEach((side, e) => {
-    const arm = [side * EAR_HINGE[0], EAR_HINGE[1] - 0.715];
-    const hinge = (t) => {
-      const [s, c] = [Math.sin(roll(t)), Math.cos(roll(t))];
-      return [c * arm[0] - s * arm[1], s * arm[0] + c * arm[1]];
-    };
-    const reach = EAR_LENGTH * 0.67;
-    let angle = 0;
-    let spin = 0;
-    let flex = 0;
-    let flexSpin = 0;
-    for (let i = 0; i < EAR_SAMPLES * steps; i++) {
-      const t = i * h;
-      if (i % steps === 0) {
-        const fade = 1 - smooth(EAR_SPAN - 0.3, EAR_SPAN, t);
-        out.set([(angle - roll(t)) * fade, flex * fade], (i / steps) * 4 + e * 2);
-      }
-      const [a, b, c] = [hinge(t - h), hinge(t), hinge(t + h)];
-      const push = [(a[0] - 2 * b[0] + c[0]) / h ** 2, (a[1] - 2 * b[1] + c[1]) / h ** 2 + 9.81];
-      const headSpin = (roll(t + h) - roll(t - h)) / (2 * h);
-      const torque = -(push[0] * Math.cos(angle) + push[1] * Math.sin(angle)) / reach - 62 * (angle - roll(t)) - 5.5 * (spin - headSpin);
-      spin += torque * h;
-      angle += spin * h;
-      const open = side * (angle - roll(t + h));
-      if (open < -0.05) {
-        angle = roll(t + h) - side * 0.05;
-        if (side * (spin - headSpin) < 0) spin = headSpin - 0.3 * (spin - headSpin);
-      } else if (open > 1.9) {
-        angle = roll(t + h) + side * 1.9;
-        spin = headSpin;
-      }
-      flexSpin += (-torque * 0.55 - 420 * flex - 9 * flexSpin) * h;
-      flex = clamp(flex + flexSpin * h, -0.9, 0.9);
-    }
-  });
-  return out;
-}
-
 function decodeMesh(buffer) {
   const head = new DataView(buffer);
   const parts = head.getUint32(4, true);
@@ -286,29 +218,16 @@ function decodeMesh(buffer) {
   };
 }
 
-/** Soaking rain -> shake -> dry fluff -> rain returns. */
-function score(t) {
-  const c = ((t % CYCLE) + CYCLE) % CYCLE;
-  const phase = clamp((c - SHAKE_AT) / SHAKE_SPAN, 0, 1);
-  const shaking = c >= SHAKE_AT && c < SHAKE_AT + SHAKE_SPAN;
-  const env = shaking ? smooth(0, 0.12, phase) * (1 - smooth(0.62, 1, phase)) : 0;
-  const soaking = smooth(SOAK_AT, CYCLE, c);
-  const rainOut = 1 - smooth(SHAKE_AT - 0.5, SHAKE_AT + 0.5, c);
-  const dry = c < SOAK_AT ? 1 : 0;
-  const blinkAt = [0.55, 4.35, 6.3, 6.62, 8.3];
-  const blink = blinkAt.reduce((b, s) => Math.max(b, 1 - smooth(0, 0.11, Math.abs(c - s))), 0);
-  const calmIn = smooth(SHAKE_AT + SHAKE_SPAN - 0.5, SHAKE_AT + SHAKE_SPAN + 0.7, c);
-  return {
-    cycle: c,
-    shake: c < SHAKE_AT + SHAKE_SPAN ? phase : c > SOAK_AT ? 0 : 1,
-    env,
-    wet: dry ? 1 : soaking,
-    front: dry ? mix(-0.35, 1.35, smooth(0.10, 1.12, (c - SHAKE_AT) / SHAKE_SPAN)) : -0.35,
-    rain: Math.max(rainOut, smooth(SOAK_AT - 0.2, SOAK_AT + 0.8, c)),
-    blink: Math.max(blink, smooth(0.02, 0.14, phase) * (1 - smooth(0.80, 0.96, phase)) * (shaking ? 1 : 0)),
-    calm: calmIn * (1 - smooth(SOAK_AT, SOAK_AT + 0.8, c)),
-    bow: mix(0.10, 0.0, calmIn) + 0.10 * smooth(SOAK_AT, SOAK_AT + 1, c) * (c > SOAK_AT ? 1 : 0),
-  };
+/** Where a rest point of one bone is now: its dual quaternion applied to `p`. */
+function boneAt(keys, bone, p) {
+  const o = keys.length - KEY_FLOATS + bone * 8;
+  const [x, y, z, w, a, b, c, d] = keys.subarray(o, o + 8);
+  const u = [y * p[2] - z * p[1] + w * p[0], z * p[0] - x * p[2] + w * p[1], x * p[1] - y * p[0] + w * p[2]];
+  return [
+    p[0] + 2 * (y * u[2] - z * u[1] + w * a - d * x + y * c - z * b),
+    p[1] + 2 * (z * u[0] - x * u[2] + w * b - d * y + z * a - x * c),
+    p[2] + 2 * (x * u[1] - y * u[0] + w * c - d * z + x * b - y * a),
+  ];
 }
 
 async function load(name, as = 'arrayBuffer') {
@@ -333,12 +252,13 @@ async function main() {
 
   const images = Promise.all(['garden.webp', 'coat.webp', 'flow_ao.webp', 'slate.webp'].map(async (name) =>
     createImageBitmap(await load(name, 'blob'), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })));
-  const [weights, meshBytes, lockBytes, dogWgsl, sceneWgsl, postWgsl, bitmaps] = await Promise.all([
-    load('dog.int8.bin'), load('dog_mesh.bin'), load('dog_locks.bin'),
+  const [weights, rigBytes, meshBytes, lockBytes, dogWgsl, sceneWgsl, postWgsl, bitmaps] = await Promise.all([
+    load('dog.int8.bin'), load('dog_rig.wasm'), load('dog_mesh.bin'), load('dog_locks.bin'),
     load('dog.wgsl', 'text'), load('scene.wgsl', 'text'), load('post.wgsl', 'text'), images,
   ]);
   if (weights.byteLength !== WEIGHT_BYTES) throw new Error(`Expected ${WEIGHT_BYTES} B dog.int8.bin, got ${weights.byteLength}`);
 
+  const rig = await loadRig(rigBytes);
   const mesh = decodeMesh(meshBytes);
   const locks = decodeLocks(lockBytes);
   const strands = locks.count * Q.children;
@@ -367,7 +287,7 @@ async function main() {
   };
   const weightData = Float32Array.from(new Uint8Array(weights), (b) => (b - 128) / 160);
   const weightBuf = make(weightData.byteLength, B.UNIFORM, weightData);
-  const frameBuf = make(416, B.UNIFORM);
+  const frameBuf = make(FRAME_FLOATS * 4, B.UNIFORM);
   const lockBuf = make(locks.data.byteLength, B.STORAGE, locks.data);
   const guideBuf = make(locks.count * 160, B.STORAGE);
   const pointBuf = make(strands * Q.points * 16, B.STORAGE);
@@ -375,7 +295,8 @@ async function main() {
   const dropBuf = make(Q.drops * 32, B.STORAGE);
   const chainBuf = make(locks.count * 256, B.STORAGE);
   const tipBuf = make(EMITTERS * TIP_SAMPLES * 32, B.STORAGE);
-  const earBuf = make(EAR_SAMPLES * 16, B.UNIFORM, swingEars());
+  const keyBuf = make((MAX_STEPS + 1) * KEY_FLOATS * 4, B.STORAGE);
+  const shakeBuf = make((MAX_STEPS + 1) * KEY_FLOATS * 4, B.STORAGE, rig.recordShake());
   const vertexBuf = make(mesh.vertices.byteLength, B.VERTEX, mesh.vertices);
   const indexBuf = make(mesh.indices.byteLength, B.INDEX, mesh.indices);
 
@@ -425,7 +346,7 @@ async function main() {
     0: { buffer: weightBuf }, 1: { buffer: frameBuf }, 2: { buffer: lockBuf }, 3: { buffer: guideBuf }, 4: { buffer: guideBuf },
     5: { buffer: pointBuf }, 6: { buffer: pointBuf }, 7: { buffer: fieldBuf }, 8: { buffer: fieldBuf }, 9: { buffer: dropBuf }, 10: { buffer: dropBuf },
     11: clampSampler, 12: gardenView, 13: sunView, 14: keyView, 15: coatView, 16: flowView, 17: slateView, 19: tileSampler,
-    20: { buffer: earBuf }, 21: { buffer: chainBuf }, 22: { buffer: tipBuf }, 23: { buffer: tipBuf },
+    20: { buffer: keyBuf }, 21: { buffer: chainBuf }, 22: { buffer: tipBuf }, 23: { buffer: tipBuf }, 24: { buffer: shakeBuf },
   };
   const bind = (pipeline, slots) => device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0),
@@ -441,7 +362,7 @@ async function main() {
       { shaderLocation: 0, offset: 0, format: 'unorm16x4' },
       { shaderLocation: 1, offset: 8, format: 'snorm8x4' },
       { shaderLocation: 2, offset: 12, format: 'float16x2' },
-      { shaderLocation: 3, offset: 16, format: 'unorm8x4' },
+      { shaderLocation: 3, offset: 16, format: 'uint8x4' },
       { shaderLocation: 4, offset: 20, format: 'unorm8x4' },
     ],
   }];
@@ -465,12 +386,12 @@ async function main() {
   const cloth = [1, 12, 13, 14, 19, 20];
   const jobs = {
     evalField: compute('evalField', [0, 1, 7]),
-    recordTips: compute('recordTips', [0, 1, 2, 20, 22]),
+    recordTips: compute('recordTips', [0, 1, 2, 22, 24]),
     swingLocks: compute('swingLocks', [1, 2, 8, 20, 21]),
     clumpLocks: compute('clumpLocks', [1, 2, 3, 8, 20, 21]),
     growStrands: compute('growStrands', [1, 2, 4, 5]),
     shadeStrands: compute('shadeStrands', [1, 2, 4, 5, 13, 14]),
-    flingWater: compute('flingWater', [1, 9, 23]),
+    flingWater: compute('flingWater', [1, 9, 21, 23]),
     hairSun: draw('hairSunVert', null, [1, 6], { topology: strip, samples: 1 }),
     hairKey: draw('hairKeyVert', null, [1, 6], { topology: strip, samples: 1 }),
     meshSun: draw('meshSunVert', null, [1, 20], { mesh: true, samples: 1 }),
@@ -534,7 +455,7 @@ async function main() {
   }
   const postBuf = make(16, B.UNIFORM);
 
-  const cam = { az: 0.80, el: 0.17, dist: 2.75 };
+  const cam = { az: 0.80, el: 0.17, dist: 3.0 };
   const pointers = new Map();
   canvas.addEventListener('pointerdown', (e) => {
     pointers.set(e.pointerId, [e.clientX, e.clientY]);
@@ -563,56 +484,45 @@ async function main() {
   }, { passive: false });
 
   let clock = 0.3;
-  const held = { front: null, wet: 1, rain: 1, yaw: null, pitch: 0, calm: 0 };
-  shakeBtn.addEventListener('click', () => { clock = SHAKE_AT; });
-  soakBtn.addEventListener('click', () => {
-    const c = clock % CYCLE;
-    clock = c > SHAKE_AT && c < SOAK_AT ? SOAK_AT : 0.2;
-  });
+  for (const name of Object.keys(CUES)) document.querySelector(`#${name}`).addEventListener('click', () => rig.cue(name));
 
-  const lightView = (dir) => {
-    const center = [0, 0.46, -0.03];
+  const lightView = (dir, x, z) => {
+    const center = [x, 0.46, z - 0.03];
     const eye = center.map((c, i) => c + dir[i] * SHADOW_RANGE * 0.5);
     return mul(orthographic(SHADOW_SPAN * 0.5, 0, SHADOW_RANGE), lookAt(eye, center, [0, 1, 0]).matrix);
   };
-  const sunProj = lightView(SUN_DIR);
-  const keyProj = lightView(KEY_DIR);
   const mirrorY = new Float32Array([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
-  const frame = new Float32Array(104);
+  const frame = new Float32Array(FRAME_FLOATS);
+  const info = rig.info;
+  const face = [...FACE];
   let recorded = false;
+  let started = false;
   let frames = 0;
   function render(t, dt) {
     resize();
     const { w, h } = size;
     const aspect = w / h;
-    const s = score(t);
-    if (dt > 0 && held.front !== null) {
-      const k = 1 - Math.exp(-dt * 9);
-      held.front += (s.front - held.front) * (s.front > held.front ? 1 : k);
-      held.wet += (s.wet - held.wet) * (s.wet < held.wet ? 1 : k);
-      held.rain += (s.rain - held.rain) * k;
-    } else Object.assign(held, { front: s.front, wet: s.wet, rain: s.rain });
+    const az = cam.az + 0.035 * Math.sin(t * 0.31);
+    const el = cam.el;
+    const live = dt > 0 && started;
+    const simSpan = live ? dt : WARM_UP;
+    const simSteps = Math.ceil(simSpan / Q.step - 1e-6);
+    if (live) rig.advance(simSpan, simSteps, az, el);
+    else rig.seek(t, simSpan, simSteps, az, el);
+    started = true;
+    const keys = rig.keys();
+    device.queue.writeBuffer(keyBuf, 0, keys);
+    const [cycle, shake, env, wet, front, rain, blink, , homeX, homeZ, bodyX, bodyZ, heading, spill, spillEnd] = info;
 
     const fov = 0.44;
     const dist = cam.dist * Math.max(1, 1.02 / Math.max(aspect, 0.3) ** 0.94);
-    const az = cam.az + 0.035 * Math.sin(t * 0.31);
-    const el = cam.el;
     const close = smooth(2.3, 1.1, cam.dist);
-    const target = [0, mix(0.462, 0.715, close), mix(-0.02, 0.31, close)];
+    boneAt(keys, HEAD, FACE).forEach((x, i) => { face[i] += (x - face[i]) * (live ? 1 - Math.exp(-dt * 5) : 1); });
+    const target = [mix(homeX, face[0], close), mix(0.445, face[1], close), mix(homeZ - 0.02, face[2], close)];
     const eye = [target[0] + dist * Math.cos(el) * Math.sin(az), Math.max(target[1] + dist * Math.sin(el), 0.05), target[2] + dist * Math.cos(el) * Math.cos(az)];
     const view = lookAt(eye, target, [0, 1, 0]);
     const viewProj = mul(perspective(fov, aspect, 0.1, 30), view.matrix);
-    const wrapped = Math.atan2(Math.sin(az), Math.cos(az));
-    const gaze = clamp(wrapped * (1 - smooth(1.5, 2.9, Math.abs(wrapped))), -0.62, 0.62) * (1 - 0.55 * s.env) + 0.05 * Math.sin(t * 0.63) * s.calm;
-    const live = dt > 0 && held.yaw !== null;
-    const before = live ? [held.yaw, held.pitch, held.calm] : null;
-    held.yaw = dt > 0 && held.yaw !== null ? held.yaw + (gaze - held.yaw) * (1 - Math.exp(-dt * 3.5)) : gaze;
-    const pitch = -s.bow - 0.05 * s.env + 0.035 * Math.sin(t * 0.47 + 1) * s.calm + clamp(el - 0.05, 0, 0.5) * 0.4;
-
-    Object.assign(held, { pitch, calm: s.calm });
-    const simSpan = live ? dt : WARM_UP;
-    const simSteps = Math.ceil(simSpan / Q.step - 1e-6);
 
     const pixels = h;
     const detail = Math.sqrt((w * h) / 1500000 / Math.max(dist / 2.35, 0.3));
@@ -620,12 +530,14 @@ async function main() {
 
     frame.set(viewProj, 0);
     frame.set(mul(viewProj, mirrorY), 16);
-    frame.set(sunProj, 32);
-    frame.set(keyProj, 48);
+    frame.set(lightView(SUN_DIR, bodyX, bodyZ), 32);
+    frame.set(lightView(KEY_DIR, bodyX, bodyZ), 48);
     const tanHalf = Math.tan(fov / 2);
     frame.set([...eye, t, ...view.right, aspect, ...view.up, tanHalf, ...view.forward, (2 * tanHalf) / pixels], 64);
-    frame.set([s.shake, s.env, held.wet, held.front, held.rain, held.yaw, pitch, s.blink], 80);
-    frame.set([SHAKE_AT, SHAKE_SPAN, children, h, s.cycle, s.calm, Q.shells, simSpan, simSteps, live ? 0 : 1, ...(before ?? [held.yaw, pitch, s.calm])], 88);
+    frame.set([shake, env, wet, front, rain, blink, SHAKE_AT, SHAKE_SPAN, children, h, SHAKE_AT + spill, Q.shells, simSpan, simSteps, live ? 0 : 1, SHAKE_AT + spillEnd], 80);
+    frame.set([homeX, homeZ, cycle, 0, bodyX, bodyZ, heading, 0], 96);
+    frame.set(info.subarray(16, 20), 104);
+    frame.set(info.subarray(24, 40), 108);
     device.queue.writeBuffer(frameBuf, 0, frame);
     device.queue.writeBuffer(postBuf, 0, new Float32Array([1 / w, 1 / h, t % 10, 0.085]));
 
@@ -746,7 +658,7 @@ async function main() {
   const tick = (now) => {
     const dt = clamp((now - last) / 1000, 0, 0.05);
     last = now;
-    clock = (clock + dt) % (CYCLE * 400);
+    clock = (clock + dt) % 9600;
     render(clock, Math.max(dt, 1e-4));
     raf = document.hidden ? 0 : requestAnimationFrame(tick);
   };

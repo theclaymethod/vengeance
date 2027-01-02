@@ -1,0 +1,5 @@
+/// `dog_rig`: quadruped motion solver for the Wet Dog example. Builds to `dog_rig.wasm` with zero imports.
+Package {
+    name: "dog_rig"
+    ffi: Ffi { symbols: ["dog_rig_*"] }
+}

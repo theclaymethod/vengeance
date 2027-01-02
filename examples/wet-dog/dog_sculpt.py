@@ -314,3 +314,32 @@ def nose_sdf(pts):
     groove = cone(p, (0, 0.0005, 0.0150), (0, -0.0190, 0.0100), 0.0007, 0.0012)
     d = smax(d, -groove, 0.0030)
     return d
+
+
+# Joints in the space each part is authored in. Paired chains are the dog's left; `skeleton` mirrors them.
+SPINE_JOINTS = dict(pelvis=(0, 0.478, -0.235), spine_mid=(0, 0.484, -0.085), chest=(0, 0.478, 0.070), neck=(0, 0.520, 0.190))
+HEAD_JOINT, HEAD_TIP = np.array([0.0, 0.692, 0.262]), np.array([0.0, 0.720, 0.460])
+EAR_JOINTS = np.array([[0.070, 0.786, 0.384], [0.107, 0.733, 0.396], [0.108, 0.645, 0.402]])
+TAIL_JOINTS = np.array([[0.000, 0.572, -0.384], [0.016, 0.704, -0.427], [0.084, 0.741, -0.436], [0.128, 0.606, -0.408]])
+FORE_JOINTS = np.array([[0.070, 0.400, 0.205], [0.083, 0.300, 0.118], [0.086, 0.126, 0.138], [0.086, 0.024, 0.166], [0.086, 0.014, 0.204]])
+HIND_JOINTS = np.array([[0.060, 0.462, -0.252], [0.090, 0.291, -0.184], [0.091, 0.160, -0.350], [0.093, 0.024, -0.304], [0.093, 0.014, -0.266]])
+LEG_PARTS = {"fore": ("shoulder", "elbow", "wrist", "paw"), "hind": ("thigh", "stifle", "hock", "paw")}
+
+
+def skeleton():
+    """[(name, parent, head, tail)] in app space, parents first."""
+    spine = {k: from_build(np.array(v, float)) for k, v in SPINE_JOINTS.items()}
+    heads = [*spine.values(), HEAD_JOINT, HEAD_TIP]
+    names = [*spine, "head"]
+    bones = [(n, names[i - 1] if i else None, heads[i], heads[i + 1]) for i, n in enumerate(names)]
+    for side, s in (("L", 1), ("R", -1)):
+        ear = from_head(EAR_JOINTS) * [s, 1, 1]
+        bones += [(f"ear_{side}", "head", ear[0], ear[1]), (f"ear_{side}_tip", f"ear_{side}", ear[1], ear[2])]
+    tail = from_build(TAIL_JOINTS)
+    bones += [(f"tail_{i}", f"tail_{i - 1}" if i else "pelvis", tail[i], tail[i + 1]) for i in range(3)]
+    for end, joints, root in (("fore", FORE_JOINTS, "chest"), ("hind", HIND_JOINTS, "pelvis")):
+        for side, s in (("L", 1), ("R", -1)):
+            leg = from_build(joints * [s, 1, 1])
+            for i, part in enumerate(LEG_PARTS[end]):
+                bones.append((f"{end}_{part}_{side}", f"{end}_{LEG_PARTS[end][i - 1]}_{side}" if i else root, leg[i], leg[i + 1]))
+    return bones

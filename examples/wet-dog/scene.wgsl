@@ -10,19 +10,22 @@ struct Frame {
   up: vec3f, tanHalf: f32,
   forward: vec3f, pixel: f32,
   shake: f32, env: f32, wet: f32, front: f32,
-  rain: f32, yaw: f32, pitch: f32, blink: f32,
-  shakeStart: f32, shakeSpan: f32, children: f32, height: f32,
-  cycle: f32, calm: f32, shells: f32, simSpan: f32,
-  simSteps: f32, simReset: f32, yaw0: f32, pitch0: f32,
-  calm0: f32,
+  rain: f32, blink: f32, shakeStart: f32, shakeSpan: f32,
+  children: f32, height: f32, cycle: f32, shells: f32,
+  simSpan: f32, simSteps: f32, simReset: f32, spillEnd: f32,
+  home: vec2f, loop_: f32, pad0: f32,
+  body: vec4f,
+  spill: vec4f,
+  paws: array<vec4f, 4>,
 }
 
+// `off[k].xyz` is guide point k + 1 from the root. off[0].w holds four joint indices and off[1].w their weights.
 struct Lock {
   root: vec3f, radius: f32,
   normal: vec3f, span: f32,
   color: vec3f, ao: f32,
   curl: f32, wave: f32, phase: f32, u: f32,
-  ang: f32, twist: f32, head: f32, ear: f32,
+  ang: f32, spare: f32, head: f32, ear: f32,
   tail: f32, seed: f32, leader: f32, rank: f32,
   off: array<vec4f, 7>,
 }
@@ -36,10 +39,11 @@ struct Guide {
 // World-space pendulum chain of one lock: node positions and velocities. Node 0 is the follicle.
 struct Chain { p: array<vec4f, 8>, v: array<vec4f, 8> }
 
-// Everything that drives the skeleton at one instant.
-struct Beat { shake: f32, env: f32, time: f32, calm: f32, yaw: f32, pitch: f32, wet: f32, front: f32, ears: vec4f }
+// What the air and the water feel at one instant. `spot` is the dog's ground position and heading.
+struct Beat { env: f32, time: f32, calm: f32, spot: vec3f }
 
-struct Rig { u: f32, twist: f32, head: f32, ear: f32, tail: f32 }
+// A rigid motion as a unit dual quaternion.
+struct Motion { turn: vec4f, slide: vec4f }
 
 @group(0) @binding(0) var<uniform> W: array<vec4f, 962>;
 @group(0) @binding(1) var<uniform> F: Frame;
@@ -61,10 +65,11 @@ struct Rig { u: f32, twist: f32, head: f32, ear: f32, tail: f32 }
 @group(0) @binding(17) var slate: texture_2d<f32>;
 @group(0) @binding(18) var mirror: texture_2d<f32>;
 @group(0) @binding(19) var tile: sampler;
-@group(0) @binding(20) var<uniform> earSwing: array<vec4f, EAR_SAMPLES>;
+@group(0) @binding(20) var<storage, read> keys: array<vec4f>;
 @group(0) @binding(21) var<storage, read_write> chains: array<Chain>;
 @group(0) @binding(22) var<storage, read_write> tipsOut: array<vec4f>;
 @group(0) @binding(23) var<storage, read> tips: array<vec4f>;
+@group(0) @binding(24) var<storage, read> shakeKeys: array<vec4f>;
 
 const PI = 3.14159265;
 const TAU = 6.28318531;
@@ -76,6 +81,8 @@ const SKY_RGB = vec3f(0.77, 0.785, 0.82) * 1.12;
 const BOUNCE_RGB = vec3f(0.30, 0.27, 0.25) * 0.62;
 const BODY_HUB = 0.50;
 const HEAD_HUB = 0.715;
+const HEAD_BONE = 4u;
+const BREATH = 56u;
 const SILVER = vec3f(0.27, 0.275, 0.285);
 
 fn hash1(n: f32) -> f32 { return fract(sin(n * 12.9898) * 43758.5453); }
@@ -107,75 +114,61 @@ fn turn(p: vec2f, c: vec2f, a: f32) -> vec2f {
   return c + vec2f(k * q.x - s * q.y, s * q.x + k * q.y);
 }
 
-fn earsAt(cycle: f32) -> vec4f {
-  let x = (cycle - F.shakeStart) / EAR_SPAN * f32(EAR_SAMPLES - 1u);
-  if (x <= 0.0 || x >= f32(EAR_SAMPLES - 1u)) { return vec4f(0.0); }
-  let i = u32(x);
-  return mix(earSwing[i], earSwing[i + 1u], fract(x));
+/** Dual quaternion blend of up to four bones: volume holds through a twist, where blended matrices would pinch. */
+fn skin(joints: vec4u, weights: vec4f, key: u32) -> Motion {
+  let at = key * KEY + joints * 2u;
+  let lead = keys[at.x];
+  var m = Motion(lead * weights.x, keys[at.x + 1u] * weights.x);
+  for (var i = 1u; i < 4u; i++) {
+    if (weights[i] <= 0.0) { continue; }
+    let q = keys[at[i]];
+    let w = select(-weights[i], weights[i], dot(q, lead) >= 0.0);
+    m.turn += q * w;
+    m.slide += keys[at[i] + 1u] * w;
+  }
+  let k = 1.0 / length(m.turn);
+  return Motion(m.turn * k, m.slide * k);
 }
 
-fn now() -> Beat {
-  return Beat(F.shake, F.env, F.time, F.calm, F.yaw, F.pitch, F.wet, F.front, earsAt(F.cycle));
+/** The same blend inside the shake recorded at load, `x` keys in. */
+fn skinShake(joints: vec4u, weights: vec4f, x: f32) -> Motion {
+  let i = u32(min(x, SHAKE_KEYS - 1.0));
+  let f = x - f32(i);
+  var m = Motion(vec4f(0.0), vec4f(0.0));
+  let lead = shakeKeys[i * KEY + joints.x * 2u];
+  for (var k = 0u; k < 8u; k++) {
+    let at = (i + (k >> 2u)) * KEY + joints[k & 3u] * 2u;
+    let q = shakeKeys[at];
+    let w = weights[k & 3u] * select(1.0 - f, f, k > 3u) * select(-1.0, 1.0, dot(q, lead) >= 0.0);
+    m.turn += q * w;
+    m.slide += shakeKeys[at + 1u] * w;
+  }
+  let k = 1.0 / length(m.turn);
+  return Motion(m.turn * k, m.slide * k);
 }
 
-/** The beat `back` seconds ago. Gaze, calm and wetness move slowly enough to interpolate across one frame. */
-fn past(back: f32) -> Beat {
-  let c = F.cycle - back;
-  let phase = clamp((c - F.shakeStart) / F.shakeSpan, 0.0, 1.0);
-  let k = clamp(1.0 - back / max(F.simSpan, 1e-5), 0.0, 1.0);
-  return Beat(phase, shakeEnv(phase), F.time - back, mix(F.calm0, F.calm, k), mix(F.yaw0, F.yaw, k), mix(F.pitch0, F.pitch, k), F.wet, F.front, earsAt(c));
+fn turned(m: Motion, v: vec3f) -> vec3f {
+  return v + 2.0 * cross(m.turn.xyz, cross(m.turn.xyz, v) + m.turn.w * v);
 }
 
-fn shakeEnv(phase: f32) -> f32 {
-  return smoothstep(0.0, 0.12, phase) * (1.0 - smoothstep(0.62, 1.0, phase));
+fn moved(m: Motion, p: vec3f) -> vec3f {
+  return turned(m, p) + 2.0 * (m.turn.w * m.slide.xyz - m.slide.w * m.turn.xyz + cross(m.turn.xyz, m.slide.xyz));
 }
 
-fn spine(B: Beat, u: f32, lag: f32) -> f32 {
-  return B.env * sin(TAU * (SHAKES * B.shake - SPINE_WAVE * u) - lag);
+fn nowKey() -> u32 { return u32(F.simSteps); }
+
+fn skull() -> Motion { return skin(vec4u(HEAD_BONE), vec4f(1.0, 0.0, 0.0, 0.0), nowKey()); }
+
+/** Ribs widen with each breath. */
+fn inflate(p: vec3f, breath: f32) -> vec3f {
+  let ribs = smoothstep(0.35, 0.47, p.y) * (1.0 - smoothstep(0.62, 0.68, p.y)) * (1.0 - smoothstep(0.24, 0.38, abs(p.z + 0.05)));
+  return vec3f(p.x * (1.0 + breath * ribs), p.y, p.z);
 }
+
+fn breathAt(key: u32) -> f32 { return keys[key * KEY + BREATH].x; }
 
 fn wetAt(u: f32) -> f32 {
   return F.wet * smoothstep(-0.16, 0.16, u - F.front);
-}
-
-fn pose(rest: vec3f, r: Rig, B: Beat) -> vec3f {
-  var p = rest;
-  if (r.ear != 0.0) {
-    let side = sign(r.ear);
-    let e = abs(r.ear);
-    let swing = select(B.ears.zw, B.ears.xy, side > 0.0);
-    let bend = swing.x * smoothstep(0.0, 0.75, e) + swing.y * e * e + 0.018 * sin(B.time * 1.7 + side) * B.calm * e;
-    let q = turn(p.xy, vec2f(side * EAR_HINGE.x, EAR_HINGE.y), bend);
-    p = vec3f(q, p.z + 0.03 * e * swing.y * side);
-  }
-
-  let roll = HEAD_ROLL * spine(B, 0.10, 0.0) + B.calm * 0.13 * sin(B.time * 0.62 + 0.9);
-  var h = p;
-  h = vec3f(turn(h.xy, vec2f(0.0, HEAD_HUB), roll), h.z);
-  let yz = turn(h.yz, vec2f(0.662, 0.235), -B.pitch);
-  h = vec3f(h.x, yz);
-  let zx = turn(h.zx, vec2f(0.235, 0.0), B.yaw);
-  h = vec3f(zx.y, h.y, zx.x);
-  let carry = 0.30 * spine(B, 0.38, 0.0);
-  h += vec3f(-0.20 * sin(carry), -0.014 * B.env, 0.0);
-
-  // Loose skin slides further than the spine it hangs on; the paws stay planted.
-  let theta = BODY_TWIST * spine(B, r.u, 0.0) * mix(r.twist * r.twist, r.twist, r.head);
-  let breath = 1.0 + 0.011 * sin(B.time * 2.3) * smoothstep(0.35, 0.47, p.y) * (1.0 - smoothstep(0.24, 0.38, abs(p.z + 0.05)));
-  var b = vec3f(p.x * breath, p.y, p.z);
-  b = vec3f(turn(b.xy, vec2f(0.0, BODY_HUB), theta), b.z);
-  b.y -= 0.016 * B.env * r.twist;
-  if (r.tail > 0.0) {
-    let k = smoothstep(0.0, 1.0, r.tail) * 0.75 + 0.25 * r.tail;
-    let wag = 0.30 * B.calm * sin(B.time * 9.0 - 1.3 * r.tail) + 1.05 * spine(B, 1.0, 1.1 * r.tail);
-    let q = turn(b.xy, vec2f(0.0, TAIL_BASE.y), wag * k);
-    b = vec3f(q, b.z - 0.10 * k * abs(wag) - 0.05 * B.wet * smoothstep(0.7, 1.0, B.wet) * k * k);
-  }
-  return mix(b, h, r.head);
-}
-
-fn poseDir(rest: vec3f, n: vec3f, r: Rig, B: Beat) -> vec3f {
-  return normalize(pose(rest + n * 0.004, r, B) - pose(rest, r, B));
 }
 
 // ---------------------------------------------------------------- neural field
@@ -202,11 +195,14 @@ fn furField(u: f32, ang: f32) -> vec4f {
 
 // ---------------------------------------------------------------- coat
 
-fn restChain(L: Lock, B: Beat) -> Chain {
-  let r = Rig(L.u, L.twist, L.head, L.ear, L.tail);
+fn lockJoints(L: Lock) -> vec4u { return unpack4xU8(bitcast<u32>(L.off[0].w)); }
+fn lockWeights(L: Lock) -> vec4f { return unpack4x8unorm(bitcast<u32>(L.off[1].w)); }
+
+fn restChain(L: Lock, m: Motion, breath: f32) -> Chain {
+  let rest = inflate(L.root, breath);
   var c: Chain;
-  c.p[0] = vec4f(pose(L.root, r, B), 0.0);
-  for (var k = 0u; k < 7u; k++) { c.p[k + 1u] = vec4f(pose(L.root + L.off[k].xyz, r, B), 0.0); }
+  c.p[0] = vec4f(moved(m, rest), 0.0);
+  for (var k = 0u; k < 7u; k++) { c.p[k + 1u] = vec4f(moved(m, rest + L.off[k].xyz), 0.0); }
   return c;
 }
 
@@ -216,13 +212,13 @@ fn restChain(L: Lock, B: Beat) -> Chain {
  * centrifugal throw and overshoot all come out of the integration. Water adds mass, so a soaked lock is slower,
  * saggier and less damped than a dry one.
  */
-fn stepChain(c: ptr<function, Chain>, L: Lock, B: Beat, h: f32, wet: f32, field: vec4f) {
-  let r = Rig(L.u, L.twist, L.head, L.ear, L.tail);
-  let n = poseDir(L.root, L.normal, r, B);
-  let root = pose(L.root, r, B);
-  let hub = vec2f(0.0, mix(BODY_HUB, HEAD_HUB, L.head));
-  let arm = root.xy - hub;
-  let tangent = vec3f(-arm.y, arm.x, 0.0) / max(length(arm), 0.03);
+fn stepChain(c: ptr<function, Chain>, L: Lock, m: Motion, breath: f32, B: Beat, h: f32, wet: f32, field: vec4f) {
+  let n = turned(m, L.normal);
+  let root = moved(m, inflate(L.root, breath));
+  let ahead = vec3f(sin(B.spot.z), 0.0, cos(B.spot.z));
+  let hub = vec3f(B.spot.x, mix(BODY_HUB, HEAD_HUB, L.head), B.spot.y);
+  let arm = cross(ahead, root - hub);
+  let tangent = arm / max(length(arm), 0.03);
   let long = smoothstep(0.035, 0.085, L.span);
   let soft = sqrt(68.6 / (mix(1.5, 2.4, long) * max(L.span, 0.012)));
   let omega = soft * mix(3.0, 1.0, wet);
@@ -236,16 +232,14 @@ fn stepChain(c: ptr<function, Chain>, L: Lock, B: Beat, h: f32, wet: f32, field:
   let rootVel = (root - (*c).p[0].xyz) / h;
   (*c).p[0] = vec4f(root, 0.0);
   (*c).v[0] = vec4f(rootVel, 0.0);
-  var prevRest = L.root;
-  var prevPose = root;
+  var prevRest = vec3f(0.0);
   for (var k = 1u; k < 8u; k++) {
     let s = f32(k) / 7.0;
-    let rest = L.root + L.off[k - 1u].xyz;
-    let posed = pose(rest, r, B);
-    let seg = length(rest - prevRest) * (1.0 - 0.06 * wet);
-    var d = (posed - prevPose) / max(length(posed - prevPose), 1e-5);
+    let rest = L.off[k - 1u].xyz;
+    let groomed = rest - prevRest;
+    let seg = length(groomed) * (1.0 - 0.06 * wet);
+    var d = turned(m, groomed) / max(length(groomed), 1e-5);
     prevRest = rest;
-    prevPose = posed;
     d -= n * dot(d, n) * wet * (0.45 + 0.20 * s) * cling;
     d += n * ((1.0 - wet) * 0.16 + loft * 0.40 * s) - tangent * couple * 0.22 * s + breeze * s;
     let parent = (*c).p[k - 1u].xyz;
@@ -259,7 +253,7 @@ fn stepChain(c: ptr<function, Chain>, L: Lock, B: Beat, h: f32, wet: f32, field:
     v *= min(1.0, 14.0 / max(length(v), 1e-4));
     var q = old + v * h;
     // A soaked lock may lie nearly flat on the skin, never under it.
-    let high = dot(posed - root, n);
+    let high = dot(rest, L.normal);
     let floor_ = high * select(1.25, mix(0.80, 1.0 - 0.70 * cling, wet), high > 0.0);
     q += n * max(floor_ - dot(q - root, n), 0.0);
     q.y = max(q.y, 0.003);
@@ -276,18 +270,17 @@ fn swingLocks(@builtin(global_invocation_id) id: vec3u) {
   let L = locks[id.x];
   let wet = wetAt(L.u);
   let force = furField(L.u, L.ang);
-  let steps = u32(F.simSteps);
+  let steps = nowKey();
   let h = F.simSpan / F.simSteps;
+  let joints = lockJoints(L);
+  let weights = lockWeights(L);
   var c: Chain;
-  if (F.simReset > 0.5) {
-    c = restChain(L, past(F.simSpan));
-  } else {
-    c = chains[id.x];
-    let r = Rig(L.u, L.twist, L.head, L.ear, L.tail);
-    let jump = pose(L.root, r, past(F.simSpan)) - c.p[0].xyz;
-    for (var k = 0u; k < 8u; k++) { c.p[k] += vec4f(jump, 0.0); }
+  if (F.simReset > 0.5) { c = restChain(L, skin(joints, weights, 0u), breathAt(0u)); } else { c = chains[id.x]; }
+  for (var i = 1u; i <= steps; i++) {
+    let air = keys[i * KEY + BREATH];
+    let B = Beat(F.env, F.time - f32(steps - i) * h, air.y, F.body.xyz);
+    stepChain(&c, L, skin(joints, weights, i), air.x, B, h, wet, force);
   }
-  for (var i = 1u; i <= steps; i++) { stepChain(&c, L, past(f32(steps - i) * h), h, wet, force); }
   chains[id.x] = c;
 }
 
@@ -296,9 +289,10 @@ fn swingLocks(@builtin(global_invocation_id) id: vec3u) {
 fn recordTips(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= EMITTERS) { return; }
   let L = locks[id.x];
-  let r = Rig(L.u, L.twist, L.head, L.ear, L.tail);
+  let joints = lockJoints(L);
+  let weights = lockWeights(L);
   let h = F.shakeSpan / f32((TIP_SAMPLES - 1u) * TIP_STEPS);
-  var B = Beat(0.0, 0.0, 0.0, 0.0, 0.0, -0.10, 1.0, -0.35, vec4f(0.0));
+  var B = Beat(0.0, 0.0, 0.0, vec3f(0.0));
   var mate = id.x;
   var near = 0.0016;
   for (var i = 0u; i < EMITTERS; i++) {
@@ -307,8 +301,9 @@ fn recordTips(@builtin(global_invocation_id) id: vec3u) {
     let apart = dot(gap, gap);
     if (i != id.x && apart > 0.00003 && apart < near && sign(M.ear) == sign(L.ear)) { near = apart; mate = i; }
   }
-  var c = restChain(L, B);
-  for (var i = 0u; i < 360u; i++) { stepChain(&c, L, B, h, 1.0, vec4f(0.9, 0.5, 0.0, 0.0)); }
+  let braced = skinShake(joints, weights, 0.0);
+  var c = restChain(L, braced, 0.0);
+  for (var i = 0u; i < 360u; i++) { stepChain(&c, L, braced, 0.0, B, h, 1.0, vec4f(0.9, 0.5, 0.0, 0.0)); }
   for (var k = 0u; k < TIP_SAMPLES; k++) {
     let phase = f32(k) / f32(TIP_SAMPLES - 1u);
     let wet = smoothstep(-0.16, 0.16, L.u - mix(-0.35, 1.35, smoothstep(0.10, 1.12, phase)));
@@ -319,10 +314,8 @@ fn recordTips(@builtin(global_invocation_id) id: vec3u) {
     for (var i = 1u; i <= TIP_STEPS; i++) {
       let t = f32(k * TIP_STEPS + i) * h;
       let ph = min(t / F.shakeSpan, 1.0);
-      B.shake = ph;
-      B.env = shakeEnv(ph);
-      B.ears = earsAt(F.shakeStart + t);
-      stepChain(&c, L, B, h, wet, force);
+      B.env = smoothstep(0.0, 0.12, ph) * (1.0 - smoothstep(0.62, 1.0, ph));
+      stepChain(&c, L, skinShake(joints, weights, ph * SHAKE_KEYS), 0.0, B, h, wet, force);
     }
   }
 }
@@ -344,8 +337,7 @@ fn clumpLocks(@builtin(global_invocation_id) id: vec3u) {
     let shared_ = chains[lead].p[k].xyz + away * mix(1.0, 0.10, smoothstep(0.0, 0.62, s));
     g.p[k] = vec4f(mix(own, shared_, clump * smoothstep(0.0, 0.25, s) * mix(0.96, 0.72, smoothstep(0.0, 0.1, abs(L.ear)))), 0.0);
   }
-  let r = Rig(L.u, L.twist, L.head, L.ear, L.tail);
-  g.normal = vec4f(poseDir(L.root, L.normal, r, now()), wet);
+  g.normal = vec4f(turned(skin(lockJoints(L), lockWeights(L), nowKey()), L.normal), wet);
   let long = smoothstep(0.035, 0.085, L.span);
   let face = smoothstep(0.85, 1.0, L.head) * (1.0 - smoothstep(0.0, 0.02, abs(L.ear))) * smoothstep(0.0045, 0.0020, L.curl);
   g.tune = vec4f(L.curl, mix(mix(0.92, 0.74, long) + 0.45 * face, 0.16, max(clump, 0.9 * smoothstep(0.15, 0.85, wet))), mix(1.12, 0.80, wet), clump);
@@ -571,12 +563,13 @@ fn hairShadow(vi: u32, strand: u32, m: mat4x4f, dir: vec3f) -> vec4f {
 
 // ---------------------------------------------------------------- meshes
 
+// q.w is the spine coordinate and |n.w| how far the head carries the point.
 struct MeshIn {
   @location(0) q: vec4f,
   @location(1) n: vec4f,
   @location(2) uv: vec2f,
-  @location(3) w: vec4f,
-  @location(4) s: vec4f,
+  @location(3) joints: vec4u,
+  @location(4) weights: vec4f,
 }
 struct MeshOut {
   @builtin(position) clip: vec4f,
@@ -589,22 +582,16 @@ struct MeshOut {
   @location(6) shell: f32,
 }
 
-fn meshRig(v: MeshIn) -> Rig {
-  let e = v.w.z * 2.0 - 1.0;
-  return Rig(v.s.x, v.w.x, v.w.y, select(e, 0.0, abs(e) < 0.006), v.w.w);
-}
-
 fn meshAt(v: MeshIn, lift: f32) -> MeshOut {
   let rest = MESH_LO + v.q.xyz * (MESH_HI - MESH_LO) + v.n.xyz * lift;
-  let r = meshRig(v);
+  let m = skin(v.joints, v.weights, nowKey());
   var o: MeshOut;
-  let B = now();
-  o.world = pose(rest, r, B);
-  o.normal = poseDir(rest, v.n.xyz, r, B);
+  o.world = moved(m, inflate(rest, breathAt(nowKey())));
+  o.normal = turned(m, v.n.xyz);
   o.uv = v.uv;
   o.rest = rest;
   o.restNormal = v.n.xyz;
-  o.u = v.s.x;
+  o.u = v.q.w;
   return o;
 }
 
@@ -623,10 +610,10 @@ fn meshAt(v: MeshIn, lift: f32) -> MeshOut {
 
 @vertex fn shellVert(v: MeshIn, @builtin(instance_index) k: u32) -> MeshOut {
   let s = (f32(k) + 1.0) / F.shells;
-  let wet = wetAt(v.s.x);
+  let wet = wetAt(v.q.w);
   let rest = MESH_LO + v.q.xyz * (MESH_HI - MESH_LO);
   let eyeGap = min(length(vec3f(abs(rest.x), rest.yz) - EYE_POS) - 0.015, length(rest - NOSE_POS) - 0.031);
-  let depth = mix(0.0085, 0.0034, wet) * mix(1.0, 0.45, v.w.y) * smoothstep(0.0, 0.030, eyeGap) * smoothstep(0.0, 0.05, rest.y);
+  let depth = mix(0.0085, 0.0034, wet) * mix(1.0, 0.45, abs(v.n.w)) * smoothstep(0.0, 0.030, eyeGap) * smoothstep(0.0, 0.05, rest.y);
   var o = meshAt(v, s * depth);
   o.shell = select(s, 2.0, depth < 0.0008);
   o.clip = F.viewProj * vec4f(o.world, 1.0);
@@ -659,7 +646,7 @@ fn gardenSmooth(d: vec3f) -> vec3f {
 }
 
 fn gardenView(eye: vec3f, d: vec3f) -> vec3f {
-  let o = eye - vec3f(0.0, 0.62, 0.0);
+  let o = eye - vec3f(F.home.x * 0.7, 0.62, F.home.y * 0.7);
   let b = dot(o, d);
   let t = -b + sqrt(max(b * b - dot(o, o) + 49.0, 0.0));
   return gardenSmooth(normalize(o + d * t)) * 1.55;
@@ -793,8 +780,6 @@ fn bandMask(t: f32, a: f32, b: f32, w: f32) -> f32 {
   return smoothstep(a - w, a + w, t) * (1.0 - smoothstep(b - w, b + w, t));
 }
 
-const EYE_RIG = Rig(0.10, 1.0, 1.0, 0.0, 0.0);
-
 struct Socket { center: vec3f, out: vec3f, up: vec3f, fwd: vec3f }
 
 /** Rest-space frame of one eye opening: toward the temple, up, and out of the skull. */
@@ -826,15 +811,15 @@ fn lidPoint(ring: f32, az: f32, shut: f32) -> vec3f {
 @fragment fn eyeFrag(v: MeshOut) -> @location(0) vec4f {
   let side = sign(v.rest.x);
   let S = socket(side);
-  let B = now();
+  let head = skull();
   let n = normalize(v.normal);
-  let world = pose(S.center, EYE_RIG, B);
+  let world = moved(head, S.center);
   let view = normalize(F.eye - v.world);
   // The eyes hold the viewer's gaze within a soft range; the lids stay with the skull.
-  let ahead = poseDir(S.center, normalize(vec3f(0.07 * side, -0.01, 1.0)), EYE_RIG, B);
+  let ahead = turned(head, normalize(vec3f(0.07 * side, -0.01, 1.0)));
   let pull = normalize(F.eye - world) - ahead;
   let axis = normalize(ahead + pull * min(1.0, 0.34 / max(length(pull), 1e-4)) * 0.85 * (1.0 - F.env));
-  let upAxis = poseDir(S.center, S.up, EYE_RIG, B);
+  let upAxis = turned(head, S.up);
 
   let bent = refract(-view, n, 1.0 / 1.336);
   let rel = n * EYE_SIZE;
@@ -856,7 +841,7 @@ fn lidPoint(ring: f32, az: f32, shut: f32) -> vec3f {
   iris = mix(iris, select(vec3f(0.085, 0.036, 0.015), vec3f(0.150, 0.140, 0.115), pale), 0.65 * ruff);
   iris *= 1.0 - 0.90 * smoothstep(edge - 0.19, edge - 0.01, rad);
   iris *= smoothstep(pupil - 0.025, pupil + 0.025, rad);
-  let sclera = mix(vec3f(0.150, 0.118, 0.105), vec3f(0.130, 0.055, 0.046), smoothstep(0.35, 0.70, -dot(rel, poseDir(S.center, S.out, EYE_RIG, B)) / EYE_SIZE));
+  let sclera = mix(vec3f(0.150, 0.118, 0.105), vec3f(0.130, 0.055, 0.046), smoothstep(0.35, 0.70, -dot(rel, turned(head, S.out)) / EYE_SIZE));
   let base = mix(iris, sclera, smoothstep(edge - 0.01, edge + 0.05, rad));
 
   let local = v.rest - S.center;
@@ -879,7 +864,7 @@ fn lidPoint(ring: f32, az: f32, shut: f32) -> vec3f {
 
 @vertex fn lidVert(v: MeshIn) -> MeshOut {
   let S = socket(sign(v.q.x - 0.5));
-  let B = now();
+  let head = skull();
   let az = v.uv.y * TAU;
   let p = lidPoint(v.uv.x, az, F.blink);
   let du = lidPoint(min(v.uv.x + 0.04, 1.0), az, F.blink) - lidPoint(max(v.uv.x - 0.04, 0.0), az, F.blink);
@@ -887,8 +872,8 @@ fn lidPoint(ring: f32, az: f32, shut: f32) -> vec3f {
   let n = normalize(cross(du, dv));
   let rest = S.center + S.out * p.x + S.up * p.y + S.fwd * p.z;
   var o: MeshOut;
-  o.world = pose(rest, EYE_RIG, B);
-  o.normal = poseDir(rest, normalize(S.out * n.x + S.up * n.y + S.fwd * n.z), EYE_RIG, B);
+  o.world = moved(head, rest);
+  o.normal = turned(head, normalize(S.out * n.x + S.up * n.y + S.fwd * n.z));
   o.rest = rest;
   o.uv = v.uv;
   o.clip = F.viewProj * vec4f(o.world, 1.0);
@@ -960,11 +945,11 @@ fn terrace(p: vec3f, view: vec3f, dist: f32, screen: vec2f) -> vec3f {
   let albedo = tone * warm * mix(0.80, 0.42, film);
 
   var ao = 1.0;
-  for (var s = -1.0; s < 2.0; s += 2.0) {
-    ao *= 1.0 - 0.80 * paw(p.xz, vec2f(s * FRONT_PAW.x, FRONT_PAW.y - s * FRONT_PAW.z), 0.062);
-    ao *= 1.0 - 0.80 * paw(p.xz, vec2f(s * HIND_PAW.x, HIND_PAW.y - s * HIND_PAW.z), 0.062);
+  for (var i = 0u; i < 4u; i++) {
+    let print = turn(p.xz - F.paws[i].xz, vec2f(0.0), F.body.z);
+    ao *= 1.0 - 0.80 * paw(print, vec2f(0.0, 0.004), 0.062) * exp(-max(F.paws[i].y - 0.024, 0.0) * 30.0);
   }
-  let body = (p.xz + vec2f(0.0, 0.05)) / vec2f(0.24, 0.56);
+  let body = (turn(p.xz - F.body.xy, vec2f(0.0), F.body.z) + vec2f(0.0, 0.05)) / vec2f(0.24, 0.56);
   ao *= 1.0 - 0.50 * exp(-dot(body, body) * 1.1);
 
   let sun = softLit(sunMap, F.sunProj, p + vec3f(0.0, 0.004, 0.0), 42.0, 0.022);
@@ -997,7 +982,7 @@ fn terrace(p: vec3f, view: vec3f, dist: f32, screen: vec2f) -> vec3f {
   if (d.y > -0.004) { return vec4f(far, 1.0); }
   let dist = -F.eye.y / d.y;
   let p = F.eye + d * dist;
-  let r = length(p.xz);
+  let r = length(p.xz - F.home);
   let fade = smoothstep(1.7, 5.2, r);
   if (fade >= 1.0) { return vec4f(far, 1.0); }
   let screen = vec2f(v.ndc.x * 0.5 + 0.5, 0.5 - v.ndc.y * 0.5);
@@ -1008,7 +993,7 @@ fn terrace(p: vec3f, view: vec3f, dist: f32, screen: vec2f) -> vec3f {
 
 struct Tip { p: vec3f, v: vec3f, shed: f32 }
 
-/** Recorded tip of an emitter lock, turned with the gaze the head has now. */
+/** Recorded tip of an emitter lock, set down where the dog stood when it shook. */
 fn tipAt(e: u32, cycle: f32) -> Tip {
   let x = clamp((cycle - F.shakeStart) / F.shakeSpan, 0.0, 0.9999) * f32(TIP_SAMPLES - 1u);
   let i = (e * TIP_SAMPLES + u32(x)) * 2u;
@@ -1025,9 +1010,9 @@ fn tipAt(e: u32, cycle: f32) -> Tip {
   var p = a.xyz * (2.0 * f3 - 3.0 * f2 + 1.0) + b.xyz * (3.0 * f2 - 2.0 * f3) + va * dt * (f3 - 2.0 * f2 + f) + vb * dt * (f3 - f2);
   var v = mix(va, vb, f);
   v *= 5.5 / (5.5 + length(v));
-  let zx = turn(p.zx, vec2f(0.235, 0.0), F.yaw * a.w);
-  let vzx = turn(v.zx, vec2f(0.0), F.yaw * a.w);
-  p = vec3f(zx.y, p.y, zx.x);
+  let zx = turn(p.zx, vec2f(0.0), F.spill.z);
+  let vzx = turn(v.zx, vec2f(0.0), F.spill.z);
+  p = vec3f(zx.y + F.spill.x, p.y, zx.x + F.spill.y);
   v = vec3f(vzx.y, v.y, vzx.x);
   return Tip(p, v, mix(tips[i + 1u].x, tips[i + 3u].x, f));
 }
@@ -1059,16 +1044,19 @@ fn flingWater(@builtin(global_invocation_id) id: vec3u) {
     let fall = 6.4 + h3 * 1.6;
     let top = 2.1;
     let y = top - fract(h1 + F.time * fall / top) * top;
-    let p = vec3f((h0 - 0.5) * 3.4, y, (h2 - 0.5) * 3.4);
+    let p = vec3f((h0 - 0.5) * 3.4 + F.home.x, y, (h2 - 0.5) * 3.4 + F.home.y);
     at = vec4f(p, 0.00036 + 0.0005 * h4 * h4);
-    go = vec4f(vec3f(0.07, -1.0, 0.03) * fall, F.rain * (0.25 + 0.5 * h4) * smoothstep(0.24, 0.40, length(p.xz)) * step(h5, F.rain));
+    go = vec4f(vec3f(0.07, -1.0, 0.03) * fall, F.rain * (0.25 + 0.5 * h4) * smoothstep(0.24, 0.40, length(p.xz - F.body.xy)) * step(h5, F.rain));
   } else if (i < RAIN_DROPS + DRIPS) {
     // Soaked tendrils drip: a bead swells on the tip, then falls.
-    let T = tipAt(emitter, F.shakeStart);
     let beat = fract(h1 + F.time * (0.7 + 0.5 * h2));
     let age = max(beat - 0.45, 0.0) / (0.7 + 0.5 * h2);
-    let p = T.p - vec3f(0.0, 4.9 * age * age, 0.0);
-    let calmWet = F.wet * step(F.cycle, F.shakeStart + 0.04) * smoothstep(0.1, 0.3, F.rain) + F.wet * step(F.shakeStart + F.shakeSpan, F.cycle) * F.rain;
+    var p = chains[emitter].p[7].xyz;
+    if (age > 0.0) {
+      let before = dropsOut[i * 2u].xyz;
+      p = select(vec3f(before.x, before.y - 9.8 * age * F.simSpan, before.z), p - vec3f(0.0, 4.9 * age * age, 0.0), F.simReset > 0.5);
+    }
+    let calmWet = F.wet * smoothstep(0.1, 0.3, F.rain) * (1.0 - smoothstep(0.0, 0.3, F.env)) * step(F.front, 0.0);
     at = vec4f(p, (0.0010 + 0.0010 * h3) * smoothstep(0.0, 0.42, beat));
     go = vec4f(0.0, -9.8 * age, 0.0, calmWet * step(0.006, p.y) * 0.9);
   } else {
@@ -1081,7 +1069,7 @@ fn flingWater(@builtin(global_invocation_id) id: vec3u) {
     let born = F.shakeStart + F.shakeSpan * (0.05 + 0.80 * start) + select(order * 0.0016, 0.0, mist);
     let age = F.cycle - born;
     let life = select(0.18 + 0.50 * h2, 0.9 + 1.0 * h2, mist);
-    if (age > 0.0 && age < life) {
+    if (age > 0.0 && age < life && born < F.spillEnd) {
       let T = tipAt(source, born);
       let strength = letsGo(T);
       let speed = length(T.v);
@@ -1151,7 +1139,7 @@ struct DropOut {
   let dist = dot(view, F.forward);
   let mist = b.w < 0.0;
   let pixel = F.pixel * dist;
-  let blur = pixel * abs(dist - length(F.eye - vec3f(0.0, 0.43, 0.15))) * 0.6;
+  let blur = pixel * abs(dist - length(F.eye - vec3f(F.home.x, 0.43, F.home.y + 0.15))) * 0.6;
   let r = select(max(a.w + blur, pixel * 0.62), a.w, mist);
   let smear = select(vec2f(dot(b.xyz, F.right), dot(b.xyz, F.up)) * SHUTTER, vec2f(0.0), mist);
   let len = length(smear);
@@ -1247,7 +1235,7 @@ fn ligamentAt(e: u32, born: f32, middle: vec3f, h: vec4f) -> vec3f {
   let hold = select(0.003 + 0.012 * h2 * h2, 0.012 + 0.020 * h2, sheet);
   let life = select(0.05 + 0.13 * h3, 0.07 + 0.10 * h3, sheet);
   let age = F.cycle - born;
-  if (age <= 0.0 || age > life + hold) { return o; }
+  if (age <= 0.0 || age > life + hold || born > F.spillEnd) { return o; }
   let e = u32(h0 * f32(EMITTERS - 1u));
   let source = tipAt(e, born + hold * 0.5);
   if (letsGo(source) < 0.25 + 0.75 * h5) { return o; }
