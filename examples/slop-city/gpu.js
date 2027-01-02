@@ -10,6 +10,7 @@ import { createLens, flat, shots } from './lens.js'
 import { airborne, airborneBatches, fleetBatches, fleetTable, placeFleet, poseAirborne } from './fleet.js'
 import { growTrees, leafAtlas, visibleTrees } from './trees.js'
 import { W, H, nearSize } from './water.js'
+import { surfaceAt, surfaceSlope, TILE_Z, cityTileShift } from './surface.js'
 
 // The HDR lens and multisampled scene scale with pixel count, including on Retina.
 export function renderScale() {
@@ -59,6 +60,94 @@ function firstAhead(edges, z) {
   return low
 }
 
+// Subdivide long road, sidewalk, paving, and park slabs so per-vertex surfaceAt(x, z)
+// curves smoothly over San Francisco rolling hills without chord flattening.
+function subdivideTerrain(mesh) {
+  const data = new Float32Array(mesh.buffer, mesh.byteOffset, mesh.length)
+  const words = new Uint32Array(mesh.buffer, mesh.byteOffset, mesh.length)
+  const out = []
+  for (let i = 0; i < mesh.length; i += 8) {
+    const m = words[i + 6]
+    const w = data[i + 3], d = data[i + 5]
+    const isGround = m === 12 || m === 13 || m === 14 || m === 64 || m === 66
+    if (!isGround || (d <= 6.2 && w <= 8.2)) {
+      out.push(data[i], data[i + 1], data[i + 2], w, data[i + 4], d, m, words[i + 7])
+      continue
+    }
+    const nx = Math.max(1, Math.ceil(w / 8))
+    const nz = Math.max(1, Math.ceil(d / 6))
+    const sw = w / nx, sd = d / nz
+    const x0 = data[i] - w * 0.5 + sw * 0.5
+    const z0 = data[i + 2] - d * 0.5 + sd * 0.5
+    const y = data[i + 1], h = data[i + 4], seed = words[i + 7]
+    for (let ix = 0; ix < nx; ix++) {
+      for (let iz = 0; iz < nz; iz++) {
+        out.push(x0 + ix * sw, y, z0 + iz * sd, sw, h, sd, m, seed)
+      }
+    }
+  }
+  const f32 = new Float32Array(out)
+  const u32 = new Uint32Array(f32.buffer)
+  for (let i = 6; i < out.length; i += 8) {
+    u32[i] = out[i]
+    u32[i + 1] = out[i + 1]
+  }
+  return u32
+}
+
+// Draw sorted city/district boxes across the wrapped TILE_Z corridor.
+function drawWrappedBoxes(pass, vbuf, edges, minWorldZ, maxWorldZ, everything) {
+  if (!edges.length) return
+  pass.setVertexBuffer(0, vbuf)
+  if (everything || maxWorldZ - minWorldZ >= TILE_Z - 1) {
+    pass.drawIndexed(36, edges.length, 0, 0, 0)
+    return
+  }
+  const wrap = (z) => -528 + ((((z + 528) % TILE_Z) + TILE_Z) % TILE_Z)
+  const a = wrap(minWorldZ)
+  const b = wrap(maxWorldZ)
+  if (a <= b) {
+    const first = firstAhead(edges, a)
+    const last = firstAhead(edges, b)
+    if (first < last) pass.drawIndexed(36, last - first, 0, 0, first)
+  } else {
+    const first = firstAhead(edges, a)
+    if (first < edges.length) pass.drawIndexed(36, edges.length - first, 0, 0, first)
+    const last = firstAhead(edges, b)
+    if (last > 0) pass.drawIndexed(36, last, 0, 0, 0)
+  }
+}
+
+// Frustum-cull tiled trees using their wrapped world Z coordinate.
+function visibleTiledTrees(ranges, camera, refZ, reach = Infinity) {
+  const runs = []
+  const yaw = camera[4], sin = Math.sin(yaw), cos = Math.cos(yaw)
+  const slope = camera[3] / camera[5]
+  let start = null
+  for (let i = 0; i < ranges.length; i++) {
+    const tree = ranges[i]
+    let visible = false
+    if (i < ranges.length - 1) {
+      const tz = tree.z + cityTileShift(tree.z, refZ)
+      const dx = tree.x - camera[0]
+      const dz = tz - camera[2]
+      const depth = dx * sin + dz * cos
+      visible =
+        (camera[13] === 2 && camera[7] !== 2) ||
+        (camera[7] === 2
+          ? Math.abs(dx) < 75 && Math.abs(dz - 42) < 91
+          : depth > -9 && depth < reach &&
+            Math.abs(dx * cos - dz * sin) < Math.max(0, depth) * slope + 10 + 9 * slope)
+    }
+    if (visible && !start) start = tree
+    if (!visible && start) {
+      runs.push({ start, end: tree })
+      start = null
+    }
+  }
+  return runs
+}
+
 export async function renderer(canvas, device, pack, code, materials, signs, fields) {
   const [day, night, neon, noir] = fields
   const lighting = [day, day, day, night, day, neon, noir]
@@ -90,7 +179,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   }
   const skyline = [false, true].map(noir => district(forest.city, noir))
   const districts = skyline.map(blocks)
-  const city = blocks(forest.city)
+  const city = blocks(subdivideTerrain(forest.city))
   // One list per theme: the plain street, then the street under each district.
   const cards = [[], [skyline[0]], [skyline[1]]].map((extra) => upload(streetCards([forest.city, ...extra]), U.STORAGE))
   // Without its atlas a sign keeps its paint and shape but carries no words.
@@ -502,10 +591,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         ppass.setBindGroup(0, bg.storefronts[part - 1])
       }
       for (const { buffer: vbuf, edges } of meshes.map(m => m[part])) {
-        const first = firstAhead(edges, minZ)
-        const last = firstAhead(edges, maxZ)
-        ppass.setVertexBuffer(0, vbuf)
-        if (first < last) ppass.drawIndexed(36, last - first, 0, 0, first)
+        drawWrappedBoxes(ppass, vbuf, edges, minZ, maxZ, false)
       }
     }
     ppass.setPipeline(probeSky)
@@ -729,8 +815,22 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         a[36] + 2.4 * air * air, a[37] + .7 * air * air, a[38] + 52 * a[31], a[31], air, 0, 0, 0,
       ]))
     }
-    const strides = s.probe ? 0 : posePeople(gaits, s.time, swing ? swing.p[2] - 8 : s.z - 10)
-    if (strides) q.writeBuffer(walkers, 0, gaits, 0, strides * 12)
+    const refZ = swing ? swing.p[2] : s.z
+    const peopleSpan = 352
+    const eyeWorld = swing ? swing.p[2] - 8 : s.z - 10
+    const pShift = Math.floor((eyeWorld + 484) / peopleSpan) * peopleSpan
+    const strides = s.probe ? 0 : posePeople(gaits, s.time, eyeWorld - pShift)
+    if (strides) {
+      for (let k = 0; k < strides; k++) {
+        const b = k * 12
+        gaits[b + 2] += pShift
+        gaits[b + 6] += pShift
+        const h = surfaceAt(gaits[b], gaits[b + 2])
+        gaits[b + 1] += h
+        gaits[b + 5] += h
+      }
+      q.writeBuffer(walkers, 0, gaits, 0, strides * 12)
+    }
     let hero = 0
     let dst = 0
     for (const batch of batches) {
@@ -750,7 +850,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         if (batch.kind) stream[dst - 2] |= batch.kind << 8
       }
     }
-    poseAirborne(aloft, s.time)
+    poseAirborne(aloft, s.time, refZ)
     updateReflections()
     collapseGPU.uploadSim(collapseSim)
     q.writeBuffer(vehicles, 0, stream)
@@ -766,9 +866,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     // Runs in Drive mode only; Swing & Wingsuit skip probe updates cleanly.
     if (!swing && !s.probe) {
       const movedFar = Math.hypot(s.x - probeCenter[0], s.z - probeCenter[2]) > 20
+      const carHillY = surfaceAt(s.x, s.z)
       if (probeNeedsInit || probeWeather !== s.weather || movedFar) {
         probeCenter[0] = s.x
-        probeCenter[1] = 1.05
+        probeCenter[1] = carHillY + 1.05
         probeCenter[2] = s.z
         for (let f = 0; f < 6; f++) renderProbeFace(encoder, activeProbe, f, s, districtMesh)
         downsampleProbe(encoder, activeProbe)
@@ -779,7 +880,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         const writeProbe = 1 - activeProbe
         if (probeFace === 0) {
           probeCenter[0] = s.x
-          probeCenter[1] = 1.05
+          probeCenter[1] = carHillY + 1.05
           probeCenter[2] = s.z
         }
         const facesThisFrame = 1
@@ -842,7 +943,18 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       // same chase pose even after the parked car's speed has been zeroed.
       uniforms[2] -= .95 * drive
       uniforms[5] *= 1 - .055 * drive
+      const carGround = surfaceAt(s.x, s.z)
+      if (!swing && !s.probe) {
+        const camGround = surfaceAt(uniforms[0], uniforms[2])
+        const slope = surfaceSlope(s.x, s.z)
+        const baseEyeY = uniforms[1]
+        uniforms[1] = Math.max(camGround + 1.35, baseEyeY + camGround * 0.55 + carGround * 0.45)
+        const basePitch = staged ? uniforms[14] : Math.atan2(0.089, 0.996)
+        uniforms[14] = basePitch - Math.atan(slope.dz) * 0.72
+      }
       if (swing) {
+        uniforms[10] = swing.p[0]
+        uniforms[11] = swing.p[2]
         const [x, y, z] = swing.p
         const [trail, lift, zoom, roll] = motion ? swing.follow : [0, 0, 0, 0]
         const distance = (width < height ? 6.7 : 5.1) * (staged ? 1.32 : 1) + zoom * 0.64
@@ -874,13 +986,15 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         }
       }
       if (s.probe) {
-        uniforms.set([0, 1.4, s.probe.z, 1, s.probe.yaw, 1])
+        uniforms.set([0, surfaceAt(0, s.probe.z) + 1.4, s.probe.z, 1, s.probe.yaw, 1])
         uniforms.set([0, s.probe.z, 0, s.probe.up ? 2 : 1], 10)
       }
       if (!id && exposure) uniforms[13] = -1
-      if (!id && s.mode)
-        q.writeTexture({ texture: reactions }, s.water.near.texture(uniforms[0], uniforms[2]),
+      if (!id && s.mode) {
+        const wEyeZ = -488 + ((((uniforms[2] + 488) % 224) + 224) % 224)
+        q.writeTexture({ texture: reactions }, s.water.near.texture(uniforms[0], wEyeZ),
           { bytesPerRow: nearSize[0] * 2 }, nearSize)
+      }
       q.writeBuffer(uniform, 0, uniforms)
       const pass = encoder.beginRenderPass({
         label: ['main', 'wet mirror', 'shadow'][id],
@@ -903,10 +1017,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         },
       })
       if (id === 1 && !s.probe) {
-        // The road never rises above the horizon, so only draw the image below it.
+        // Hills can rise above the flat horizon, so allow generous headroom for uphill reflections.
         const lean = Math.abs(Math.tan(uniforms[15])) * uniforms[3]
         const horizon = 0.5 - 0.5 * (Math.tan(uniforms[14] || Math.atan2(0.089, 0.996)) * uniforms[5] + lean)
-        const top = Math.min(targets[3].height - 1, Math.max(0, Math.floor((horizon - 0.05) * targets[3].height)))
+        const top = Math.min(targets[3].height - 1, Math.max(0, Math.floor((horizon - 0.35) * targets[3].height)))
         pass.setScissorRect(0, top, targets[3].width, targets[3].height - top)
       }
       function use(k) {
@@ -918,23 +1032,22 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       // Probes look every way. An overcast sun behind the camera casts forward,
       // while the moon ahead throws every shadow back toward it.
       const everything = s.probe || (id === 2 && [1, 3, 4].includes(s.weather))
-      const passed = uniforms[2] - (id === 2 && districtMesh ? 50 : 4)
+      const passed = uniforms[2] - (id === 2 && districtMesh ? 50 : 12)
+      const farBound = refZ + 572
       const meshes = districtMesh ? [city, districtMesh] : [city]
-      const trimmed = districtMesh && !s.probe ? uniforms[2] + [150, 70, 90][id] : Infinity
+      const trimmed = districtMesh && !s.probe ? uniforms[2] + [150, 70, 90][id] : farBound
       for (const part of [0, 4, 1, 2]) {
         const shop = part === 1 || part === 2
         if (shop && storefronts.length) {
           pass.setPipeline(storefronts[part - 1])
           pass.setBindGroup(0, storefrontGroups[part - 1])
         }
+        const hi = part === 4 ? Math.min(trimmed, farBound) : farBound
         for (const { buffer, edges } of meshes.map((mesh) => mesh[part])) {
-          const first = everything ? 0 : firstAhead(edges, passed)
-          const last = part === 4 && trimmed < Infinity ? firstAhead(edges, trimmed) : edges.length
-          pass.setVertexBuffer(0, buffer)
-          if (first < last) pass.drawIndexed(36, last - first, 0, 0, first)
+          drawWrappedBoxes(pass, buffer, edges, passed, hi, everything)
         }
       }
-      const runs = visibleTrees(ranges, uniforms, districtMesh && !s.probe && !aerialView ? [170, 60][id] : Infinity)
+      const runs = visibleTiledTrees(ranges, uniforms, refZ, districtMesh && !s.probe && !aerialView ? [170, 60][id] : Infinity)
       use(pipelines.length - 3)
       pass.setVertexBuffer(0, branches)
       for (const { start, end } of runs) pass.draw(42, end.branch - start.branch, 0, start.branch)
@@ -950,11 +1063,13 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       const sr = Math.sin(uniforms[15]), cr = Math.cos(uniforms[15])
       const slope = uniforms[3] / uniforms[5]
       const margin = Math.hypot(1, slope)
+      const refY = surfaceAt(uniforms[10], uniforms[11])
       function inView(i) {
-        const x = proxies[i * 16], dz = proxies[i * 16 + 1] - uniforms[2]
+        const x = proxies[i * 16], vz = proxies[i * 16 + 1], dz = vz - uniforms[2]
         const reach = Math.max(4, proxies[i * 16 + 5] + 1.5)
         if (id === 2) return Math.abs(x) < 85 && Math.abs(dz - 42) < 110
-        const dx = x - uniforms[0], dy = (id === 1 ? -1 : 1) - uniforms[1]
+        const vh = surfaceAt(x, vz) + 1
+        const dx = x - uniforms[0], dy = (id === 1 ? 2 * refY - vh : vh) - uniforms[1]
         const z = dx * sin + dz * cos
         const depth = z * cp - dy * sp
         const side = (dx * cos - dz * sin) * cr - (dy * cp + z * sp) * sr

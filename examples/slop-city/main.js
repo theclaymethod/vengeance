@@ -5,14 +5,14 @@ import { Water, dt } from './water.js'
 import { extent } from './fleet.js'
 import { replan } from './urban.js'
 import { renderer, reflectionBytes, renderScale } from './gpu.js'
+import { surfaceAt, TILE_Z, TRAFFIC_SPAN_Z, cityTileShift } from './surface.js'
 const $ = (q) => document.querySelector(q)
 const modes = [...document.querySelectorAll('nav button')]
 const keys = new Set()
 const options = new URLSearchParams(location.search)
 const seed = options.get('seed')
 let playerSeed = /^\d+$/.test(seed) ? Number(seed) >>> 0 : 777
-const startZ = -468,
-  endZ = -286
+const startZ = -468
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 const ramp = (t) => Math.max(0, Math.min(3, t, 14 - t))
 function travel(t) {
@@ -48,13 +48,15 @@ class Drive {
   }
   tires(x, z, v, cross = false, reach = 1.43) {
     if (!this.mode || !v || Math.abs(x) > 10) return
+    const wz = -488 + ((((z + 488) % 224) + 224) % 224)
     for (const side of [-0.88, 0.88])
       for (const along of [-reach, reach])
-        this.water.tire(x + (cross ? along : side), z + (cross ? side : along), v, cross)
+        this.water.tire(x + (cross ? along : side), wz + (cross ? side : along), v, cross)
   }
   traffic() {
     const a = this.instances,
       src = this.data
+    const refZ = this.swing ? this.swing.p[2] : this.z
     for (let i = 0; i < src.length; i += 8) {
       const dir = src[i + 3],
         kind = src[i + 5],
@@ -63,7 +65,8 @@ class Drive {
       const distance = travel(t) + 88 * Math.floor(this.time / 28)
       const d = kind ? distance * (cross ? 108 / 88 : 1) : 0
       const x = (a[i] = src[i] + (cross ? dir * d : 0))
-      const z = (a[i + 2] = src[i + 2] + (cross ? 0 : dir * d))
+      const rawZ = src[i + 2] + (cross ? 0 : dir * d)
+      const z = (a[i + 2] = rawZ + Math.round((refZ + 120 - rawZ) / TRAFFIC_SPAN_Z) * TRAFFIC_SPAN_Z)
       a[i + 3] = cross ? (dir * Math.PI) / 2 : dir === 1 ? 0 : Math.PI
       a[i + 4] = src[i + 4]
       a[i + 5] = d / 0.344
@@ -131,10 +134,22 @@ class Drive {
     const interval = this.swing ? dt / 2 : dt
     this.time = ++this.tick * interval
     if (this.swing) {
+      this.syncWalls?.(this.swing.p[2])
       this.swing.step(dt / 2, keys, this.instances)
+      const groundY = surfaceAt(this.swing.p[0], this.swing.p[2]) + 1.0
+      if (this.swing.p[1] < groundY) {
+        this.swing.p[1] = groundY
+        if (this.swing.v[1] < 0) {
+          this.swing.v[2] += clamp((-this.swing.v[1] - 6) * 0.3, 0, 6)
+          this.swing.v[1] = 0
+        }
+        if ((this.swing.auto || keys.has('Space')) && !keys.has('ArrowDown') && this.swing.phase !== 'flight') {
+          this.swing.v[1] = 10
+        }
+      }
       this.traffic()
       if (this.tick % 2 === 0) this.water.advance()
-      this.finished = this.swing.p[2] >= endZ
+      this.finished = false
     } else {
       const prevSpeed = this.speed
       const prevYaw = this.yaw
@@ -142,7 +157,8 @@ class Drive {
       this.brake = keys.has('ArrowDown')
       const gas = this.auto || keys.has('ArrowUp')
       const steer = this.auto ? 0.16 * Math.sin(this.time * 1.95) : axis('ArrowRight', 'ArrowLeft')
-      const depth = this.water.a.h[this.water.index(this.x, this.z)] || 0
+      const wz = -488 + ((((this.z + 488) % 224) + 224) % 224)
+      const depth = this.water.a.h[this.water.index(this.x, wz)] || 0
       const acceleration = this.brake ? -10 : gas ? 5 : -2.2
       // Replay uses cruise control for matched poses. Manual throttle feels water drag.
       this.speed = clamp(
@@ -176,7 +192,7 @@ class Drive {
         }
       }
       this.x = x
-      this.z = Math.min(z, endZ)
+      this.z = z
       // 4-term High Pass chase-camera state: slip heading, longitudinal jerk spring,
       // lateral-G sway/roll, and speed + acceleration FOV breathing.
       const cam = this.cam
@@ -205,8 +221,7 @@ class Drive {
       this.traffic()
       this.tires(this.x, this.z, this.speed)
       this.water.advance()
-      this.finished = this.z >= endZ
-      if (this.finished) this.speed = 0
+      this.finished = false
     }
     this.onStep?.(interval)
   }
@@ -225,14 +240,20 @@ class Drive {
     const add = (x, y, z, r) => {
       if (this.n < 16384) this.spray.set([x, y, z, r], 4 * this.n++)
     }
-    for (const d of this.water.drops) add(d.x - ago * d.vx, d.y - ago * d.vy, d.z - ago * d.vz, 0.016 + 0.009 * d.y)
+    const baseZ = this.swing?.p[2] ?? this.z
+    const baseX = this.swing?.p[0] ?? this.x
+    const baseY = this.swing?.p[1] ?? surfaceAt(baseX, baseZ)
+    for (const d of this.water.drops) {
+      const dz = d.z + Math.round((baseZ - d.z) / 224) * 224
+      add(d.x - ago * d.vx, d.y - ago * d.vy, dz - ago * d.vz, 0.016 + 0.009 * d.y)
+    }
     if (this.mode === 1)
       for (let i = 0; i < 6200; i++) {
         const h = (i * 0.61803399 + this.time * (.78 + .38 * ((i * .75487766) % 1))) % 1
         add(
-          (this.swing?.p[0] ?? this.x) + ((i * 17.732155) % 30) - 15 + 2.3 * h,
-          (this.swing?.p[1] ?? 0) + 19 * (1 - h) - (this.swing ? 6 : 0),
-          (this.swing?.p[2] ?? this.z) - 6 + ((i * 13.758) % 37),
+          baseX + ((i * 17.732155) % 30) - 15 + 2.3 * h,
+          baseY + 19 * (1 - h) - (this.swing ? 6 : 0),
+          baseZ - 6 + ((i * 13.758) % 37),
           -1,
         )
       }
@@ -298,7 +319,22 @@ async function run() {
   const autoCollapse = options.has('collapse')
   let collapseQueued = false
   const swingModule = await WebAssembly.compile(motion)
-  const walls = facades(pack)
+  const baseWalls = facades(pack)
+  const walls = baseWalls.map((w) => ({ ...w }))
+  function syncWalls(refZ) {
+    for (let i = 0; i < baseWalls.length; i++) {
+      const b = baseWalls[i]
+      const w = walls[i]
+      const midZ = (b.start + b.end) * 0.5
+      const shift = cityTileShift(midZ, refZ)
+      const lift = surfaceAt(b.x, midZ + shift)
+      w.start = b.start + shift
+      w.end = b.end + shift
+      w.base = b.base + lift
+      w.top = b.top + lift
+    }
+  }
+  syncWalls(startZ)
   let s,
     last = 0,
     debt = 0
@@ -328,7 +364,10 @@ async function run() {
   function swingMode(active) {
     keys.clear()
     const Rig = active === 'wing' ? Wingsuit : Swing
+    if (active) syncWalls(s.z)
     s.swing = active ? new Rig(s, walls, swingModule) : null
+    if (active === 'swing') s.swing.p[1] = surfaceAt(s.x, s.z) + 2.8
+    s.syncWalls = syncWalls
     s.tick = Math.round(s.time / (active ? dt / 2 : dt))
     if (active) {
       s.speed = 0
@@ -370,17 +409,22 @@ async function run() {
     controls()
     const flying = s.swing?.phase === 'flight'
     gas.textContent = !s.swing ? 'Gas' : flying && !s.swing.air ? 'Jump' : 'Web'
+    const formatDist = (m) => (m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m')
     if (s.swing) {
+      const ground = surfaceAt(s.swing.p[0], s.swing.p[2])
+      const dist = Math.max(0, s.swing.p[2] - startZ)
       $('output').value = Math.round(Math.hypot(...s.swing.v) * 3.6) + ' km/h'
-      $('#distance').textContent = s.finished
-        ? 'Finish'
-        : flying ? Math.round(s.swing.p[1]) + ' m up' : Math.ceil(endZ - s.swing.p[2]) + ' m left'
+      $('#distance').textContent = flying
+        ? Math.max(0, Math.round(s.swing.p[1] - ground)) + ' m AGL · ' + formatDist(dist)
+        : 'Elev +' + Math.round(ground) + ' m · ' + formatDist(dist)
       action.textContent = 'Replay'
       return
     }
+    const elev = Math.round(surfaceAt(s.x, s.z))
+    const dist = Math.max(0, s.z - startZ)
     $('output').value = Math.round(s.speed * 3.6) + ' km/h'
-    $('#distance').textContent = s.finished ? 'Finish' : Math.ceil(endZ - s.z) + ' m left'
-    action.textContent = s.auto && !s.finished ? 'Drive' : 'Replay'
+    $('#distance').textContent = `Elev ${elev >= 0 ? '+' : ''}${elev} m · ${formatDist(dist)}`
+    action.textContent = s.auto ? 'Drive' : 'Replay'
   }
   const manual = () => {
     if (s.finished) reset(s.weather, false)

@@ -66,11 +66,11 @@ export function district(city, noir) {
       for (let j = 0; j < 4; j++)
         box(side * (148 + j * 13), 62 + (j % 2) * 24, -420 + j * 118, 34, 124 + (j % 2) * 48, 46, 40, 19 + j * 3)
     }
-    // West of the avenue a split monolith. East of it a stepped ziggurat, low
-    // enough to leave the moon its own piece of sky.
+    // West of the avenue a split monolith. East of it a stepped ziggurat, set
+    // back onto the east hillside so the open-world avenue stays unobstructed.
     box(-94, 165, 262, 110, 330, 64, 40, 7)
     box(-41, 128, 262, 3, 256, 50, 38, 11)
-    ziggurat(158, 330, 150, 7, 27, 3)
+    ziggurat(220, 330, 110, 7, 27, 3)
     ziggurat(-250, 120, 105, 6, 30, 5)
     const [x, z] = [60, -176]
     box(x, 32, z + 5, 46, 64, 9, 38, 23)

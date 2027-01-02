@@ -2,6 +2,7 @@
 // that drive.wgsl expands in its vertex stage, so there is no mesh to ship.
 // Road vehicles take over car slots and keep that car's lane, timing and signals.
 import { sign } from './signage.js'
+import { surfaceAt, TILE_Z, cityTileShift } from './surface.js'
 
 const PAINT = 0, GLASS = 1, TRIM = 2, HEAD = 3, TAIL = 4, CABIN = 5, ROUTE = 6, CARGO = 7, METAL = 8, MARKER = 9, STRIP = 10, WHEEL = 20
 const codes = new Uint32Array(1), bits = new Float32Array(codes.buffer)
@@ -119,7 +120,7 @@ const trains = viaduct.junctions.length * carriages
 export const airborne = trains + cruisers.length
 
 // Rows use the car stream layout: position, heading, unused, wheel turn, state, livery.
-export function poseAirborne(out, time) {
+export function poseAirborne(out, time, refZ = -352) {
   const words = new Uint32Array(out.buffer, out.byteOffset, out.length)
   let n = 0
   const put = (x, y, z, yaw, kind, code) => {
@@ -127,15 +128,19 @@ export function poseAirborne(out, time) {
     words[n * 8 + 6] = (names.indexOf(kind) + 1) << 8
     words[n++ * 8 + 7] = code
   }
-  viaduct.junctions.forEach((z, line) => {
+  viaduct.junctions.forEach((baseZ, line) => {
+    const z = baseZ + cityTileShift(baseZ, refZ)
     const dir = line % 2 ? -1 : 1
     const head = ((time * pace + (line ? 96 : 172)) % loop) - loop / 2
-    for (let k = 0; k < carriages; k++)
-      put(dir * (head - k * 16.1), viaduct.rail, z, (dir * Math.PI) / 2, 'carriage', sign('terminal', line ? 'slate' : 'enamel', 'amber', 'painted'))
+    for (let k = 0; k < carriages; k++) {
+      const x = dir * (head - k * 16.1)
+      put(x, viaduct.rail + surfaceAt(0, z), z, (dir * Math.PI) / 2, 'carriage', sign('terminal', line ? 'slate' : 'enamel', 'amber', 'painted'))
+    }
   })
   cruisers.forEach(([x, y, dir, speed, phase], k) => {
-    const z = -500 + dir * (((time * speed + phase) % 420) - (dir < 0 ? 420 : 0))
-    put(x + Math.sin(time * 0.5 + k) * 0.8, y + Math.sin(time * 0.7 + k * 2), z, dir > 0 ? 0 : Math.PI, 'spinner', sign('sky', k % 2 ? 'black' : 'slate', 'teal', 'painted'))
+    const z = refZ - 140 + (((dir * (time * speed + phase) + 140) % 420) + 420) % 420
+    const cx = x + Math.sin(time * 0.5 + k) * 0.8
+    put(cx, y + surfaceAt(cx, z) + Math.sin(time * 0.7 + k * 2), z, dir > 0 ? 0 : Math.PI, 'spinner', sign('sky', k % 2 ? 'black' : 'slate', 'teal', 'painted'))
   })
 }
 

@@ -3,6 +3,8 @@
 // - Loads & bakes Relic Mode 2 dust.int8.bin (2,088 B) + occlusion.int8.bin (1,104 B) = 3,192 B
 // - Picks a prominent hero tower ahead along the avenue, steps 120 Hz physics, and uploads GPU buffers.
 
+import { surfaceAt, cityTileShift } from '../surface.js'
+
 export const DUST_BYTES = 2088
 export const OCCLUSION_BYTES = 1104
 
@@ -57,23 +59,27 @@ export function findHeroTowers(cityMesh) {
 
 export function pickHeroTower(towers, camZ) {
   // Prefer a prominent street-facing hero tower right along the avenue curb (45..95 m ahead)
-  // so all 4 debris scales (slabs, Voronoi panels, splinters, 32x32 talus) + base-surge are unobstructed!
+  // across the endless tiled SF city, anchored cleanly to surfaceAt(x, z).
   let best = null
   let bestScore = -Infinity
   for (const t of towers) {
-    const dz = t.z - camZ
+    const wz = t.z + cityTileShift(t.z, camZ)
+    const dz = wz - camZ
     if (dz < 36 || dz > 115) continue
     const curbDist = Math.max(0, Math.abs(t.x) - t.w * 0.5)
     const idealDist = Math.abs(dz - 64)
     const score = t.h * 1.65 - curbDist * 2.8 - idealDist * 0.45
     if (score > bestScore) {
       bestScore = score
-      best = t
+      best = { ...t, z: wz, base: Math.max(0.2, t.base) + surfaceAt(t.x, wz) }
     }
   }
-  return best || towers.find(t => t.z > camZ + 22) || towers[0] || {
+  if (best) return best
+  const fallback = towers[0] || {
     x: -21.6, base: 0.2, z: -403.8, w: 16.0, h: 32.5, d: 7.5, seed: 42,
   }
+  const wz = fallback.z + cityTileShift(fallback.z, camZ)
+  return { ...fallback, z: wz, base: Math.max(0.2, fallback.base) + surfaceAt(fallback.x, wz) }
 }
 
 export class CollapseSim {
