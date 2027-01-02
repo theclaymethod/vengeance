@@ -1,4 +1,5 @@
-import { createRenderer, loadAssets, bufferSize, MAX_CAPSULES, BASIN_STEP } from './render.js';
+import { createRenderer, loadAssets, bufferSize, MAX_CAPSULES } from './render.js';
+import { mobileRenderScale } from '../../web/mobile-perf.js';
 
 const canvas = document.querySelector('canvas');
 const output = document.querySelector('output');
@@ -7,13 +8,15 @@ const actionButtons = [...document.querySelectorAll('button[data-action]')];
 
 const params = new URLSearchParams(location.search);
 const isFixed = params.has('fixed');
+const PHONE_SCALE = { maxMobilePixels: 220000, mobileDprMin: 0.75, mobileDprMax: 0.75 };
+const phone = !isFixed && mobileRenderScale(window, PHONE_SCALE).isMobile;
 
 const HERO = [-36, 26, 66];
 const YAW = 0.284;
 const AHEAD = [Math.sin(YAW), Math.cos(YAW)];
 const ASIDE = [AHEAD[1], -AHEAD[0]];
 const SUN = (() => { const y = 0.215, r = Math.sqrt(1 - y * y), a = 0.262; return [Math.sin(a) * r, y, Math.cos(a) * r]; })();
-const SPRAY = 5200;
+const SPRAY = phone ? 2600 : 5200;
 // Metres ahead of, beside (positive is screen left) and above the warrior's boots.
 const fromHero = (ahead, aside, up) => [HERO[0] + AHEAD[0] * ahead + ASIDE[0] * aside, HERO[1] + up, HERO[2] + AHEAD[1] * ahead + ASIDE[1] * aside];
 
@@ -196,24 +199,26 @@ async function init() {
   const { exports: warrior } = await WebAssembly.instantiate(module);
   const page = warrior.memory.grow(1) * 65536;
   const capsules = new Float32Array(warrior.memory.buffer, page, MAX_CAPSULES * 12);
-  const renderer = await createRenderer(device, ctx, format, assets, HERO, YAW);
+  const renderer = await createRenderer(device, ctx, format, assets, HERO, YAW, phone);
   const uniforms = new Float32Array(15 * 4);
   let basinStep = -1;
   renderer.restartBasin();
 
   // Seeking replays the solve from rest, so a fixed frame is always the same water. Live play never resets it.
   function stepBasin(tSec, roaring) {
-    const target = Math.floor(basinClock(tSec) / BASIN_STEP);
+    const target = Math.floor(basinClock(tSec) / renderer.basinStep);
     if (isFixed && target < basinStep) { renderer.restartBasin(); basinStep = -1; }
     if (!isFixed && (target < basinStep || target > basinStep + 8)) basinStep = target - 2;
     const ages = [];
-    for (let i = basinStep + 1; i <= target; i++) ages.push(basinAge(i * BASIN_STEP));
+    for (let i = basinStep + 1; i <= target; i++) ages.push(basinAge(i * renderer.basinStep));
     if (ages.length) renderer.advanceBasin(ages, roaring);
     basinStep = target;
   }
 
   function resize() {
-    const [w, h] = bufferSize(canvas.clientWidth, canvas.clientHeight, isFixed ? 1 : window.devicePixelRatio || 1);
+    let w, h;
+    if (phone) ({ width: w, height: h } = mobileRenderScale(window, { ...PHONE_SCALE, canvas }));
+    else [w, h] = bufferSize(canvas.clientWidth, canvas.clientHeight, isFixed ? 1 : window.devicePixelRatio || 1);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     renderer.resize(w, h);
   }

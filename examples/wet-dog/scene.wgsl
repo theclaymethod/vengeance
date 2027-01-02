@@ -531,8 +531,8 @@ fn ribbon(vi: u32, stride: u32, strand: u32, m: mat4x4f, eye: vec3f, widen: f32,
   let dist = length(view);
   let across = normalize(cross(b - a + vec3f(0.0, 0.0, 1e-7), view));
   let wet = guides[strand % LOCKS].normal.w;
-  let want = 0.00021 * widen * mix(1.0, 1.35, wet) * (1.0 - 0.72 * s * s);
-  let least = pixel * dist * 0.27;
+  let want = 0.00021 * STRAND_WIDTH * widen * mix(1.0, 1.35, wet) * (1.0 - 0.72 * s * s);
+  let least = pixel * dist * STRAND_FLOOR;
   let w = max(want, least);
   var o: HairOut;
   o.clip = m * vec4f(here.xyz + across * (f32(vi & 1u) * 2.0 - 1.0) * w, 1.0);

@@ -1,4 +1,5 @@
 import { lookAt, mul, orthographic, perspective } from './math.js';
+import { mobileRenderScale } from '../../web/mobile-perf.js';
 
 const canvas = document.querySelector('canvas');
 const statusEl = document.querySelector('output');
@@ -7,6 +8,8 @@ const shakeBtn = document.querySelector('#shake');
 const soakBtn = document.querySelector('#soak');
 const query = new URLSearchParams(location.search);
 const fixedMode = query.has('fixed');
+const PHONE_SCALE = { maxMobilePixels: 550000, mobileDprMin: 1.3, mobileDprMax: 1.3 };
+const mobile = !fixedMode && mobileRenderScale(window, PHONE_SCALE).isMobile;
 
 const WEIGHT_BYTES = 3848;
 const CYCLE = 9.0;
@@ -44,6 +47,17 @@ const SHEETS = 3200;
 const LIGAMENT_POINTS = 14;
 const SHELLS = 5;
 
+const Q = mobile
+  ? {
+      points: 7, coarsePoints: 4, shells: 3, children: 8, shadowChildren: 4, mirrorChildren: 2, samples: 1, shadowSize: 512, strandFloor: 0.5, strandWidth: 1.15,
+      drops: 32000, rain: 2600, mist: 450, ligaments: 4000, sheets: 1600, step: 1 / 120, alternate: true,
+    }
+  : {
+      points: POINTS, coarsePoints: COARSE_POINTS, shells: SHELLS, children: CHILDREN, shadowChildren: SHADOW_CHILDREN, mirrorChildren: MIRROR_CHILDREN, samples: 4, shadowSize: SHADOW_SIZE,
+      strandFloor: 0.27, strandWidth: 1, drops: DROPS, rain: RAIN_DROPS, mist: MIST_DROPS, ligaments: LIGAMENTS, sheets: SHEETS,
+      step: STEP, alternate: false,
+    };
+
 const MESH_LO = [-0.195, -0.012, -0.66];
 const MESH_HI = [0.195, 0.96, 0.6];
 const HEAD_SCALE = 1.17;
@@ -80,15 +94,15 @@ const vec = (v) => `vec${v.length}f(${v.map(num).join(', ')})`;
 function shaderConstants(locks) {
   return `
 const LOCKS = ${locks}u;
-const POINTS = ${POINTS}u;
+const POINTS = ${Q.points}u;
 const CHILDREN = ${num(CHILDREN)};
 const FIELD_U = ${FIELD_U}u;
 const FIELD_A = ${FIELD_A}u;
-const DROPS = ${DROPS}u;
-const RAIN_DROPS = ${RAIN_DROPS}u;
-const MIST_DROPS = ${MIST_DROPS}u;
+const DROPS = ${Q.drops}u;
+const RAIN_DROPS = ${Q.rain}u;
+const MIST_DROPS = ${Q.mist}u;
 const DRIPS = ${DRIPS}u;
-const SHEETS = ${SHEETS}u;
+const SHEETS = ${Q.sheets}u;
 const LIGAMENT_POINTS = ${LIGAMENT_POINTS}u;
 const EMITTERS = ${EMITTERS}u;
 const TIP_SAMPLES = ${TIP_SAMPLES}u;
@@ -101,7 +115,9 @@ const HEAD_ROLL = ${num(HEAD_ROLL)};
 const BODY_TWIST = ${num(BODY_TWIST)};
 const SHUTTER = 0.0105;
 const LID_HALF = 0.76;
-const SHADOW_SIZE = ${num(SHADOW_SIZE)};
+const SHADOW_SIZE = ${num(Q.shadowSize)};
+const STRAND_FLOOR = ${num(Q.strandFloor)};
+const STRAND_WIDTH = ${num(Q.strandWidth)};
 const SHADOW_SPAN = ${num(SHADOW_SPAN)};
 const SHADOW_RANGE = ${num(SHADOW_RANGE)};
 const TONE_RANGE = 8.0;
@@ -325,7 +341,7 @@ async function main() {
 
   const mesh = decodeMesh(meshBytes);
   const locks = decodeLocks(lockBytes);
-  const strands = locks.count * CHILDREN;
+  const strands = locks.count * Q.children;
 
   const compile = async (label, code) => {
     const module = device.createShaderModule({ label, code });
@@ -354,9 +370,9 @@ async function main() {
   const frameBuf = make(416, B.UNIFORM);
   const lockBuf = make(locks.data.byteLength, B.STORAGE, locks.data);
   const guideBuf = make(locks.count * 160, B.STORAGE);
-  const pointBuf = make(strands * POINTS * 16, B.STORAGE);
+  const pointBuf = make(strands * Q.points * 16, B.STORAGE);
   const fieldBuf = make(FIELD_U * FIELD_A * 16, B.STORAGE);
-  const dropBuf = make(DROPS * 32, B.STORAGE);
+  const dropBuf = make(Q.drops * 32, B.STORAGE);
   const chainBuf = make(locks.count * 256, B.STORAGE);
   const tipBuf = make(EMITTERS * TIP_SAMPLES * 32, B.STORAGE);
   const earBuf = make(EAR_SAMPLES * 16, B.UNIFORM, swingEars());
@@ -401,7 +417,7 @@ async function main() {
   };
   const [gardenView, coatView, flowView, slateView] = bitmaps.map(texture);
 
-  const shadowTarget = () => device.createTexture({ size: [SHADOW_SIZE, SHADOW_SIZE], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING }).createView();
+  const shadowTarget = () => device.createTexture({ size: [Q.shadowSize, Q.shadowSize], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING }).createView();
   const sunView = shadowTarget();
   const keyView = shadowTarget();
 
@@ -439,7 +455,7 @@ async function main() {
         format: 'depth32float', depthWriteEnabled: o.write ?? true, depthCompare: o.compare ?? 'less',
         depthBias: o.bias ?? 0, depthBiasSlopeScale: o.bias ? 1.5 : 0,
       },
-      multisample: { count: o.samples ?? 4, alphaToCoverageEnabled: o.coverage ?? false },
+      multisample: { count: o.samples ?? Q.samples, alphaToCoverageEnabled: o.coverage ?? false },
     });
     return { pipeline, group: slots && bind(pipeline, slots), slots };
   };
@@ -477,10 +493,16 @@ async function main() {
 
   let size = null;
   function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const scale = Math.min(1, Math.sqrt(2400000 / (canvas.clientWidth * canvas.clientHeight * dpr * dpr)));
-    const w = Math.max(2, Math.round(canvas.clientWidth * dpr * scale));
-    const h = Math.max(2, Math.round(canvas.clientHeight * dpr * scale));
+    let w;
+    let h;
+    if (mobile) {
+      ({ width: w, height: h } = mobileRenderScale(window, { ...PHONE_SCALE, canvas }));
+    } else {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const scale = Math.min(1, Math.sqrt(2400000 / (canvas.clientWidth * canvas.clientHeight * dpr * dpr)));
+      w = Math.max(2, Math.round(canvas.clientWidth * dpr * scale));
+      h = Math.max(2, Math.round(canvas.clientHeight * dpr * scale));
+    }
     if (size?.w === w && size.h === h) return;
     size?.textures.forEach((t) => t.destroy());
     canvas.width = w;
@@ -502,8 +524,8 @@ async function main() {
       entries: [{ binding: 0, resource: view }, { binding: 1, resource: clampSampler }, ...more],
     });
     size = {
-      w, h, textures, mirror, color, chain,
-      ms: target(w, h, HDR, 4), depth: target(w, h, 'depth32float', 4), mirrorDepth: target(mw, mh, 'depth32float', 1),
+      w, h, textures, mirror, color, chain, mirrorStale: true,
+      ms: Q.samples > 1 ? target(w, h, HDR, Q.samples) : null, depth: target(w, h, 'depth32float', Q.samples), mirrorDepth: target(mw, mh, 'depth32float', 1),
       terrace: bind(P.terrace.pipeline, [1, 11, 12, 13, 14, 17, 18, 19]),
       down: chain.map((_, k) => postBind(downPipe, k ? chain[k - 1] : color)),
       up: chain.slice(1).map((v) => postBind(upPipe, v)),
@@ -559,6 +581,7 @@ async function main() {
 
   const frame = new Float32Array(104);
   let recorded = false;
+  let frames = 0;
   function render(t, dt) {
     resize();
     const { w, h } = size;
@@ -589,11 +612,11 @@ async function main() {
 
     Object.assign(held, { pitch, calm: s.calm });
     const simSpan = live ? dt : WARM_UP;
-    const simSteps = Math.ceil(simSpan / STEP - 1e-6);
+    const simSteps = Math.ceil(simSpan / Q.step - 1e-6);
 
     const pixels = h;
     const detail = Math.sqrt((w * h) / 1500000 / Math.max(dist / 2.35, 0.3));
-    const children = clamp(Math.round(19 * detail), 9, CHILDREN);
+    const children = mobile ? Q.children : clamp(Math.round(19 * detail), 9, CHILDREN);
 
     frame.set(viewProj, 0);
     frame.set(mul(viewProj, mirrorY), 16);
@@ -602,7 +625,7 @@ async function main() {
     const tanHalf = Math.tan(fov / 2);
     frame.set([...eye, t, ...view.right, aspect, ...view.up, tanHalf, ...view.forward, (2 * tanHalf) / pixels], 64);
     frame.set([s.shake, s.env, held.wet, held.front, held.rain, held.yaw, pitch, s.blink], 80);
-    frame.set([SHAKE_AT, SHAKE_SPAN, children, h, s.cycle, s.calm, SHELLS, simSpan, simSteps, live ? 0 : 1, ...(before ?? [held.yaw, pitch, s.calm])], 88);
+    frame.set([SHAKE_AT, SHAKE_SPAN, children, h, s.cycle, s.calm, Q.shells, simSpan, simSteps, live ? 0 : 1, ...(before ?? [held.yaw, pitch, s.calm])], 88);
     device.queue.writeBuffer(frameBuf, 0, frame);
     device.queue.writeBuffer(postBuf, 0, new Float32Array([1 / w, 1 / h, t % 10, 0.085]));
 
@@ -620,7 +643,7 @@ async function main() {
     run(sim, P.swingLocks, locks.count);
     run(sim, P.clumpLocks, locks.count);
     run(sim, P.growStrands, grown);
-    run(sim, P.flingWater, DROPS);
+    run(sim, P.flingWater, Q.drops);
     sim.end();
 
     const part = (pass, job, names, instances = 1, first = 0) => {
@@ -633,32 +656,42 @@ async function main() {
         pass.drawIndexed(count, instances, from, base, first);
       }
     };
-    const hair = (pass, job, n, points = COARSE_POINTS) => {
+    const hair = (pass, job, n, points = Q.coarsePoints) => {
       pass.setPipeline(job.pipeline);
       pass.setBindGroup(0, job.group);
       pass.draw(points * 2, locks.count * n);
     };
-    for (const [viewTo, solid, fur] of [[sunView, P.meshSun, P.hairSun], [keyView, P.meshKey, P.hairKey]]) {
+    const turn = frames++;
+    const drawShadows = !Q.alternate || turn === 0 || turn % 2 === 0;
+    const drawMirror = !Q.alternate || size.mirrorStale || turn % 2 === 1;
+    size.mirrorStale = false;
+    const shadowPasses = drawShadows ? [[sunView, P.meshSun, P.hairSun], [keyView, P.meshKey, P.hairKey]] : [];
+    for (const [viewTo, solid, fur] of shadowPasses) {
       const pass = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: viewTo, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       part(pass, solid, ['body', 'nose', 'cloth']);
-      hair(pass, fur, Math.min(SHADOW_CHILDREN, children));
+      hair(pass, fur, Math.min(Q.shadowChildren, children));
       pass.end();
     }
     const light = enc.beginComputePass();
     run(light, P.shadeStrands, grown);
     light.end();
 
-    const reflect = enc.beginRenderPass({
-      colorAttachments: [{ view: size.mirror, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
-      depthStencilAttachment: { view: size.mirrorDepth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
-    });
-    part(reflect, P.skinMirror, ['body']);
-    part(reflect, P.clothMirror, ['cloth']);
-    hair(reflect, P.hairMirror, MIRROR_CHILDREN);
-    reflect.end();
+    if (drawMirror) {
+      const reflect = enc.beginRenderPass({
+        colorAttachments: [{ view: size.mirror, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: size.mirrorDepth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+      });
+      part(reflect, P.skinMirror, ['body']);
+      part(reflect, P.clothMirror, ['cloth']);
+      hair(reflect, P.hairMirror, Q.mirrorChildren);
+      reflect.end();
+    }
 
     const main = enc.beginRenderPass({
-      colorAttachments: [{ view: size.ms, resolveTarget: size.color, clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: 'discard' }],
+      colorAttachments: [{
+        view: size.ms ?? size.color, resolveTarget: size.ms ? size.color : undefined,
+        clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: size.ms ? 'discard' : 'store',
+      }],
       depthStencilAttachment: { view: size.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
     });
     main.setPipeline(P.terrace.pipeline);
@@ -669,14 +702,14 @@ async function main() {
     part(main, P.eye, ['eyeR', 'eyeL']);
     part(main, P.lid, ['lidR', 'lidL']);
     part(main, P.cloth, ['cloth']);
-    hair(main, P.hair, children, POINTS);
-    part(main, P.shell, ['body'], SHELLS);
+    hair(main, P.hair, children, Q.points);
+    part(main, P.shell, ['body'], Q.shells);
     main.setPipeline(P.ligaments.pipeline);
     main.setBindGroup(0, P.ligaments.group);
-    main.draw(LIGAMENT_POINTS * 2, LIGAMENTS);
+    main.draw(LIGAMENT_POINTS * 2, Q.ligaments);
     main.setPipeline(P.drops.pipeline);
     main.setBindGroup(0, P.drops.group);
-    main.draw(4, DROPS);
+    main.draw(4, Q.drops);
     main.end();
 
     const blit = (view, pipe, group, loadOp = 'clear') => {
