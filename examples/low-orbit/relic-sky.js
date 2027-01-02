@@ -224,11 +224,13 @@ void main(){
 }
 `;
 
-export const kernel = (width) => {
+export const kernel = (width, useF16 = true) => {
   const Q = width / 4;
+  const f16Header = useF16
+    ? 'enable f16;\nalias H = f16;\nalias V4 = vec4h;\nalias M4 = mat4x4h;\n'
+    : 'alias H = f32;\nalias V4 = vec4f;\nalias M4 = mat4x4f;\n';
   return `
-enable f16;
-struct Model { scales: vec4f, mean: array<vec4f, 4>, spread: array<vec4f, 4>, gain: vec4f, words: array<vec4u, ${Math.ceil((width * (width + 22)) / 16)}> };
+${f16Header}struct Model { scales: vec4f, mean: array<vec4f, 4>, spread: array<vec4f, 4>, gain: vec4f, words: array<vec4u, ${Math.ceil((width * (width + 22)) / 16)}> };
 @group(0) @binding(0) var<uniform> model: Model;
 @group(0) @binding(1) var<storage, read> features: array<vec4f>;
 @group(0) @binding(2) var target_: texture_storage_2d<rgba16float, write>;
@@ -237,8 +239,8 @@ const MIX = ${width * 4}u;
 const GAIN = ${width * 4 + (width * width) / 4}u;
 const SHIFT = ${width * 4 + (width * width) / 4 + Q}u;
 const HEAD = ${width * 4 + (width * width) / 4 + 2 * Q}u;
-fn d(i: u32) -> vec4h { return vec4h(unpack4x8unorm(model.words[i >> 2u][i & 3u]) * 255.0 - 128.0); }
-fn block(i: u32) -> mat4x4h { return mat4x4h(d(i), d(i + Q), d(i + 2u * Q), d(i + 3u * Q)); }
+fn d(i: u32) -> V4 { return V4(unpack4x8unorm(model.words[i >> 2u][i & 3u]) * 255.0 - 128.0); }
+fn block(i: u32) -> M4 { return M4(d(i), d(i + Q), d(i + 2u * Q), d(i + 3u * Q)); }
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let size = textureDimensions(target_);
@@ -249,32 +251,32 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(target_, id.xy, cheap);
     return;
   }
-  let x0 = vec4h((cheap - model.mean[0]) / model.spread[0]);
-  let x1 = vec4h((features[row + 1u] - model.mean[1]) / model.spread[1]);
-  let x2 = vec4h((features[row + 2u] - model.mean[2]) / model.spread[2]);
-  let x3 = vec4h((features[row + 3u] - model.mean[3]) / model.spread[3]);
-  var h: array<vec4h, ${Q}>;
+  let x0 = V4((cheap - model.mean[0]) / model.spread[0]);
+  let x1 = V4((features[row + 1u] - model.mean[1]) / model.spread[1]);
+  let x2 = V4((features[row + 2u] - model.mean[2]) / model.spread[2]);
+  let x3 = V4((features[row + 3u] - model.mean[3]) / model.spread[3]);
+  var h: array<V4, ${Q}>;
   for (var r = 0u; r < Q; r++) {
-    var v = vec4h(0.0h);
+    var v = V4(H(0.0));
     for (var n = 0u; n < 4u; n++) {
       let i = (r * 4u + n) * 4u;
       v[n] = dot(d(i), x0) + dot(d(i + 1u), x1) + dot(d(i + 2u), x2) + dot(d(i + 3u), x3);
     }
-    v *= f16(model.scales.x);
-    h[r] = max(v, v * 0.1h);
+    v *= H(model.scales.x);
+    h[r] = max(v, v * H(0.1));
   }
   for (var step = 0u; step < 2u; step++) {
-    var next: array<vec4h, ${Q}>;
+    var next: array<V4, ${Q}>;
     for (var r = 0u; r < Q; r++) {
-      var v = vec4h(0.0h);
+      var v = V4(H(0.0));
       let first = MIX + r * 4u * Q;
       for (var c = 0u; c < Q; c++) { v += h[c] * block(first + c); }
-      v = v * f16(model.scales.y) * (1.0h + d(GAIN + r) * f16(model.scales.z)) + d(SHIFT + r) * f16(model.scales.z);
-      next[r] = max(v, v * 0.1h);
+      v = v * H(model.scales.y) * (H(1.0) + d(GAIN + r) * H(model.scales.z)) + d(SHIFT + r) * H(model.scales.z);
+      next[r] = max(v, v * H(0.1));
     }
     h = next;
   }
-  var o = vec4h(0.0h);
+  var o = V4(H(0.0));
   for (var c = 0u; c < Q; c++) { o += h[c] * block(HEAD + c); }
   let y = cheap + vec4f(o) * model.scales.w * model.gain;
   textureStore(target_, id.xy, vec4f(clamp(y.x, 0.0, 1.0), max(y.yzw, vec3f(0.0))));
@@ -403,13 +405,14 @@ export function createSky(shim) {
   const state = { mode: 'off', mood: 'night', weights: new Map(), gain: [1, 1], request: null, rows: null };
 
   const kernels = new Map();
+  const useF16 = device.features.has('shader-f16');
   let scratch;
   const model = (name) => {
     const key = state.mood === 'night' ? name : name + ':' + state.mood;
     let entry = kernels.get(name);
     if (!entry) {
       const width = Number(name.slice(3));
-      const module = device.createShaderModule({ code: kernel(width), label: name });
+      const module = device.createShaderModule({ code: kernel(width, useF16), label: name });
       const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' }, label: name });
       entry = { pipeline, buffers: new Map(), words: Math.ceil((width * (width + 22)) / 16) * 4 };
       kernels.set(name, entry);
