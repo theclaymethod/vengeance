@@ -50,8 +50,10 @@ function sunViewProj(sun) {
   return m;
 }
 
-export async function createRenderer({ device, format, neuralWgsl, weightBuffer, sources, world, sunDir, timestamps }) {
+export async function createRenderer({ device, format, neuralWgsl, weightBuffer, sources, world, sunDir, timestamps, isMobile = false }) {
   const B = GPUBufferUsage, T = GPUTextureUsage, S = GPUShaderStage;
+  const msaa = isMobile ? 1 : 4;
+  const shadowSize = isMobile ? 2048 : SHADOW;
 
   const compile = async (label, code) => {
     const module = device.createShaderModule({ label, code });
@@ -60,10 +62,11 @@ export async function createRenderer({ device, format, neuralWgsl, weightBuffer,
     if (bad.length) throw new Error(`${label}: ${bad.map((m) => `L${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`);
     return module;
   };
+  const postSource = msaa === 1 ? sources.post.replace('texture_depth_multisampled_2d', 'texture_depth_2d') : sources.post;
   const [bake, scene, post] = await Promise.all([
     compile('bake', `${neuralWgsl}\n\n${sources.bake}`),
     compile('scene', sources.scene),
-    compile('post', sources.post),
+    compile('post', postSource),
   ]);
 
   const upload = (data, usage) => {
@@ -75,7 +78,26 @@ export async function createRenderer({ device, format, neuralWgsl, weightBuffer,
   const terrain = geo(world.terrain);
   const tubes = geo(world.tubes);
   const falls = geo(world.falls);
-  const plants = world.plants.map((p) => ({ ...geo(p.mesh), inst: upload(p.inst, B.VERTEX), count: p.count, casters: p.casters, reflect: p.reflect }));
+  const thinInstances = (p) => {
+    if (!isMobile) return p;
+    const step = p.name === 'moss' ? 6
+      : (p.name === 'shrubA' || p.name === 'shrubB' || p.name === 'shrubFar' || p.name === 'canopyFar' || p.name === 'heart') ? 5
+      : (p.name === 'fernA' || p.name === 'fernB' || p.name === 'fernFar' || p.name === 'canopyA' || p.name === 'canopyB' || p.name === 'nest') ? 4
+      : (p.name === 'bamboo' || p.name === 'fallen') ? 2 : 1;
+    if (step <= 1 || p.count <= step) return p;
+    const kept = [];
+    let casters = 0;
+    for (let i = 0; i < p.count; i += step) {
+      for (let k = 0; k < 12; k++) kept.push(p.inst[i * 12 + k]);
+      if (i < p.casters) casters++;
+    }
+    return { ...p, inst: new Float32Array(kept), count: kept.length / 12, casters };
+  };
+  const reflKeep = new Set(['canopyA', 'canopyB', 'canopyFar', 'palm', 'bamboo', 'stone0', 'stone1', 'stone2', 'stone3']);
+  const plants = world.plants.map(thinInstances).map((p) => ({
+    ...geo(p.mesh), inst: upload(p.inst, B.VERTEX), count: p.count, casters: p.casters,
+    reflect: isMobile ? (p.reflect && reflKeep.has(p.name)) : p.reflect,
+  }));
 
   const linRepeat = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat', maxAnisotropy: 8 });
   const linClamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
@@ -88,7 +110,7 @@ export async function createRenderer({ device, format, neuralWgsl, weightBuffer,
   const bounce = tex3(world.volume.dims, HDR);
   const density = device.createTexture({ size: world.volume.dims, dimension: '3d', format: 'r8unorm', usage: T.TEXTURE_BINDING | T.COPY_DST });
   device.queue.writeTexture({ texture: density }, world.volume.packed, { bytesPerRow: world.volume.dims[0], rowsPerImage: world.volume.dims[1] }, world.volume.dims);
-  const shadow = device.createTexture({ size: [SHADOW, SHADOW], format: DEPTH, usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
+  const shadow = device.createTexture({ size: [shadowSize, shadowSize], format: DEPTH, usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
   const MOSS = 1024, MIPS = 11;
   const moss = device.createTexture({ size: [MOSS, MOSS], mipLevelCount: MIPS, format: 'rgba8unorm', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
 
@@ -124,10 +146,10 @@ export async function createRenderer({ device, format, neuralWgsl, weightBuffer,
   const shadowLayout = device.createPipelineLayout({ bindGroupLayouts: [shadowBGL] });
   const over = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
 
-  const draw = (name, buffers, count, { layout = sceneLayout, blend, write = true } = {}) => device.createRenderPipelineAsync({
+  const draw = (name, buffers, count, { layout = sceneLayout, blend, write = true, mirror = 0 } = {}) => device.createRenderPipelineAsync({
     label: name, layout,
     vertex: { module: scene, entryPoint: `${name}VS`, buffers },
-    fragment: { module: scene, entryPoint: `${name}FS`, constants: name === 'water' ? {} : { MIRROR: count === 1 ? 1 : 0 }, targets: [{ format: HDR, blend }] },
+    fragment: { module: scene, entryPoint: `${name}FS`, constants: name === 'water' ? {} : { MIRROR: mirror }, targets: [{ format: HDR, blend }] },
     primitive: { topology: 'triangle-list' },
     multisample: { count },
     depthStencil: { format: DEPTH, depthCompare: 'greater', depthWriteEnabled: write },
@@ -137,30 +159,32 @@ export async function createRenderer({ device, format, neuralWgsl, weightBuffer,
     primitive: { topology: 'triangle-list' },
     depthStencil: { format: DEPTH, depthCompare: 'less', depthWriteEnabled: true, depthBias: 2, depthBiasSlopeScale: 1.5 },
   });
-  const full = (name, targets) => device.createRenderPipelineAsync({
+  const full = (name, targets, constants = {}) => device.createRenderPipelineAsync({
     label: name, layout: 'auto', vertex: { module: post, entryPoint: 'quadVS' },
-    fragment: { module: post, entryPoint: name, targets: targets.map((f) => ({ format: f })) },
+    fragment: { module: post, entryPoint: name, constants, targets: targets.map((f) => ({ format: f })) },
   });
   const comp = (entryPoint) => device.createComputePipelineAsync({ label: entryPoint, layout: 'auto', compute: { module: bake, entryPoint } });
 
   const passes = {};
   const set = async (key, p) => { passes[key] = await p; };
   await Promise.all([
-    ...[4, 1].flatMap((n) => [
-      set(`rock${n}`, draw('rock', rockBuf, n)),
-      set(`wood${n}`, draw('wood', woodBuf, n)),
-      set(`plant${n}`, draw('plant', plantBuf, n)),
-      set(`fall${n}`, draw('fall', fallBuf, n, { blend: over, write: false })),
-    ]),
-    set('water', draw('water', [], 4, { layout: waterLayout, blend: over })),
+    set('rockMain', draw('rock', rockBuf, msaa, { mirror: 0 })),
+    set('woodMain', draw('wood', woodBuf, msaa, { mirror: 0 })),
+    set('plantMain', draw('plant', plantBuf, msaa, { mirror: 0 })),
+    set('fallMain', draw('fall', fallBuf, msaa, { blend: over, write: false, mirror: 0 })),
+    set('rockRefl', draw('rock', rockBuf, 1, { mirror: 1 })),
+    set('woodRefl', draw('wood', woodBuf, 1, { mirror: 1 })),
+    set('plantRefl', draw('plant', plantBuf, 1, { mirror: 1 })),
+    set('fallRefl', draw('fall', fallBuf, 1, { blend: over, write: false, mirror: 1 })),
+    set('water', draw('water', [], msaa, { layout: waterLayout, blend: over })),
     set('rockShadow', cast('rockShadow', rockBuf)),
     set('woodShadow', cast('rockShadow', woodBuf.map((b) => ({ ...b, attributes: b.attributes.slice(0, 1) })))),
     set('plantShadow', cast('plantShadow', plantBuf)),
-    set('half', full('halfFS', [HDR, 'rgba16float'])),
+    set('half', full('halfFS', [HDR, 'rgba16float'], isMobile ? { FOG_STEPS: 10, AO_STEPS: 4 } : {})),
     set('down', full('downFS', [HDR])),
-    set('blurX', full('blurX', [HDR])),
-    set('blurY', full('blurY', [HDR])),
-    set('final', full('finalFS', [format])),
+    set('blurX', full('blurX', [HDR], isMobile ? { BLUR_RAD: 3 } : {})),
+    set('blurY', full('blurY', [HDR], isMobile ? { BLUR_RAD: 3 } : {})),
+    set('final', full('finalFS', [format], isMobile ? { UP_LO: 0, UP_HI: 1 } : {})),
     set('bakeNeural', comp('bakeNeural')),
     set('bakeNoise', comp('bakeNoise')),
     set('bakeSky', comp('bakeSky')),
@@ -265,12 +289,13 @@ export async function createRenderer({ device, format, neuralWgsl, weightBuffer,
       return t.createView();
     };
     const hw = Math.ceil(w / 2), hh = Math.ceil(h / 2), qw = Math.ceil(w / 4), qh = Math.ceil(h / 4);
-    R = { w, h, all };
-    R.msaa = target(w, h, HDR, 4, T.RENDER_ATTACHMENT);
-    R.depth = target(w, h, DEPTH, 4);
+    const rw = isMobile ? Math.ceil(w / 3) : hw, rh = isMobile ? Math.ceil(h / 3) : hh;
+    R = { w, h, rw, rh, all };
+    R.msaa = msaa > 1 ? target(w, h, HDR, msaa, T.RENDER_ATTACHMENT) : null;
+    R.depth = target(w, h, DEPTH, msaa);
     R.hdr = target(w, h, HDR);
-    R.refl = target(hw, hh, HDR);
-    R.reflDepth = target(hw, hh, DEPTH, 1, T.RENDER_ATTACHMENT);
+    R.refl = target(rw, rh, HDR);
+    R.reflDepth = target(rw, rh, DEPTH, 1, T.RENDER_ATTACHMENT);
     R.fog = target(hw, hh, HDR);
     R.ao = target(hw, hh, 'rgba16float');
     R.b0 = target(qw, qh, HDR);
@@ -295,52 +320,64 @@ export async function createRenderer({ device, format, neuralWgsl, weightBuffer,
     busy: false,
   } : null;
 
-  const drawScene = (pass, n, bg, refl) => {
+  const drawScene = (pass, kind, bg, refl) => {
     pass.setBindGroup(0, bg);
-    pass.setPipeline(passes[`plant${n}`]);
+    pass.setPipeline(passes[`plant${kind}`]);
     for (const g of plants) if (!refl || g.reflect) {
       pass.setVertexBuffer(0, g.v); pass.setVertexBuffer(1, g.inst); pass.setIndexBuffer(g.i, 'uint32'); pass.drawIndexed(g.n, g.count);
     }
-    pass.setPipeline(passes[`wood${n}`]);
+    pass.setPipeline(passes[`wood${kind}`]);
     pass.setVertexBuffer(0, tubes.v); pass.setIndexBuffer(tubes.i, 'uint32'); pass.drawIndexed(tubes.n);
-    pass.setPipeline(passes[`rock${n}`]);
+    pass.setPipeline(passes[`rock${kind}`]);
     pass.setVertexBuffer(0, terrain.v); pass.setIndexBuffer(terrain.i, 'uint32'); pass.drawIndexed(terrain.n);
   };
-  const drawFalls = (pass, n) => {
-    pass.setPipeline(passes[`fall${n}`]);
+  const drawFalls = (pass, kind) => {
+    pass.setPipeline(passes[`fall${kind}`]);
     pass.setVertexBuffer(0, falls.v); pass.setIndexBuffer(falls.i, 'uint32'); pass.drawIndexed(falls.n);
   };
 
+  let frameIdx = 0;
   return {
     setNeural: bakeNeural,
     get gpuMs() { return gpuMs; },
     render(view, w, h, f) {
+      const resized = !R || R.w !== w || R.h !== h;
       resize(w, h);
       const under = f.eye[1] < 0 ? 1 : 0;
       const common = { ...f, w, h, under };
       writeFrame(mainU, { ...common, vp: viewProj(f.eye, f.fwd, f.right, f.focal, w / h, false), refl: 0 });
-      // Above water: mirrored world. Below: the real world above the surface, seen through Snell's window.
-      writeFrame(reflU, { ...common, w: Math.ceil(w / 2), h: Math.ceil(h / 2), vp: viewProj(f.eye, f.fwd, f.right, f.focal, w / h, !under), refl: 1 });
+      const doRefl = !isMobile || resized || (frameIdx % 4 === 0);
+      frameIdx++;
+      if (doRefl) {
+        // Above water: mirrored world. Below: the real world above the surface, seen through Snell's window.
+        writeFrame(reflU, { ...common, w: R.rw, h: R.rh, vp: viewProj(f.eye, f.fwd, f.right, f.focal, w / h, !under), refl: 1 });
+      }
 
       const enc = device.createCommandEncoder();
       const haze = [0.30, 0.38, 0.25, 1];
       const time = q && !q.busy;
-      let p = enc.beginRenderPass({
-        colorAttachments: [{ view: R.refl, loadOp: 'clear', storeOp: 'store', clearValue: haze }],
-        depthStencilAttachment: { view: R.reflDepth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
-        ...(time ? { timestampWrites: { querySet: q.set, beginningOfPassWriteIndex: 0 } } : {}),
-      });
-      drawScene(p, 1, sceneBG[1], true);
-      drawFalls(p, 1);
-      p.end();
+      let p;
+      if (doRefl) {
+        p = enc.beginRenderPass({
+          colorAttachments: [{ view: R.refl, loadOp: 'clear', storeOp: 'store', clearValue: haze }],
+          depthStencilAttachment: { view: R.reflDepth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+          ...(time ? { timestampWrites: { querySet: q.set, beginningOfPassWriteIndex: 0 } } : {}),
+        });
+        drawScene(p, 'Refl', sceneBG[1], true);
+        drawFalls(p, 'Refl');
+        p.end();
+      }
 
       p = enc.beginRenderPass({
-        colorAttachments: [{ view: R.msaa, resolveTarget: R.hdr, loadOp: 'clear', storeOp: 'discard', clearValue: haze }],
+        colorAttachments: [msaa > 1
+          ? { view: R.msaa, resolveTarget: R.hdr, loadOp: 'clear', storeOp: 'discard', clearValue: haze }
+          : { view: R.hdr, loadOp: 'clear', storeOp: 'store', clearValue: haze }],
         depthStencilAttachment: { view: R.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+        ...(!doRefl && time ? { timestampWrites: { querySet: q.set, beginningOfPassWriteIndex: 0 } } : {}),
       });
-      drawScene(p, 4, sceneBG[0], false);
+      drawScene(p, 'Main', sceneBG[0], false);
       p.setPipeline(passes.water); p.setBindGroup(1, R.reflBG); p.draw(6);
-      drawFalls(p, 4);
+      drawFalls(p, 'Main');
       p.end();
 
       const quad = (pipe, bg, views, extra = {}) => {

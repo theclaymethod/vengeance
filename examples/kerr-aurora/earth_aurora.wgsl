@@ -388,6 +388,10 @@ fn eval_atmosphere(ro: vec3<f32>, rd: vec3<f32>, t_start: f32, t_end: f32, hits_
   return vec4<f32>(scatter * boost, clamp(total_trans, 0.08, 1.0));
 }
 
+override AUR_SEG1: i32 = 56;
+override AUR_SEG2: i32 = 48;
+override AUR_FULL: i32 = 84;
+
 // March a single sub-interval strictly inside the aurora shell [R_AUR_MIN, R_AUR_MAX]
 fn march_aurora_seg(
   ro: vec3<f32>,
@@ -464,13 +468,13 @@ fn trace_planetary_ray(px: u32, py: u32) -> vec4<f32> {
 
       if (hit_in.y > 0.0 && hit_in.x < t_out1 && hit_in.y > t_out0) {
         let seg1_end = min(max(hit_in.x, t_out0), t_out1);
-        march_aurora_seg(ro, rd, t_out0, seg1_end, 56, ign, time, aurora_gain, &aur_acc, &trans);
+        march_aurora_seg(ro, rd, t_out0, seg1_end, AUR_SEG1, ign, time, aurora_gain, &aur_acc, &trans);
         if (!hits_earth && hit_in.y < t_out1) {
           let seg2_start = max(hit_in.y, t_out0);
-          march_aurora_seg(ro, rd, seg2_start, t_out1, 48, ign, time, aurora_gain, &aur_acc, &trans);
+          march_aurora_seg(ro, rd, seg2_start, t_out1, AUR_SEG2, ign, time, aurora_gain, &aur_acc, &trans);
         }
       } else {
-        march_aurora_seg(ro, rd, t_out0, t_out1, 84, ign, time, aurora_gain, &aur_acc, &trans);
+        march_aurora_seg(ro, rd, t_out0, t_out1, AUR_FULL, ign, time, aurora_gain, &aur_acc, &trans);
       }
       col = col * trans + aur_acc;
     }

@@ -4,6 +4,7 @@ import {grove,ground,path,pebble} from './grove.js'
 import {buildTruck,Truck} from './truck.js'
 
 const query=new URLSearchParams(location.search), filming=query.has('film')
+const isMobile=!filming&&(innerWidth<=768||matchMedia('(pointer: coarse)').matches)
 const clayMode=query.get('clay')??'4920'
 const clayActive=clayMode!=='off'&&clayMode!=='base'
 const claySlip=clayMode==='off'?0:Math.min(.6,Math.max(0,parseFloat(query.get('slip')??'.15')||0))
@@ -232,13 +233,14 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
   const vertex=data=>buffer(data,U.VERTEX)
   const wood=vertex(woods.wood),sprays=vertex(woods.sprays),leaves=vertex(woods.leaves),fronds=vertex(woods.fronds),
     rocks=vertex(woods.rocks),grit=vertex(woods.grit),chassis=vertex(body),sphere=vertex(stones),chip=vertex(chips)
-  const indices=new Uint32Array(800*192*6)
-  for(let j=0,n=0;j<800;j++)for(let i=0;i<192;i++){
-    const k=j*193+i
-    for(const v of [k,k+193,k+1,k+1,k+193,k+194])indices[n++]=v
+  const tStep=isMobile?2:1
+  const indices=new Uint32Array((800/tStep)*(192/tStep)*6)
+  for(let j=0,n=0;j<800;j+=tStep)for(let i=0;i<192;i+=tStep){
+    const k=j*193+i, dj=193*tStep
+    for(const v of [k,k+dj,k+tStep,k+tStep,k+dj,k+dj+tStep])indices[n++]=v
   }
   const terrain=buffer(indices,U.INDEX)
-  const DROPS=8192
+  const DROPS=isMobile?2048:8192
   const frameData=new Float32Array(148)
   const frame=buffer(frameData,U.UNIFORM)
   const springs=buffer(woods.clumps,U.STORAGE),drops=buffer(new Float32Array(DROPS*8),U.STORAGE)
@@ -246,7 +248,8 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
   const grain=texture(256,256,'r8unorm',T.COPY_DST)
   device.queue.writeTexture({texture:grain},woods.noise,{bytesPerRow:256},[256,256])
   const mud=[0,1].map(()=>texture(256,2560,'rgba16float',T.STORAGE_BINDING).createView())
-  const shadow=texture(2048,2048,'depth32float',T.RENDER_ATTACHMENT).createView()
+  const shadowSize=isMobile?1024:2048
+  const shadow=texture(shadowSize,shadowSize,'depth32float',T.RENDER_ATTACHMENT).createView()
 
   const quad={stepMode:'instance',arrayStride:48,attributes:[0,1,2].map(i=>({format:'float32x4',shaderLocation:i,offset:i*16}))}
   const mesh={...quad,stepMode:'vertex'}
@@ -261,19 +264,19 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
         ...shade&&{depthBias:2,depthBiasSlopeScale:1.5}},
       fragment:shade&&!cut?undefined:{module:scene,entryPoint:paint,targets:shade?[]:targets,constants:{SHADE_MAP:+shade}}})
   }
-  const post=(module,entryPoint,output='rgba16float')=>device.createRenderPipelineAsync({layout:'auto',
-    vertex:{module,entryPoint:'screen'},fragment:{module,entryPoint,targets:[{format:output}]}})
+  const post=(module,entryPoint,output='rgba16float',constants)=>device.createRenderPipelineAsync({layout:'auto',
+    vertex:{module,entryPoint:'screen'},fragment:{module,entryPoint,constants,targets:[{format:output}]}})
   const compute=(module,entryPoint,constants)=>device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint,constants}})
   const one=[quad],list={buffers:one,strip:true},hull={buffers:[mesh]},boulder={buffers:rock}
   const p=Object.fromEntries(await Promise.all(Object.entries({
-    press:compute(mudCode,'press',useInt8||clayMode==='fit'?{slip:claySlip,moisture:clayMoisture}:undefined),sway:compute(mudCode,'sway'),splash:compute(mudCode,'splash'),radiance:compute(lighting,'radiance'),
+    press:compute(mudCode,'press',useInt8||clayMode==='fit'?{slip:claySlip,moisture:clayMoisture}:undefined),sway:compute(mudCode,'sway'),splash:compute(mudCode,'splash'),radiance:compute(lighting,'radiance',isMobile?{RAD_STEPS:8}:undefined),
     soil:solid('soil','soilPaint'),trunk:solid('trunk','bark',list),stone:solid('stone','granite',boulder),
     sprig:solid('sprig','sprigPaint',list),fallen:solid('fallen','fallenPaint',{buffers:one}),frond:solid('frond','frondPaint',list),
     chassis:solid('chassis','chassisPaint',hull),splatter:solid('splatter','splatterPaint',{strip:true}),
     trunkShade:solid('trunk','bark',{...list,shade:true}),stoneShade:solid('stone','granite',{...boulder,shade:true}),
     frondShade:solid('frond','frondPaint',{...list,shade:true,cut:true}),chassisShade:solid('chassis','chassisPaint',{...hull,shade:true}),
-    shade:post(lighting,'shade'),wetten:post(lighting,'wetten'),settle:post(lens,'settle'),gatherDown:post(lens,'gatherDown'),
-    bokeh:post(lens,'bokeh'),glowDown:post(lens,'glowDown'),glowAcross:post(lens,'glowAcross'),glowUp:post(lens,'glowUp'),
+    shade:post(lighting,'shade','rgba16float',isMobile?{AO_TAPS:4}:undefined),wetten:post(lighting,'wetten','rgba16float',isMobile?{SSR_STEPS:8}:undefined),settle:post(lens,'settle'),gatherDown:post(lens,'gatherDown'),
+    bokeh:post(lens,'bokeh','rgba16float',isMobile?{BOKEH_TAPS:16}:undefined),glowDown:post(lens,'glowDown'),glowAcross:post(lens,'glowAcross','rgba16float',isMobile?{GLOW_RAD:4}:undefined),glowUp:post(lens,'glowUp','rgba16float',isMobile?{GLOW_RAD:4}:undefined),
     develop:post(lens,'develop',format)
   }).map(async([name,pipeline])=>[name,await pipeline])))
 
@@ -295,7 +298,7 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
   function resize(){
     for(const t of textures)t.destroy()
     textures=[]
-    const scale=Math.min(devicePixelRatio,1920/innerWidth,1920/innerHeight)
+    const scale=isMobile?Math.min(devicePixelRatio,0.70):Math.min(devicePixelRatio,1920/innerWidth,1920/innerHeight)
     const w=canvas.width=Math.max(8,Math.round(innerWidth*scale))
     const h=canvas.height=Math.max(8,Math.round(innerHeight*scale))
     const make=(w,h,format='rgba16float',usage=T.RENDER_ATTACHMENT)=>{
@@ -359,22 +362,29 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
       const pass=encoder.beginRenderPass({label:name,colorAttachments:[{view,loadOp:'clear',storeOp:'store'}]})
       use(pass,name);pass.draw(3);pass.end()
     }
-    run('press',32,320)
+    const doHeavy=!isMobile||(tick&1)===1
+    if(doHeavy)run('press',32,320)
     run('sway',Math.ceil(woods.clumps.length/8/64))
     run('splash',DROPS/64)
+    const gritCount=isMobile?Math.ceil(woods.grit.length/12*0.5):woods.grit.length/12
+    const frondCount=isMobile?Math.ceil(woods.fronds.length/12*0.5):woods.fronds.length/12
+    const leafCount=isMobile?Math.ceil(woods.leaves.length/12*0.5):woods.leaves.length/12
+    const sprayCount=isMobile?Math.ceil(woods.sprays.length/12*0.5):woods.sprays.length/12
     const solids=[['trunk',24,woods.wood.length/12,wood],['stone',stones.length/3,woods.rocks.length/12,sphere,rocks],
-      ['stone',chips.length/3,woods.grit.length/12,chip,grit],['frond',18,woods.fronds.length/12,fronds],['chassis',body.length/12,1,chassis]]
-    const cast=encoder.beginRenderPass({label:'shadow',colorAttachments:[],
-      depthStencilAttachment:{view:shadow,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}})
-    for(const [name,verts,count,...buffers] of solids){use(cast,name+'Shade',...buffers);cast.draw(verts,count)}
-    cast.end()
+      ['stone',chips.length/3,gritCount,chip,grit],['frond',18,frondCount,fronds],['chassis',body.length/12,1,chassis]]
+    if(doHeavy){
+      const cast=encoder.beginRenderPass({label:'shadow',colorAttachments:[],
+        depthStencilAttachment:{view:shadow,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}})
+      for(const [name,verts,count,...buffers] of solids){use(cast,name+'Shade',...buffers);cast.draw(verts,count)}
+      cast.end()
+    }
     const pass=encoder.beginRenderPass({label:'surfaces',
       colorAttachments:[views.albedo,views.normal].map(view=>({view,loadOp:'clear',storeOp:'store'})),
       depthStencilAttachment:{view:views.depth,depthClearValue:0,depthLoadOp:'clear',depthStoreOp:'store'}})
     for(const [name,verts,count,...buffers] of solids){use(pass,name,...buffers);pass.draw(verts,count)}
     use(pass,'soil');pass.setIndexBuffer(terrain,'uint32');pass.drawIndexed(indices.length)
-    use(pass,'fallen',leaves);pass.draw(24,woods.leaves.length/12)
-    use(pass,'sprig',sprays);pass.draw(4,woods.sprays.length/12)
+    use(pass,'fallen',leaves);pass.draw(24,leafCount)
+    use(pass,'sprig',sprays);pass.draw(4,sprayCount)
     use(pass,'splatter');pass.draw(4,DROPS)
     pass.end()
     run('radiance',...views.tiles)

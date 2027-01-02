@@ -17,6 +17,7 @@ import {soundContext} from './gesture.js'
 import {makeSound} from './sound.js'
 
 const Q=new URLSearchParams(location.search),cinema=Q.has('cinema'),manual=Q.has('man')||cinema
+const isMobile=!cinema&&(innerWidth<=768||matchMedia('(pointer: coarse)').matches)
 const profile=Q.has('bootProfile'),bootMarks=[]
 const stamp=name=>{if(profile)bootMarks.push([name,performance.now()])}
 stamp('modules')
@@ -25,6 +26,7 @@ const card=window.flightCard
 const settings=card?.settings||{fov:70,sens:1,invertY:false,shake:true,quality:'auto',music:.7,sounds:.85}
 if(Q.has('q'))settings.quality=Q.get('q')
 else if(cinema)settings.quality='high'
+else if(isMobile)settings.quality='low'
 const P=new Engine(canvas,automated),{R,C,gpu}=P,mods={},race=new Race()
 card?.mark('engine')
 const quality=new Quality(P,settings.quality)
@@ -60,7 +62,8 @@ function sync(force=false){
   card?.sync(G)
 }
 function resize(){
-  const ratio=Math.min(devicePixelRatio,2,Math.sqrt(3686400/(innerWidth*innerHeight)))
+  const mobile=!cinema&&(innerWidth<=768||matchMedia('(pointer: coarse)').matches)
+  const ratio=mobile?Math.min(devicePixelRatio,0.8):Math.min(devicePixelRatio,2,Math.sqrt(3686400/(innerWidth*innerHeight)))
   P.size(Math.round(innerWidth*ratio),Math.round(innerHeight*ratio),+(Q.get('rs')||1))
   snap=true
 }
@@ -373,7 +376,7 @@ async function warmStart(){
   G.warmMillis=performance.now()-start
 }
 if(!Q.has('cold'))await warmStart()
-const skyMode=Q.get('sky')??'net36'
+const skyMode=Q.get('sky')??(isMobile?'net20':'net36')
 if(skyMode!=='off'&&window.shim){
   const {createSky}=await import('../relic-sky.js')
   const sky=window.sky=createSky(window.shim)

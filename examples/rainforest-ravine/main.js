@@ -116,6 +116,7 @@ async function main() {
 
   const fixedMode = params.has('fixed');
   const hideHud = params.get('hud') === '0' || fixedMode;
+  const isMobile = !fixedMode && (window.innerWidth <= 768 || window.matchMedia('(pointer: coarse)').matches);
 
   if (!navigator.gpu) {
     if (statusEl) {
@@ -164,7 +165,7 @@ async function main() {
   ]);
   const sunDir = normalize3([-0.30, 0.86, 0.42]);
   const renderer = await createRenderer({
-    device, format, sunDir, timestamps,
+    device, format, sunDir, timestamps, isMobile,
     neuralWgsl: bundle.neuralWgsl,
     weightBuffer: bundle.weightBuffer,
     sources: { bake, scene, post },
@@ -272,8 +273,8 @@ async function main() {
       }
       return;
     }
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const w = Math.min(1920, Math.max(320, Math.floor(canvas.clientWidth * dpr)));
+    const dpr = isMobile ? Math.min(window.devicePixelRatio || 1, 0.75) : Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.min(1920, Math.max(240, Math.floor(canvas.clientWidth * dpr)));
     const h = Math.min(1080, Math.max(240, Math.floor(canvas.clientHeight * dpr)));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;

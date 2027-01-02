@@ -59,14 +59,15 @@ export class Engine {
     R.shadowMap.autoUpdate=false
     const type=this.type=R.extensions.has('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType
     const args=new URLSearchParams(location.search)
-    const initial=args.get('q')??window.flightCard?.settings?.quality
-    const samples=Math.min(4,Math.max(0,Number(args.get('aa')??(['low','lowest'].includes(initial)?0:4))))
+    const isMobile=this.isMobile=!args.has('cinema')&&(innerWidth<=768||matchMedia('(pointer: coarse)').matches)
+    const initial=args.get('q')??(isMobile?'low':window.flightCard?.settings?.quality)
+    const samples=Math.min(4,Math.max(0,Number(args.get('aa')??(isMobile||['low','lowest'].includes(initial)?0:4))))
     const hdr=this.hdr=new T.WebGLRenderTarget(2,2,{type,samples,depthBuffer:true,generateMipmaps:false,resolveDepthBuffer:false})
     const C=this.C=new T.PerspectiveCamera(50,16/9,.045,7300)
     for (const name of ['sky','world','road','fx','probeScene','post'])this[name]=new T.Scene()
     const key=this.key=new T.DirectionalLight(0xe3ecff,3.15)
     key.castShadow=true
-    const mapWidth=initial==='lowest'?1024:['medium','low'].includes(initial)?2048:3072
+    const mapWidth=isMobile?512:initial==='lowest'?1024:['medium','low'].includes(initial)?2048:3072
     key.shadow.mapSize.set(mapWidth,mapWidth)
     Object.assign(key.shadow.camera,{left:-5,right:5,top:5,bottom:-5,near:.2,far:48})
     key.shadow.camera.updateProjectionMatrix()
@@ -76,12 +77,13 @@ export class Engine {
     const rim=this.rim=new T.DirectionalLight(0x83dafe,1.15)
     rim.position.set(3,1,-4)
     this.world.add(key,key.target,fill,rim)
-    const probe=this.probe=new T.WebGLCubeRenderTarget(224,{type,generateMipmaps:false,minFilter:T.LinearFilter})
+    const probe=this.probe=new T.WebGLCubeRenderTarget(isMobile?96:224,{type,generateMipmaps:false,minFilter:T.LinearFilter})
     this.cube=new T.CubeCamera(.07,7200,probe)
     this.cube.coordinateSystem=R.coordinateSystem
     this.cube.updateCoordinateSystem()
     this.probeIndex=0
     this.cooldown=0
+    this.shadowTick=0
     U.envMap.value=probe.texture
     const triangle=new T.BufferGeometry()
     triangle.setAttribute('position',new T.Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3))
@@ -186,14 +188,14 @@ export class Engine {
     R.info.reset()
     const orbitOnly=['night','limb','storm','atlas'].includes(st.scene)
     // The rolling visor exposure advances with the race, never on a resize.
-    if(!orbitOnly&&!st.repaint&&(reset||st.q!=='lowest'||this.cooldown++%3===0))this.reflect(reset)
+    if(!orbitOnly&&!st.repaint&&(reset||(!this.isMobile&&st.q!=='lowest')||(this.cooldown++%(this.isMobile?6:3)===0)))this.reflect(reset)
     R.setRenderTarget(hdr)
     R.clear()
     R.render(sky,C)
     if(!orbitOnly){
-      // The moon-space projection follows the kart every frame, including
-      // the small 1024 map. Never sample a shadow from a previous pose.
-      R.shadowMap.needsUpdate=true
+      // The moon-space projection follows the kart every frame on desktop;
+      // on mobile, alternate shadow updates to halve shadow pass cost.
+      if(!this.isMobile||reset||(this.shadowTick++&1)===0)R.shadowMap.needsUpdate=true
       R.render(world,C)
       if(key.shadow.map){
         U.shadowMap.value=key.shadow.map.depthTexture
