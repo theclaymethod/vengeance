@@ -13,7 +13,7 @@
     'forest-trail': () => window.forestFrame, maverick: () => window.ready, 'maverick-rear': () => window.ready,
     origami: () => $('input')?.oninput && queue.size, pool: () => [...queue.values()].some(fn => fn.name === 'run'),
     relief: () => $('#size')?.textContent, 'sdf-singularity': () => window.race,
-    'slop-city': () => window.drive, swing: () => window.drive, wingsuit: () => window.drive,
+    'slop-city': () => window.drive, collapse: () => window.drive, swing: () => window.drive, wingsuit: () => window.drive, 'wingsuit-collapse': () => window.drive,
     statue: () => window.__ready, 'the-relay': () => window.__RELAY_CONTROL__,
     tide: () => $('button')?.onclick && queue.size, asphalt: () => $('#replay')?.onclick && queue.size,
     'velvet-silk': () => window.velvet && $('output').hidden, 'wormhole-tokyo': () => window.pose,
@@ -37,7 +37,7 @@
       case 'relief':
         $('#angle').value = -130 + 260 * ease; $('#elevation').value = 18 + 32 * Math.sin(Math.PI * u)
         $('.controls').dispatchEvent(new Event('input')); break
-      case 'slop-city': case 'swing': case 'wingsuit':
+      case 'slop-city': case 'collapse': case 'swing': case 'wingsuit': case 'wingsuit-collapse':
         if (frame && (drive.state.swing || frame % 2 === 0)) drive.state.step(); drive.show(); break
       case 'sdf-singularity':
         if (frame === 50 || frame === 158) window.dispatchEvent(new KeyboardEvent(frame === 50 ? 'keydown' : 'keyup', {code:'Space', key:' '}))

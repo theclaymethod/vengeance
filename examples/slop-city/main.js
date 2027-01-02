@@ -128,7 +128,8 @@ class Drive {
   step() {
     if (this.finished) return
     this.remember()
-    this.time = ++this.tick * (this.swing ? dt / 2 : dt)
+    const interval = this.swing ? dt / 2 : dt
+    this.time = ++this.tick * interval
     if (this.swing) {
       this.swing.step(dt / 2, keys, this.instances)
       this.traffic()
@@ -207,6 +208,7 @@ class Drive {
       this.finished = this.z >= endZ
       if (this.finished) this.speed = 0
     }
+    this.onStep?.(interval)
   }
   // The wheel winds on, then the body follows. Speed narrows the lock, and the
   // kerb straightens the car before it can grind along the edge of the road.
@@ -341,6 +343,16 @@ async function run() {
   function reset(mode, auto = true, swinging = current()) {
     if (modes[mode]?.disabled) mode = modes.findIndex(b => !b.disabled)
     s = new Drive(carData, mode, auto)
+    s.onStep = (interval) => {
+      if (collapseQueued) {
+        if (s.swing?.phase === 'flight') {
+          if (s.swing.p[2] >= -540) triggerDemolish(-468)
+        } else if (s.time >= 0.25) {
+          triggerDemolish()
+        }
+      }
+      stepCollapse(interval)
+    }
     swingMode(swinging)
     resetCollapse()
     collapseQueued = autoCollapse
@@ -386,8 +398,8 @@ async function run() {
     show()
     $('#swing').blur()
   }
-  function triggerDemolish() {
-    const camZ = s.swing ? s.swing.p[2] : s.z
+  function triggerDemolish(overrideZ) {
+    const camZ = overrideZ ?? (s.swing ? s.swing.p[2] : s.z)
     demolish(camZ, playerSeed)
     collapseQueued = false
     $('#demolish').setAttribute('aria-pressed', 'true')
@@ -513,8 +525,6 @@ async function run() {
     const interval = s.swing ? dt / 2 : dt
     while (debt >= interval) {
       s.step()
-      if (collapseQueued && s.time >= 0.25) triggerDemolish()
-      stepCollapse(interval)
       debt -= interval
     }
     const mix = s.finished ? 1 : debt / interval

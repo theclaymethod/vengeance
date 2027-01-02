@@ -12,6 +12,7 @@
   "collapse": ["slop-city", 300, "?road=neon&seed=221&measure&collapse", "Demolish a hero avenue tower into hierarchical debris and a pyroclastic dust surge"],
   "swing": ["slop-city", 300, "?road=neon&seed=221&measure&swing", "Follow the swing across the avenue"],
   "wingsuit": ["slop-city", 1134, "?road=neon&seed=221&measure&wingsuit", "Drop from the jump plane, glide over the city and swing down the avenue"],
+  "wingsuit-collapse": ["slop-city", 1134, "?road=neon&seed=221&measure&wingsuit&collapse", "Drop from the plane, punch through the clouds into collapsing avenue towers, and catch the first web swing"],
   "spectral-glass": ["spectral-glass", 300, "?fixed", "Hold the prism while the beam splits"],
   "statue": ["statue", 300, "", "Orbit the sculpture as the key light turns"],
   "the-relay": ["the-relay", 360, "?capture=1", "Follow the rover through the opening showcase cuts"],

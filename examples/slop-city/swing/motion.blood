@@ -474,27 +474,42 @@ pub fn pose(mut a: [f64], mut out: [f32], mut cloth: [f32]) -> i32 {
             }
         }
         let hip = f.at(0.102 * s, -0.085, 0.0)
-        // Nadir power-tuck + expressive airborne legs: leading knee tucks sharply
-        // up toward the chest while the trailing leg extends and whips behind on lag.
-        let bias = lead_w * (0.26 + 0.28 * brace + 0.34 * whip + 0.28 * arch + 0.26 * twist + 0.1 * fall)
+        // Nadir power-tuck + expressive airborne legs: leading knee drives forward-and-up
+        // while the heel folds back and under the hip; trailing leg extends and whips behind.
+        let bias = lead_w * (0.24 + 0.24 * brace + 0.28 * whip + 0.22 * arch + 0.22 * twist + 0.08 * fall)
             - trail_w * (0.08 + 0.16 * brace + 0.14 * whip + 0.1 * arch)
         let tuck = air * std.num.clamp(
-            0.08 + 0.58 * curl + 0.18 * whip + bias - 0.22 * launch - 0.26 * swan,
+            0.08 + 0.48 * curl + 0.16 * whip + bias - 0.22 * launch - 0.26 * swan,
             0.02,
-            0.78
+            0.66
         )
-        let lag_kick = a[41] - 0.28 - 0.26 * brace - 0.22 * arch - 0.18 * twist - 0.18 * swan
-        let lead_kick = a[24] + 0.22 + 0.18 * whip + 0.16 * arch + 0.14 * twist - 0.14 * swan
+        let lag_kick = std.num.clamp(
+            a[41] * 0.25 - 0.26 - 0.14 * brace - 0.12 * arch - 0.1 * twist - 0.12 * swan,
+            -0.42,
+            0.05
+        )
+        let lead_kick = std.num.clamp(
+            a[24] * 0.14 + 0.04 - 0.16 * curl - 0.1 * brace - 0.08 * whip - 0.08 * arch - 0.06 * twist - 0.14 * swan,
+            -0.28,
+            0.12
+        )
         let kick = lead_kick * lead_w + lag_kick * trail_w
+        let foot_y = std.num.min(-0.22, -0.91 + tuck + stride.abs() * 0.12)
+        let foot_z = std.num.clamp(kick - 0.12 * launch, -0.42, 0.12) * air + stride * 0.39
         let foot = f.at(
             0.17 * s - trail_w * a[20] * 0.09 + lead_w * s * (0.04 * brace + 0.04 * arch),
-            -0.91 + tuck + stride.abs() * 0.12 + kick.abs() * 0.17,
-            (-0.18 + kick - 0.22 * launch + 0.18 * curl) * air + stride * 0.39
+            foot_y,
+            foot_z
         )
         if foot.distance(hip) > 0.92 {
             foot = hip.add(foot.sub(hip).normalize_or_zero().scale(0.92))
         }
-        let knee = joint(hip, foot, forward.add(right.scale(s * (0.28 + 0.16 * lead_w * (brace + whip)))), 0.461)
+        let knee = joint(
+            hip,
+            foot,
+            forward.scale(1.0).add(up.scale(0.55)).add(right.scale(s * (0.22 + 0.12 * lead_w * (brace + whip)))),
+            0.461
+        )
         if morph > 0.0 {
             let stance = math.DVec3.new(s * 0.17, -0.34, 0.36).lerp(math.DVec3.new(s * (0.19 - 0.07 * dive), -0.5, 0.01), exit)
             let sole_at = math.DVec3.new(s * 0.15, -0.74, 0.1).lerp(math.DVec3.new(s * (0.31 - 0.14 * dive), -0.93, -0.03 - 0.1 * flare), exit)
