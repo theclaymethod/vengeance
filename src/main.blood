@@ -24,7 +24,8 @@ priv const HELP:str = """
     Each completed search captures its saved winner with Pulse (requires node, pulse and Chrome WebGPU).
     relic watch [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     relic teacher <list|bake|pack|inspect|verify|dispatch> [options]
-    relic techniques [--class CLASS | --preset NAME | --list-presets | QUERY] [--json]
+    relic h2h arch (--list [--json] | --model hashgrid|atrous|convgru|curl|tilemoe|film|threert --out DIR [--gpu --gpu-cleared])
+    relic techniques [--class CLASS | --preset NAME | --list-presets | --archs | --arch ID | QUERY] [--json]
     relic verify [--out dist | --all | --zoom-sweep <url>]
     Run relic init in an empty directory, then relic bake and relic verify.
     Budget is 1024..8192 bytes. Grid spacing is 1..32 pixels.
@@ -124,6 +125,30 @@ priv fn teacher(root:str,args:Vec<str>) -> u8 needs { std.sys.Process } fails { 
     0
 }
 
+// `relic h2h arch` is native. Other h2h subcommands forward to h2h.mjs when this checkout has it.
+priv fn h2h(root:str,args:Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    if args.len() >= 2 && args[1] == "arch" { return relic.h2h_arch_cli(root,args)? }
+    if !std.sys.Fs.exists("$root/h2h.mjs")? {
+        std.sys.Stdio.eprintln("relic h2h: only `arch` is available in this checkout. h2h.mjs is missing, so scenarios such as list, prep, run, capture and report are not installed.\n$HELP")
+        return 2
+    }
+    let proc = std.sys.command("node")
+    proc.args = ["$root/h2h.mjs"]
+    let i:u64 = 1
+    while i < args.len() {
+        proc.args.push(args[i].clone())
+        i += 1
+    }
+    proc.stdout = .Inherit
+    proc.stderr = .Inherit
+    proc.timeout_ns = 3600000000000
+    let _ = std.sys.Process.run(proc) catch {
+        std.sys.Nonzero { .. } => return 1
+        _ => ?
+    }
+    0
+}
+
 priv fn zoom_sweep(root:str,args:Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
     let proc = std.sys.command("node")
     proc.args = ["$root/eval.mjs"]
@@ -151,13 +176,14 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,relic.Blas }
     if cmd == "techniques" { return relic.techniques_cli(a)? }
     let root = home()?
     if cmd == "teacher" { return teacher(root,a)? }
+    if cmd == "h2h" { return h2h(root,a)? }
     if cmd == "verify" && a.len() >= 2 && a[1] == "--zoom-sweep" { return zoom_sweep(root,a)? }
     if a.contains("--help") || a.contains("-h") { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
     if cmd == "init" {
         if a.len() != 1 { return usage("init takes no options. Run it in the new project directory") }
         return init(root)?
     }
-    if cmd != "bake" && cmd != "verify" && cmd != "watch" && cmd != "autoresearch" { return usage("Choose init, bake, autoresearch, teacher, techniques, watch or verify") }
+    if cmd != "bake" && cmd != "verify" && cmd != "watch" && cmd != "autoresearch" { return usage("Choose init, bake, autoresearch, teacher, h2h, techniques, watch or verify") }
     std.sys.Fs.make_dir_all(".scratch")?
     if cmd == "watch" { return execute(a,root)? }
     // Native and browser replay exchange target-named files even for different --out paths.

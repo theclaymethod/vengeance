@@ -41,6 +41,7 @@ relic teacher dispatch <spec.json> --host smarty
 
 - [Offline Teachers & `rsp-v1` Reference](docs/teachers.md) — `relic teacher` CLI, `rsp-v1` pack specification, offline teacher catalog (WGSL, Physika, Bloodshot, Cycles, Warp/Taichi/Genesis, MatDuet), Smarty dispatch, and curated WebGPU visual references.
 - [Neural Lighting & Simulation Techniques](docs/techniques.md) — The six `840–4,920 B` INT8 residual techniques (hybrid BRDF, shared-trunk FiLM GI, iterative-solver surrogate, refractive caustics, band-limited glints/POM, and subspace secondary motion), plus the 5-rung ablation gate and `rsp-v1` training handshake.
+- [Architecture ablations](docs/techniques/INDEX.md#architecture-ablations-relic-h2h-arch) — `relic techniques --archs` lists `hashgrid`, `atrous`, `convgru`, `curl`, `tilemoe`, `film` and `threert`. `relic h2h arch --model <id> --out <dir>` runs one through the external `research/architectures/run.mjs` harness and reports no metrics itself.
 - [Multi-Scale Neural Layering](docs/multiscale.md) — Reusable `1 mm → 100+ km` floating-origin (`Float64 → Float32` split), `C²` logarithmic band solver, `fwidth` Nyquist footprint gating, and concatenated INT8 stack loader (`web/multiscale.js`, `web/multiscale.wgsl`).
 
 ## Explore the WebGPU examples

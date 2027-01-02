@@ -385,5 +385,14 @@
       "budget_ms": "0.05-0.11 ms",
       "cli_command": "./relic techniques --preset mobile-tmu-f16"
     }
-  ]
+  ],
+  "architecture_ablations": {
+    "blood_catalog": "pkg/src/architectures.blood",
+    "list_command": "./relic techniques --archs",
+    "run_command": "./relic h2h arch --model <id> --out <dir> [--gpu --gpu-cleared]",
+    "harness": "research/architectures/run.mjs",
+    "harness_location": "separate branch; not part of this checkout",
+    "measurements": "none recorded here",
+    "ids": ["hashgrid", "atrous", "convgru", "curl", "tilemoe", "film", "threert"]
+  }
 }

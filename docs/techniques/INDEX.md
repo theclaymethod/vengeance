@@ -8,6 +8,8 @@ Native Blood CLI (zero JS/Node wrapper):
 ./relic techniques --preset cloth-hair-se3 # inspect starter preset + constituent tricks
 ./relic techniques f16 --json              # keyword search as machine-readable JSON
 ./relic techniques --list-presets          # list all 8 opinionated starter presets
+./relic techniques --archs                 # list the 7 architecture ablations (registry only)
+./relic techniques --arch film --json      # inspect one architecture ablation
 ```
 
 Machine-traversable decision tree: [docs/techniques/index.json](index.json) · WGSL primitives: [web/sim-tricks.wgsl](../../web/sim-tricks.wgsl) · Native Blood catalog: [pkg/src/techniques.blood](../../pkg/src/techniques.blood) · Lighting & 7-pilot ledger: [docs/techniques.md](../techniques.md).
@@ -37,3 +39,17 @@ Machine-traversable decision tree: [docs/techniques/index.json](index.json) · W
 8. **`shader-f16` Storage Weights & Metal Anti-Pattern Guard** (`shader-f16-storage-weights`) — `web/sim-tricks.wgsl:simDecodeRelicOffset128Vec4` / `web/f16-weights.js:uploadRelicWeights`
 9. **FINER & SIREN Periodic Activations** (`finer-siren-activations`) — `web/sim-tricks.wgsl:actFiner` / `actSiren`
 10. **Folded Low-Rank Delta Adapter** (`folded-low-rank-delta`) — `web/sim-tricks.wgsl:simFoldWeightRow4` / `simFoldedLowRankDelta4`
+
+## Architecture ablations (`relic h2h arch`)
+
+Seven candidate architectures are registered in [pkg/src/architectures.blood](../../pkg/src/architectures.blood): `hashgrid`, `atrous`, `convgru`, `curl`, `tilemoe`, `film`, `threert`. The registry names them and records no scores.
+
+```sh
+./relic techniques --archs                                    # list them
+./relic h2h arch --model hashgrid --out dist/arch/hashgrid    # CPU run
+./relic h2h arch --model film --out dist/arch/film --gpu --gpu-cleared   # GPU run
+```
+
+`relic h2h arch` launches `node research/architectures/run.mjs --model <id> --out <dir> [--gpu]`. That harness lives on a separate branch. If `research/architectures/run.mjs` is absent, the command exits 1 and says so. Model, out-directory and GPU-clearance mistakes exit 2. A harness that fails (including missing assets, which the harness checks) exits 1 with its own message above Relic's. `--gpu` needs `--gpu-cleared`, the same rule as the other h2h GPU runs.
+
+Relic does not read, score or summarize what the harness writes. Any number or verdict comes from the files in `--out`.

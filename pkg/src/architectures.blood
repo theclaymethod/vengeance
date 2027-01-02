@@ -1,0 +1,246 @@
+namespace relic
+
+// Registry and launcher for architecture ablations. The registry only names candidates.
+// It records no scores: results come from the harness and stay in the --out directory.
+
+@derive(std.Json)
+pub struct Architecture {
+    pub id: str
+    pub name: str
+    pub summary: str
+    pub related: Vec<str>
+}
+
+@derive(std.Json)
+priv struct ArchitecturesJson {
+    schema: str
+    harness: str
+    count: u64
+    architectures: Vec<Architecture>
+}
+
+@derive(std.Json)
+priv struct ArchitectureJson {
+    schema: str
+    harness: str
+    architecture: Architecture
+}
+
+priv const HARNESS: str = "research/architectures/run.mjs"
+
+priv const ARCH_HELP: str = """
+    relic h2h arch --list [--json]
+    relic h2h arch --model ID --out DIR [--gpu --gpu-cleared]
+    Run one architecture ablation through the external harness research/architectures/run.mjs.
+    The harness lives on a separate branch. Without it the command stops with an error.
+    Without --gpu the run is CPU only. --gpu needs --gpu-cleared so GPU work never starts unapproved.
+    Relic reports no metrics. Read what the harness wrote in DIR.
+    IDs: hashgrid, atrous, convgru, curl, tilemoe, film, threert
+
+    Examples:
+      relic h2h arch --list
+      relic h2h arch --model hashgrid --out dist/arch/hashgrid
+      relic h2h arch --model film --out dist/arch/film --gpu --gpu-cleared
+      relic techniques --arch curl
+    """
+
+pub fn architectures() -> Vec<Architecture> {
+    [
+        Architecture {
+            id: "hashgrid"
+            name: "Hash-grid encoding"
+            summary: "Replace the fixed input encoding with a multiresolution hashed feature grid feeding the same INT8 head."
+            related: []
+        }
+        Architecture {
+            id: "atrous"
+            name: "A-trous filter"
+            summary: "Replace learned spatial mixing with an edge-aware a-trous wavelet filter of widening taps."
+            related: []
+        }
+        Architecture {
+            id: "convgru"
+            name: "Convolutional GRU"
+            summary: "Carry temporal state in a convolutional gated recurrent cell instead of a stateless per-frame net."
+            related: []
+        }
+        Architecture {
+            id: "curl"
+            name: "Curl potential output"
+            summary: "Predict a scalar potential and take its discrete curl so the field is divergence-free by construction."
+            related: ["curl-potential-fluid"]
+        }
+        Architecture {
+            id: "tilemoe"
+            name: "Tile mixture of experts"
+            summary: "Route each screen tile to one of several small experts instead of one shared network."
+            related: ["docs/expert-banks.md"]
+        }
+        Architecture {
+            id: "film"
+            name: "FiLM conditioning"
+            summary: "Condition a shared trunk with per-scene scale and bias vectors instead of separate networks."
+            related: ["cyclic-film-phase", "docs/techniques.md"]
+        }
+        Architecture {
+            id: "threert"
+            name: "ThreeRT multi-target shading"
+            summary: "ThreeRT-style moving-light shading that writes five render targets for the neural pass."
+            related: []
+        }
+    ]
+}
+
+pub fn find_architecture(name: str) -> Option<Architecture> {
+    let needle = std.text.ascii_lower_str(name.trim())
+    for a in architectures() {
+        if a.id == needle {
+            return .Some(a.clone())
+        }
+    }
+    .None
+}
+
+priv fn architecture_ids() -> str {
+    let ids: Vec<str> = []
+    for a in architectures() { ids.push(a.id.clone()) }
+    std.text.join(ids, ", ")
+}
+
+priv fn format_architecture_text(a: Architecture) -> str {
+    let out = "${a.id} — ${a.name}\n"
+    out.push("  ${a.summary}\n")
+    if !a.related.is_empty() {
+        out.push("  Related: ${std.text.join(a.related, ", ")}\n")
+    }
+    out
+}
+
+priv fn pretty_arch_json<T: std.Json>(value: T) -> str fails { std.json.Bad } {
+    std.json.format_pretty(std.json.encode(value))?
+}
+
+/// `relic techniques --archs [--json]` and `relic techniques --arch ID [--json]`.
+pub fn architectures_report(name: str, as_json: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    if !name.is_empty() {
+        let .Some(a) = find_architecture(name) else {
+            std.sys.Stdio.eprintln("relic techniques: unknown architecture '$name'. Choose one of ${architecture_ids()}.")
+            return 2
+        }
+        if as_json {
+            let body = pretty_arch_json(ArchitectureJson { schema: "relic-architecture-v1", harness: HARNESS, architecture: a })?
+            std.sys.Stdio.write_out("$body\n")?
+        } else {
+            std.sys.Stdio.write_out(format_architecture_text(a))?
+        }
+        return 0
+    }
+    let all = architectures()
+    if as_json {
+        let body = pretty_arch_json(ArchitecturesJson {
+            schema: "relic-architectures-v1", harness: HARNESS, count: all.len(), architectures: all
+        })?
+        std.sys.Stdio.write_out("$body\n")?
+    } else {
+        let out = "Relic architecture ablations (${all.len()}). Registry only, no measurements. Run with `relic h2h arch`.\n"
+        for a in all { out.push(format_architecture_text(a)) }
+        std.sys.Stdio.write_out(out)?
+    }
+    0
+}
+
+priv fn arch_fail(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("relic h2h arch: $message")
+    2
+}
+
+/// `relic h2h arch ...`. `args` is the full argv with args[0] == "h2h" and args[1] == "arch".
+pub fn h2h_arch_cli(root: str, args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.json.Bad }
+{
+    let list = false
+    let as_json = false
+    let gpu = false
+    let cleared = false
+    let model = ""
+    let out_dir = ""
+    let i: u64 = 2
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" {
+            std.sys.Stdio.write_out("$ARCH_HELP\n")?
+            return 0
+        } else if arg == "--list" { list = true; i += 1 }
+        else if arg == "--json" { as_json = true; i += 1 }
+        else if arg == "--gpu" { gpu = true; i += 1 }
+        else if arg == "--gpu-cleared" { cleared = true; i += 1 }
+        else if arg == "--model" || arg == "--out" {
+            if i + 1 >= args.len() || args[i + 1].is_empty() || args[i + 1].starts_with("--") {
+                return arch_fail("supply a value after $arg")
+            }
+            if arg == "--model" {
+                if !model.is_empty() { return arch_fail("remove duplicate --model") }
+                model = args[i + 1].clone()
+            } else {
+                if !out_dir.is_empty() { return arch_fail("remove duplicate --out") }
+                out_dir = args[i + 1].clone()
+            }
+            i += 2
+        } else {
+            return arch_fail("unknown argument $arg\n$ARCH_HELP")
+        }
+    }
+
+    if list {
+        if !model.is_empty() || !out_dir.is_empty() || gpu || cleared {
+            return arch_fail("use --list on its own, with optional --json")
+        }
+        return architectures_report("", as_json)?
+    }
+    if as_json { return arch_fail("--json applies only to --list") }
+    if model.is_empty() { return arch_fail("supply --model ${architecture_ids()}") }
+    let .Some(arch) = find_architecture(model) else {
+        return arch_fail("unknown model '$model'. Choose one of ${architecture_ids()}")
+    }
+    if out_dir.is_empty() { return arch_fail("supply --out DIR for the ${arch.id} results") }
+    if cleared && !gpu { return arch_fail("--gpu-cleared only applies with --gpu") }
+    if gpu && !cleared {
+        return arch_fail("--gpu needs --gpu-cleared. Run the CPU pass first, then repeat with both flags once GPU work is approved")
+    }
+
+    let harness = "$root/$HARNESS"
+    if !std.sys.Fs.exists(harness)? {
+        std.sys.Stdio.eprintln("relic h2h arch: harness missing at $harness. It lives on a separate branch that is not in this checkout. Merge or check out that branch, then retry. Nothing was run and no results exist.")
+        return 1
+    }
+    if std.sys.Fs.stat(harness)?.kind != .File {
+        std.sys.Stdio.eprintln("relic h2h arch: expected a regular file at $harness. Nothing was run.")
+        return 1
+    }
+    if std.sys.Fs.exists(out_dir)? && std.sys.Fs.stat(out_dir)?.kind != .Dir {
+        return arch_fail("expected a directory at --out $out_dir. Choose another path")
+    }
+
+    let proc = std.sys.command("node")
+    proc.args = [harness.clone(), "--model", arch.id.clone(), "--out", out_dir.clone()]
+    if gpu { proc.args.push("--gpu") }
+    proc.stdout = .Inherit
+    proc.stderr = .Inherit
+    proc.timeout_ns = 3600000000000
+    let _ = std.sys.Process.run(proc) catch {
+        std.sys.Nonzero { .. } => {
+            std.sys.Stdio.eprintln("relic h2h arch: harness failed for ${arch.id}. Read its message above. Any files in $out_dir are incomplete and carry no result.")
+            return 1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("relic h2h arch: could not start node for $harness. Install Node 22 and retry. Nothing was run.")
+            return 1
+        }
+    }
+    if !std.sys.Fs.exists(out_dir)? || std.sys.Fs.stat(out_dir)?.kind != .Dir {
+        std.sys.Stdio.eprintln("relic h2h arch: harness exited cleanly but wrote no output directory at $out_dir. Treat ${arch.id} as not run.")
+        return 1
+    }
+    std.sys.Stdio.write_out("${arch.id} · harness finished · ${if gpu { "GPU" } else { "CPU" }} · $out_dir\nRelic did not read or verify the results. Inspect the files in $out_dir.\n")?
+    0
+}
