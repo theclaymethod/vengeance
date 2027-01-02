@@ -7,8 +7,18 @@
 const FLOOR=212.;
 const CEILING=338.;
 const BANK=360.;
+const TILT=mat3x3f(.36,.48,-.8,-.8,.6,0.,.48,.64,.6);
 
-fn noise(p:vec3f)->f32{return textureSampleLevel(volume,repeatSampler,p/128.,0.).r;}
+fn noise(p:vec3f)->f32{return textureSampleLevel(volume,repeatSampler,(TILT*p)/128.,0.).r;}
+fn noiseS(p:vec3f,smoothNear:bool)->f32{
+ let tp=TILT*p;
+ if(!smoothNear){return textureSampleLevel(volume,repeatSampler,tp/128.,0.).r;}
+ let q=tp-.5;
+ let i=floor(q);
+ let f=q-i;
+ let s=f*f*(3.-2.*f);
+ return textureSampleLevel(volume,repeatSampler,(i+s+.5)/128.,0.).r;
+}
 fn bank(z:f32)->f32{
  let period=u.flow.z;
  let m=(z-u.flow.w)-floor((z-u.flow.w)/period)*period;
@@ -33,7 +43,7 @@ fn wake(p:vec3f)->f32{
 }
 // Sweep a noisy torus along the route. The pull-up stretches the second
 // aperture into a tunnel, with a rolling pressure front near the aircraft.
-fn gateField(p:vec3f)->f32{
+fn gateField(p:vec3f,smoothNear:bool)->f32{
  let index=select(select(0u,1u,p.z>u.gates[0].center.z+130.),2u,p.z>u.gates[1].center.z+155.);
  let gate=u.gates[index];
  let v=p-gate.center.xyz;
@@ -47,24 +57,24 @@ fn gateField(p:vec3f)->f32{
  let blast=1.-smoothstep(15.,125.,distance(u.jetPos.xyz,p));
  let spin=time*.58+blast*2.9+z*.034;
  let q=mat2x2f(cos(spin),sin(spin),-sin(spin),cos(spin))*xy;
- let curl=noise(vec3f(q*.07,z*.06+time*.36));
+ let curl=noiseS(vec3f(q*.07,z*.06+time*.36),smoothNear);
  let radius=42.+blast*21.+6.*sin(time*1.6+gate.center.w)+12.*(curl-.5);
  let edgeDist=length(vec2f(length(xy)-radius,max(0.,abs(z)-lengthZ)));
  let arch=select(1.,smoothstep(-25.,-4.,xy.y),index==0u);
- let billow=curl*.55+noise(vec3f(q,z)*.17)*.3+noise(p*.48)*.15;
+ let billow=curl*.55+noiseS(vec3f(q,z)*.17,smoothNear)*.3+noiseS(p*.48,smoothNear)*.15;
  return arch*saturate((20.-edgeDist+(billow-.5)*37.)*.105)*wake(p);
 }
 // cover.js repeats this field on the CPU. Change both together.
-fn density(p:vec3f,fine:bool)->f32{
+fn density(p:vec3f,fine:bool,smoothNear:bool)->f32{
  let b=bank(p.z);
  if(b<=0.){return 0.;}
  let h=(p.y-FLOOR)/(CEILING-FLOOR);
  if(h<=0.||h>=1.){return 0.;}
  let q=p*.03+vec3f(u.camPos.w*.06,0.,0.);
- var field=noise(q)*.55+noise(q*2.17+7.)*.28;
- if(fine){field+=noise(q*5.3)*.12+noise(q*12.7)*.07;}else{field+=.095;}
+ var field=noiseS(q,smoothNear)*.55+noiseS(q*2.17+7.,smoothNear)*.28;
+ if(fine){field+=noiseS(q*5.3,smoothNear)*.12+noiseS(q*12.7,smoothNear)*.07;}else{field+=.095;}
  let profile=smoothstep(0.,.18,h)*(1.-smoothstep(.45,1.,h));
- let clump=noise(vec3f(p.x,0.,p.z)*.0085+vec3f(17.,9.,3.));
+ let clump=noiseS(vec3f(p.x,0.,p.z)*.0085+vec3f(17.,9.,3.),smoothNear);
  return saturate((field-.625+profile*.2+(clump-.5)*.95)*5.)*profile*b*wake(p);
 }
 
@@ -101,16 +111,17 @@ struct Layers{@location(0) total:vec4f,@location(1) near:vec4f}
   if(!reached&&t>split){near=vec4f(col,1.-trans);reached=true;}
   let step=3.2+max(t-60.,0.)*.026;
   let p=origin+r*t;
-  let gate=gateField(p);
+  let smoothNear=t<300.;
+  let gate=gateField(p,smoothNear);
   var d=gate;
   if(p.y>FLOOR&&p.y<CEILING){
-   d=max(d,density(p,t<600.)*mix(.06,1.,max(smoothstep(20.,110.,abs(p.x-center(p.z))),u.air.y)));
+   d=max(d,density(p,t<600.,smoothNear)*mix(.06,1.,max(smoothstep(20.,110.,abs(p.x-center(p.z))),u.air.y)));
   }
   if(d>.002){
    let a=1.-exp(-d*step*.058);
    var shade=0.;
-   if(gate>.01){shade=gateField(p+SUN*15.)*3.1+d*.7;}
-   else{shade=density(p+SUN*13.,false)*1.5+density(p+SUN*34.,false);}
+   if(gate>.01){shade=gateField(p+SUN*15.,false)*3.1+d*.7;}
+   else{shade=density(p+SUN*13.,false,false)*1.5+density(p+SUN*34.,false,false);}
    let h=saturate((p.y-FLOOR)/(CEILING-FLOOR));
    let light=evalCloudLabLighting(lighting,edge,shade,dot(r,SUN),h,saturate(1.-shade*.3),
      vec3f(1.95,1.63,1.31),vec3f(.65,.95,1.7),vec3f(.36,.29,.25),1.);

@@ -148,9 +148,14 @@ function reset(at = 40) {
     held: [0, 0],
     rest: 0,
     speed: 270,
+    accel: 0,
     boost: 0,
     brake: 0,
+    buffet: 0,
     g: 1,
+    gBlood: 1,
+    gGrey: 0,
+    redout: 0,
     time: 0,
     auto: true,
     tour: true,
@@ -317,8 +322,15 @@ function fly(dt, axis, ease) {
     (clamp((load - 1) * 0.011 * (255 / S.speed) ** 2, -0.08, 0.17) - S.aoa) *
     ease(5)
   S.spool += (S.throttle - S.spool) * ease(2.2)
+  const mach = S.speed / 340.3
+  const dMach = (mach - 1.0) / 0.065
+  const transonicDrag = 6.5 * Math.exp(-(dMach * dMach))
   const thrust = 1 + 15 * S.spool + 22 * S.boost
-  const drag = (0.000166 + 0.00032 * S.brake) * S.speed ** 2 + 0.23 * S.g ** 2 + 0.46 * S.rollRate ** 2
+  const drag =
+    (0.000166 + 0.00032 * S.brake) * S.speed ** 2 +
+    transonicDrag +
+    0.23 * S.g ** 2 +
+    0.46 * S.rollRate ** 2
   S.speed = Math.max(58, S.speed + dt * (thrust - drag - 9.81 * S.direction[1]))
   ;[S.x, S.y, S.z] = add([S.x, S.y, S.z], S.direction, S.speed * dt)
   S.impact = S.y <= ground(S.x, S.z) + 2
@@ -359,6 +371,7 @@ function step(dt) {
     rough * (Math.sin(S.time * 5.3) * 0.13 + Math.sin(S.time * 8.9 + 1) * 0.08),
     rough * (Math.sin(S.time * 6.7 + 2) * 0.011 + Math.sin(S.time * 11.3) * 0.006),
   ]
+  const prevSpeed = S.speed
   if (S.tour) {
     S.speed += (125 + 186 * S.throttle + S.boost * 95 - S.speed) * ease(1.8)
     S.z += S.speed * S.direction[2] * dt
@@ -373,6 +386,19 @@ function step(dt) {
     S.direction = next
     S.g += (clamp(1 + (S.pitchRate * S.speed) / 9.81, 0.2, 9) - S.g) * ease(3)
   } else fly(dt, axis, ease)
+  const rawAccel = dt > 1e-4 ? (S.speed - prevSpeed) / dt : 0
+  S.accel += (clamp(rawAccel, -40, 40) - S.accel) * ease(6)
+  const mach = S.speed / 340.3
+  const loadBuffet =
+    smooth((Math.abs(S.g) - 3.6) / 4.2) * 0.65 +
+    smooth((Math.abs(S.aoa) - 0.085) / 0.08) * 0.35
+  const transonicBuffet = smooth(1 - Math.abs(mach - 0.99) / 0.055) * 0.55
+  const brakeBuffet = S.brake * clamp(S.speed / 220, 0.2, 1.3) * 0.5
+  S.buffet += (clamp(loadBuffet + transonicBuffet + brakeBuffet, 0, 1) - S.buffet) * ease(12)
+  const gStrain = Math.max(0, S.g - 5.0)
+  S.gBlood = clamp(S.gBlood + ((gStrain === 0 ? 0.55 : 0) - gStrain * 0.14) * dt, 0, 1)
+  S.gGrey += (smooth((0.88 - S.gBlood) / 0.78) - S.gGrey) * ease(7)
+  S.redout += (smooth((-1.4 - S.g) / 2.2) - S.redout) * ease(6)
   S.pitch = Math.asin(S.direction[1])
   S.yaw = Math.atan2(S.direction[0], S.direction[2])
   S.roll = Math.atan2(-S.right[1], cross(S.direction, S.right)[1])
@@ -424,7 +450,11 @@ function step(dt) {
   }
   if (S.impact) crash()
   announce()
-  engine?.set(S.impact ? { throttle: 0, speed: 0, boost: 0 } : { ...S, throttle: S.spool })
+  engine?.set(
+    S.impact
+      ? { throttle: 0, speed: 0, boost: 0, buffet: 0, brake: 0 }
+      : { ...S, throttle: S.spool },
+  )
 }
 
 function announce() {
@@ -491,16 +521,19 @@ function burnOut(real) {
   c.struck = Math.max(0, (c.struck ?? 0) - real * 1.8)
   for (const b of c.targets) if (b.hp) b.p = add(b.p, b.v, dt)
   settle(c, dt, ground)
-  engine?.set({ throttle: 0, speed: 0, boost: 0 })
+  engine?.set({ throttle: 0, speed: 0, boost: 0, buffet: 0, brake: 0 })
 }
 
 function follow(dt, heading, stiffness, damping) {
   const right = S.right
   const still = calm.matches
   S.shake *= Math.exp(-dt * 3.4)
-  // A dive also widens the chase, even with the burners off.
+  // A dive or longitudinal acceleration surge widens the chase, even with burners off.
   const pace = clamp((S.speed - 230) / 125, 0, 1)
-  const retreat = still ? S.boost * .5 : .36 * pace + .84 * S.boost + (S.combat?.punched ?? 0) * .5
+  const surge = clamp((S.accel ?? 0) / 28, -0.55, 0.75)
+  const retreat = still
+    ? S.boost * .5
+    : .36 * pace + .84 * S.boost + surge * .55 + (S.combat?.punched ?? 0) * .5
   spring(S.pull, retreat, 60, still ? 15.5 : 8.4, dt)
   spring(S.kick, S.boost, 80, still ? 18 : 9.6, dt)
   // Transport the camera frame through vertical flight. A weak horizon
@@ -574,9 +607,20 @@ function view(aspect) {
         S.shake * S.shake * 0.55
     const wobble = (a, b) =>
       Math.sin(S.time * a) * 0.6 + Math.sin(S.time * b + 1.7) * 0.4
-    position = add(position, right, wobble(71, 113) * shake)
-    position = add(position, up, wobble(89, 137) * shake)
-    forward = unit(add(forward, up, wobble(97, 61) * shake * 0.012))
+    // Distinct 18-31 Hz structural buffet shudder (zero under prefers-reduced-motion).
+    const buffet = calm.matches ? 0 : (S.buffet ?? 0) * (S.buffet ?? 0) * 0.085
+    const shudder = (f1, f2) =>
+      Math.sin(S.time * Math.PI * 2 * f1) * 0.58 +
+      Math.sin(S.time * Math.PI * 2 * f2 + 1.3) * 0.42
+    position = add(position, right, wobble(71, 113) * shake + shudder(18.7, 29.3) * buffet)
+    position = add(position, up, wobble(89, 137) * shake + shudder(21.4, 30.7) * buffet * 1.15)
+    forward = unit(
+      add(
+        forward,
+        up,
+        wobble(97, 61) * shake * 0.012 + shudder(19.5, 27.1) * buffet * 0.018,
+      ),
+    )
     right = unit(add(right, forward, -dot(right, forward)))
     up = cross(forward, right)
     tan = Math.tan(((54 + 9.5 * S.kick[0]) * Math.PI) / 360)
@@ -1401,11 +1445,25 @@ async function start() {
       BANK_START,
     ])
     params.set(wake, 44)
+    const gGrey = calm.matches ? 0 : (S.gGrey ?? 0)
+    const redout = calm.matches ? 0 : (S.redout ?? 0)
     for (const [i, offset] of [825, 1090, 1400].entries()) {
       const z = S.combat.base + offset,
         f = route(z),
         r = unit(cross(vertical, f))
-      params.set([path(z), profile(z), z, i, ...f, 0, ...r, 0], 300 + i * 12)
+      params.set(
+        [
+          path(z),
+          profile(z),
+          z,
+          i,
+          ...f,
+          i === 0 ? gGrey : 0,
+          ...r,
+          i === 0 ? redout : 0,
+        ],
+        300 + i * 12,
+      )
     }
     params.set([S.dew, S.deck, S.combat.struck ?? 0, S.brake], 336)
     const live = fireballs(S.combat, V, blasts, pockets, (a, b) =>

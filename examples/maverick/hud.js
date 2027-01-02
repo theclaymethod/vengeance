@@ -142,6 +142,7 @@ function threats(g, c, V, { x, y, w, h, scale, focal, line, text }) {
       jetY = (focal * jet[1]) / jet[2]
     if (Math.abs(a - jetX) < span + size && Math.abs(b - jetY) < span * 0.75 + size) return
     if (w / 2 + a > w * 0.79 - size * 1.6 && Math.abs(h / 2 + b - h * 0.47) < 210 * scale) return
+    if (w / 2 + a < w * 0.21 + size * 1.6 && Math.abs(h / 2 + b - h * 0.47) < 210 * scale) return
     g.save()
     g.translate(w / 2 + a, h / 2 + b)
     g.scale(scale, scale)
@@ -244,6 +245,16 @@ export function sight(s, V, w, h, path, profile, ground) {
     y = h * V.vanishing[1],
     // Never let symbology fall below about 11 CSS pixels on a dense phone screen.
     scale = Math.max(Math.min(w, h) / 1080, (0.72 * w) / innerWidth)
+  // Fixed boresight cross at screen center so AoA offset from the FPM is readable.
+  g.save()
+  g.translate(w / 2, h / 2)
+  g.scale(scale, scale)
+  g.globalAlpha = 0.78
+  line([-12, 0], [-4, 0])
+  line([4, 0], [12, 0])
+  line([0, -12], [0, -4])
+  line([0, 4], [0, 12])
+  g.restore()
   g.save()
   g.translate(x, y)
   g.scale(scale, scale)
@@ -264,21 +275,98 @@ export function sight(s, V, w, h, path, profile, ground) {
   line([-32, 0], [-10, 0])
   line([10, 0], [32, 0])
   line([0, -10], [0, -20])
+  // Clip the pitch ladder cleanly around the flight path marker.
+  g.save()
+  g.beginPath()
+  g.rect(-230, -182, 460, 364)
+  g.clip()
   g.rotate(Math.atan2(-V.right[1], V.up[1]))
   g.font = 'bold 16px ui-monospace, monospace'
   const angle = (s.pitch * 180) / Math.PI
-  for (let a = Math.ceil((angle - 13) / 5) * 5; a <= angle + 13; a += 5) {
+  for (let a = Math.ceil((angle - 16) / 5) * 5; a <= angle + 16; a += 5) {
     const dy = (focal * Math.tan(((angle - a) * Math.PI) / 180)) / scale
     g.globalAlpha = 0.9
+    g.setLineDash(a < 0 ? [12, 8] : [])
     for (const side of [-1, 1]) {
-      const edge = (a === 0 ? 153 : 113) * side
-      line([side * 68, dy], [edge, dy], [edge, dy + Math.sign(a) * 7])
+      const edge = (a === 0 ? 158 : 113) * side
+      line([side * 68, dy], [edge, dy], [edge, dy + Math.sign(a) * 8])
       if (a % 10 === 0) {
+        g.setLineDash([])
         g.textAlign = side > 0 ? 'left' : 'right'
         text(a, edge + side * 8, dy + 5)
+        if (a < 0) g.setLineDash([12, 8])
       }
     }
   }
+  g.setLineDash([])
+  g.restore()
+  g.restore()
+  // Left-side rolling IAS (knots) / Mach tape with boxed readout window.
+  g.save()
+  g.translate(w * 0.21, h * 0.47)
+  g.scale(scale, scale)
+  const knots = s.speed * 1.94384,
+    mach = s.speed / 340.3,
+    pxPerKt = 2.4
+  g.globalAlpha = 1
+  g.strokeStyle = g.fillStyle = ink
+  g.font = 'bold 15px ui-monospace, monospace'
+  line([0, -155], [0, 155])
+  g.save()
+  g.beginPath()
+  g.rect(-120, -152, 124, 304)
+  g.clip()
+  const firstKt = Math.max(0, Math.floor((knots - 70) / 10) * 10)
+  const lastKt = Math.ceil((knots + 70) / 10) * 10
+  for (let kt = firstKt; kt <= lastKt; kt += 10) {
+    const ty = (knots - kt) * pxPerKt
+    if (Math.abs(ty) < 20) continue
+    const major = kt % 50 === 0
+    line([major ? -14 : -7, ty], [0, ty])
+    if (major) {
+      g.textAlign = 'right'
+      text(kt, -20, ty + 5)
+    }
+  }
+  g.restore()
+  g.beginPath()
+  g.moveTo(-94, -17)
+  g.lineTo(-12, -17)
+  g.lineTo(-1, 0)
+  g.lineTo(-12, 17)
+  g.lineTo(-94, 17)
+  g.closePath()
+  g.fillStyle = 'rgba(2, 14, 20, 0.78)'
+  g.fill()
+  g.fillStyle = ink
+  line([-94, -17], [-12, -17], [-1, 0], [-12, 17], [-94, 17], [-94, -17])
+  g.font = 'bold 17px ui-monospace, monospace'
+  g.textAlign = 'right'
+  text(Math.round(knots), -16, 6)
+  g.font = 'bold 16px ui-monospace, monospace'
+  g.textAlign = 'right'
+  text('M ' + mach.toFixed(2), -4, 182)
+  g.restore()
+  // Compact bank-angle arc (-45..+45 deg) with rotating pointer.
+  g.save()
+  g.translate(w / 2, h * 0.57)
+  g.scale(scale, scale)
+  const bankR = 235
+  g.globalAlpha = 0.9
+  g.strokeStyle = g.fillStyle = ink
+  for (const deg of [-45, -30, -20, -10, 0, 10, 20, 30, 45]) {
+    const rad = Math.PI / 2 + (deg * Math.PI) / 180
+    const inner = bankR - (deg === 0 ? 11 : Math.abs(deg) % 15 === 0 ? 9 : 6)
+    line(
+      [Math.cos(rad) * inner, Math.sin(rad) * inner],
+      [Math.cos(rad) * bankR, Math.sin(rad) * bankR],
+    )
+  }
+  const bankRad = Math.max(-Math.PI / 4, Math.min(Math.PI / 4, s.roll))
+  g.save()
+  g.rotate(bankRad)
+  line([0, bankR + 2], [-7, bankR + 13], [7, bankR + 13], [0, bankR + 2])
+  g.restore()
   g.restore()
   // Radar altitude and the local route ceiling share a moving scale.
   g.save()
@@ -300,6 +388,24 @@ export function sight(s, V, w, h, path, profile, ground) {
   const c = s.combat
   if (!s.tour) threats(g, c, V, { x, y, w, h, scale, focal, line, text })
   clearAirframe(g, V, project)
+  // Break-X + PULL UP flash across center sight on terrain / GCAS warning.
+  if (s.warning || s.recovery > 0.08) {
+    const flash = s.still || Math.floor(s.time * 8) % 2 === 0
+    if (flash) {
+      g.save()
+      g.translate(w / 2, h / 2)
+      g.scale(scale, scale)
+      g.globalAlpha = 1
+      g.strokeStyle = g.fillStyle = DANGER
+      g.lineWidth = 4.5
+      line([-88, -88], [88, 88])
+      line([88, -88], [-88, 88])
+      g.font = 'bold 24px ui-monospace, monospace'
+      g.textAlign = 'center'
+      text('PULL UP', 0, -104)
+      g.restore()
+    }
+  }
   if (c.target) {
     const p = project(c.target.p)
     if (!p) return

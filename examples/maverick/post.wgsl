@@ -233,6 +233,22 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  let bright=dot(color,vec3f(.21,.72,.07));
  color+=vec3f(.8,.88,1.)*streaks*smoothstep(.42,1.,radius)*rush*(.07+bright*.2)*(1.-jet.a);
  color=mix(color,vec3f(1.1,.16,.05),u.air.z*.34*smoothstep(.55,1.15,length((uv-.5)*vec2f(1.,1.15))*1.5));
+ let gGrey=u.gates[0].axis.w;
+ let redout=u.gates[0].right.w;
+ if(gGrey>.001||redout>.001){
+  let edgeR=length((uv-.5)*vec2f(aspect,1.));
+  let luma=dot(color,vec3f(.2126,.7152,.0722));
+  if(gGrey>.001){
+   let desat=saturate(gGrey*(.55+.45*smoothstep(.18,.72,edgeR)));
+   color=mix(color,vec3f(luma),desat);
+   let tunnel=smoothstep(mix(.85,.14,gGrey),mix(1.35,.58,gGrey),edgeR);
+   color*=1.-gGrey*(.22+.76*tunnel);
+  }
+  if(redout>.001){
+   let redEdge=smoothstep(.22,.92,edgeR);
+   color=mix(color,vec3f(1.05,.12,.06)*(.25+.75*luma),saturate(redout*(.18+.55*redEdge)));
+  }
+ }
  return vec4f(color*(1.-u.wreck.w),1);
 }
 
