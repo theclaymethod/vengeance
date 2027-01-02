@@ -48,8 +48,8 @@
       "id": "breaking-surf",
       "title": "Breaking Surf",
       "tier": "showcase",
-      "summary": "Ride inside a hollow golden-hour wave as a 4.9 KB neural FLIP field curls the lip and births translucent foam.",
-      "alt": "View from inside a curling turquoise ocean barrel backlit by golden sunlight and white spray.",
+      "summary": "Rise from underwater caustics into a curling neural FLIP barrel, sweep onto a POM basalt cliff, and unleash a Blood WASM shockwave that parts the ocean and cloud deck.",
+      "alt": "A caped warrior on a basalt cliff unleashes a glowing Mach shockwave that parts the ocean into two towering turquoise walls and splits the clouds.",
       "thumb": "./examples/thumbs/breaking-surf.webp",
       "embed": "./examples/breaking-surf/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/breaking-surf"
