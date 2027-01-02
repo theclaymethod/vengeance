@@ -21,6 +21,8 @@ struct Vehicle {
 }
 @group(0) @binding(9) var<storage,read> traffic:array<Vehicle>;
 @group(0) @binding(10) var<storage,read> neighbors:array<u32>;
+@group(0) @binding(36) var carProbe:texture_cube<f32>;
+@group(0) @binding(37) var cubeSampler:sampler;
 struct Hit {
  @builtin(position) pos:vec4f,
  @location(0) world:vec3f,
@@ -62,6 +64,7 @@ fn project(p:vec3f)->vec4f {
  var q=p-c.eye.xyz;
  if(c.params.w==1.){q.y=-p.y-c.eye.y;}
  let r=turn(q,-c.params.x);
+ if(c.clock.y==3.){return vec4f(r.x,r.z,-r.y-.12,-r.y);}
  if(c.clock.y==2.){return vec4f(r.x,-r.z,r.y-.12,r.y);}
  if(c.clock.y>0.){return vec4f(r.xy,r.z-.12,r.z);}
  if(c.clock.z!=0.){
@@ -451,7 +454,10 @@ fn sprawl(p:vec3f,footprint:f32)->vec3f {
   return vec4f(mix(open.rgb,sprawl(c.eye.xyz+dir*range,range*spread/-dir.y),high*smoothstep(.015,.07,-dir.y)),1.);
  }
  var height=.46-p.y/c.screen.y;
- if(c.clock.y>0.){height=select(ndc.y,1.,c.clock.y==2.)/length(vec3f(ndc,1.));}
+ if(c.clock.y>0.){
+  let cy=select(select(ndc.y,1.,c.clock.y==2.),-1.,c.clock.y==3.);
+  height=cy/length(vec3f(ndc,1.));
+ }
  return vec4f(skyColor(height),1);
 }
 // Decode the interpolated street probe into sharp and satin reflections.
@@ -684,7 +690,61 @@ fn vehicleLight(b:Hit,d:vec3f,background:vec3f,rough:f32)->vec3f {
  }
  return result;
 }
-fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32)->vec4f{
+// Specular AA GGX NDF with Kaplanyan/Toksvig curvature variance.
+fn ggxAA(ndh:f32,r:f32,kappa:f32)->f32 {
+ let r2=min(r*r+.0047+kappa*.45,1.);
+ let a=r2*r2;
+ let d=ndh*ndh*(a-1.)+1.;
+ return a/(3.14159265*d*d+1e-5);
+}
+// Analytical overhead streetlamp / light-strip capsule reflection (High Pass rmLamp style).
+fn lampRibbon(p:vec3f,R:vec3f,a:vec3f,b:vec3f,radius:f32,rough:f32)->f32 {
+ let l0=a-p;
+ let ld=b-a;
+ let rDotLd=dot(R,ld);
+ let denom=max(1e-4,dot(ld,ld)-rDotLd*rDotLd);
+ let t=saturate((dot(R,l0)*rDotLd-dot(l0,ld))/denom);
+ let q=l0+ld*t;
+ let proj=dot(q,R);
+ if(proj<=.05){return 0.;}
+ let dist=length(q);
+ let perp=length(q-R*proj);
+ let ang=perp/max(.25,dist);
+ let eff=clamp(rough+radius/max(.5,dist),.018,.85);
+ let x=ang/eff;
+ let core=exp(-x*x*2.4);
+ let halo=exp(-x*x*.32)*.26;
+ let atten=52./(32.+dist*dist);
+ return (core+halo)*atten*(radius/max(.08,eff*dist*.45+.12));
+}
+// Mip-locked 0.6 mm metallic flake micro-normal; fades cleanly before Nyquist.
+fn metallicFlake(localPos:vec3f,n:vec3f,foot:f32)->vec4f {
+ let vis=1.-smoothstep(.00022,.00095,foot);
+ if(vis<=.001){return vec4f(n,0.);}
+ let cell=floor(localPos/.0006);
+ let h1=hash(cell.xz+cell.y*17.3)-.5;
+ let h2=hash(cell.zy*1.31+cell.x*23.7)-.5;
+ let h3=hash(cell.xy*1.73+cell.z*31.1)-.5;
+ return vec4f(normalize(n+vec3f(h1,h2,h3)*(.24*vis)),vis);
+}
+// Jittered rain beads / micro-droplet normal perturbation on hood, roof, and glass.
+fn rainBeadNormal(localPos:vec3f,n:vec3f,time:f32,foot:f32)->vec4f {
+ let fade=(1.-smoothstep(.005,.024,foot))*smoothstep(.24,.58,n.y);
+ if(fade<=.001){return vec4f(n,0.);}
+ let uv=localPos.xz*vec2f(22.,18.)+vec2f(0.,time*.18);
+ let cell=floor(uv);
+ let f=fract(uv)-.5;
+ let jitter=(vec2f(hash(cell+11.3),hash(cell+29.7))-.5)*.58;
+ let d=f-jitter;
+ let rad=.14+.13*hash(cell+53.1);
+ let r2=dot(d,d)/(rad*rad);
+ if(r2>=1.){return vec4f(n,0.);}
+ let h=sqrt(max(0.,1.-r2));
+ let mask=(1.-smoothstep(.65,1.,sqrt(r2)))*fade;
+ let pert=vec3f(d.x/rad,0.,d.y/rad)*(.34*h*mask);
+ return vec4f(normalize(n+pert),mask);
+}
+fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32,localFoot:f32,normalVar:f32)->vec4f{
  let m=b.code.x;
  let x=abs(b.local.x);
  let y=b.local.y;
@@ -694,36 +754,69 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32)->vec4f{
  let wheel=vec2f(abs(z)-1.43,y-.344);
  let r=length(wheel);
  if(cutout && (m==100 || m==102) && x>.54 && r<.389){discard;}
- let eyeDir=reflect(ray,n);
  let pane=m==101 || m==109;
+ let wetWeather=c.params.z==1. || c.params.z==2. || c.params.z==3. || c.params.z>=5.;
+ var coatN=n;
+ var beadMask=0.;
+ if(wetWeather && (m==100 || m==101)){
+  let bead=rainBeadNormal(b.local,n,c.clock.x,localFoot);
+  coatN=bead.xyz;
+  beadMask=bead.w;
+ }
+ let eyeDir=reflect(ray,coatN);
  let sideGlass=smoothstep(.69,.78,x);
  let axis=traffic[b.vehicle].pose.zw;
  let bow=vec2f(b.local.x*.28*(1.-sideGlass),z*.23*sideGlass);
  let offset=vec2f(axis.x,-axis.y)*bow.x+axis.yx*bow.y;
  let curve=eyeDir+vec3f(offset.x,(y-1.2)*.54-.09*sideGlass,offset.y);
  let sampleDir=select(eyeDir,normalize(vec3f(curve.x,curve.y*.60,curve.z)),pane);
- let rough=select(.03+.05*fract(f32(seed%173)*.618),.019,pane || m==103);
- var env=reflectStreet(sampleDir,b.world,rough,spread,m==100 || pane || m==103);
- if(m==100 || pane || m==103){
-  env=vehicleLight(b,sampleDir,env,rough);
+ let coatRough=select(mix(.045,.022,beadMask),.018,pane || m==103);
+ let heroBlend=select(0.,1.-smoothstep(1.8,15.,length(b.world.xz-c.screen.zw)),!mirrored && c.clock.y<=0.);
+ var env=reflectStreet(sampleDir,b.world,coatRough,spread,m==100 || pane || m==103);
+ if(heroBlend>.001 && (m==100 || pane || m==103 || m==19 || m==102 || m==107 || m==110)){
+  let coatMip=clamp(coatRough*12.+spread*1.4+sqrt(normalVar)*1.2,0.,4.5);
+  let probeEnv=textureSampleLevel(carProbe,cubeSampler,sampleDir,coatMip).rgb;
+  env=mix(env,probeEnv,heroBlend);
  }
- let f=pow(saturate(1.-abs(dot(n,ray))),3.);
- let highlight=pow(saturate(dot(eyeDir,sunDir())),110.)*select(vec3f(1.),moonlight()*5.,c.params.z>=5.);
- // Separate grazing clear coat from the diffuse base. The probe is
- // already exposed for the scene, so keep the night reflections in colour.
+ if(m==100 || pane || m==103){
+  env=vehicleLight(b,sampleDir,env,coatRough);
+ }
+ let nv=saturate(abs(dot(coatN,-ray)));
+ let f=pow(1.-nv,3.);
+ let halfVec=normalize(sunDir()-ray);
+ let ndh=saturate(dot(coatN,halfVec));
+ let keyTint=select(vec3f(1.),moonlight()*5.,c.params.z>=5.);
+ let coatSpec=ggxAA(ndh,coatRough,normalVar)*keyTint*sun;
  let coat=.23+.74*f;
- let gloss=env*coat*select(1.,1.65,night)+sun*highlight*.95;
+ let gloss=env*coat*select(1.,1.45,night)+coatSpec*.09;
  let shade=select(.69+.27*n.y+.4*sun,.47+.24*n.y+.72*sun,clearSky());
- var rgb=paint*shade*(.91-.41*f)*select(1.,.59,night)+gloss;
+ // Coarse-mip (6.5) local bounce from live cubemap probe onto car doors & fenders.
+ var ambientLight=vec3f(shade*select(1.,.48,night));
+ if(heroBlend>.001){
+  let localBounce=textureSampleLevel(carProbe,cubeSampler,n,6.5).rgb*3.14159265;
+  ambientLight=mix(ambientLight,localBounce,.65*heroBlend);
+ }
+ var rgb=paint*ambientLight*(.91-.41*f)+gloss;
  if(m==100){
-  // Flake under lacquer. The pigment tints a broad reflection, then a thin
-  // dielectric coat adds an untinted sharp one that takes over at the edges.
-  let coatLight=.04+.96*pow(1.-saturate(abs(dot(n,ray))),5.);
-  let flake=.9+.2*hash(floor(b.local.zy*310.)+floor(x*310.));
-  let broad=lacquer(normalize(eyeDir+n*.35),b.world,1.);
-  let metal=select(.5,.18,seed%3u==0u);
-  let pigment=paint*(shade*select(1.,.4,night)*(1.-metal)+broad*metal*2.2*flake);
-  rgb=pigment*(1.-coatLight)+env*(coatLight*1.25+.07)+sun*highlight*1.1;
+  // Dual-lobe clearcoat (rough = 0.045 topcoat over 0.42-0.74 metallic base),
+  // angle-dependent paint flop, and mip-locked 0.6 mm metallic flakes.
+  let coatFresnel=.04+.96*pow(1.-nv,5.);
+  let flop=mix(.70,1.10,nv*nv);
+  let baseRough=mix(.42,.74,fract(f32(seed%173u)*.618034));
+  let metal=select(.68,.28,seed%3u==0u);
+  let flakeInfo=metallicFlake(b.local,n,localFoot);
+  let flakeN=flakeInfo.xyz;
+  let flakeVis=flakeInfo.w;
+  let baseDir=reflect(ray,flakeN);
+  var broad=lacquer(normalize(baseDir+n*.35),b.world,baseRough);
+  if(heroBlend>.001){
+   let baseMip=clamp(baseRough*6.5+sqrt(normalVar)*.8,2.4,5.8);
+   broad=mix(broad,textureSampleLevel(carProbe,cubeSampler,baseDir,baseMip).rgb,heroBlend);
+  }
+  let baseSpec=ggxAA(saturate(dot(flakeN,halfVec)),baseRough,normalVar);
+  let flakeSparkle=mix(1.,.82+.55*pow(saturate(dot(flakeN,halfVec)),24.),flakeVis);
+  let pigment=paint*flop*(ambientLight*(1.-metal)+broad*metal*1.85*flakeSparkle+keyTint*sun*baseSpec*metal*.18);
+  rgb=pigment*(1.-coatFresnel)+env*(coatFresnel*1.42+.075)+coatSpec*(coatFresnel*.18+.025);
  }
  if(m==19){
   let angle=atan2(wheel.y,wheel.x)+sign(z)*b.motion.x;
@@ -739,17 +832,24 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32)->vec4f{
   if(r>.22 && r<.234){rgb=vec3f(.68); }
   if(c.params.z==6. && r<.234){rgb*=.48;}
  }else if(m==101 || m==109){
+  // Forward premultiplied-alpha car glass: crisp Fresnel reflections over dark interior depth.
   let post=x>.71 && (abs(z+.155)<.045 || (b.local.z< -.92 && abs(z+1.22)<.036));
-  rgb=vec3f(.01,.022,.038)+env*vec3f(.72,.84,.89)*select(.66,.34,m==109)+gloss*.12;
+  let glassF=.04+.96*pow(1.-nv,5.);
+  let glassAlpha=saturate(.26+.74*glassF);
+  let tintTrans=(1.-glassF)*exp(-.9/max(.28,nv));
+  var interior=vec3f(.012,.018,.026)+ambientLight*vec3f(.02,.028,.038);
   if(m==101){
    let seat=length(vec2f((x-.385)*6.1,(y-1.096)*8.));
-   rgb*=.78+.22*smoothstep(.83,1.08,seat);
-   rgb*=.66+.34*smoothstep(.98,1.24,y);
+   interior*=.62+.38*smoothstep(.83,1.08,seat);
+   interior*=.55+.45*smoothstep(.98,1.24,y);
   }
-  if(post){rgb*=.23;}
+  if(post){interior=vec3f(.006,.008,.011);}
+  let glassSpec=env*vec3f(.86,.93,.98)*(glassF*1.35+select(.14,.08,m==109))+coatSpec*glassF*.18;
+  rgb=interior*tintTrans*(1.-glassAlpha)+glassSpec;
+  if(post){rgb*=.35;}
   if(z< -.75 && x<.68 && m==101){
-   rgb+=.023*smoothstep(.88,.99,fract(y*27.));
-   if(abs(y-1.298)<.011 && x<.175 && z> -1.61){rgb=vec3f(.48+.52*b.motion.y,.023,.012);}
+   rgb+=.022*smoothstep(.88,.99,fract(y*27.));
+   if(abs(y-1.298)<.011 && x<.175 && z> -1.61){rgb=vec3f(.52+.52*b.motion.y,.024,.012);}
   }
  }else if(m==102 || m==107){
   rgb=vec3f(.023,.029,.038)+env*.075;
@@ -811,16 +911,25 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32)->vec4f{
   if(c.params.z>=5.){
    let noir=c.params.z==6.;
    if(m==100 || pane || m==103){
-    // Move the long fixture reflection across the clear coat and back glass.
+    // Analytical overhead streetlamp & avenue light-strip capsule reflections.
     let lampZ=lampBlock(b.world.z);
     let delta=b.world.z-lampZ;
-    let nearest=lampZ+27.*clamp(round(delta/27.),-1.,1.);
-    for(var side=-1;side<=1;side+=2){
-     let toLamp=vec3f(f32(side)*6.6,8.02,nearest)-b.world;
-     let tint=lampTint(f32(side));
-     let alignment=saturate(dot(normalize(toLamp),sampleDir));
-     let lobe=pow(alignment,36.)*.27+pow(alignment,274.)*.85;
-     rgb+=tint*lobe*(75./(42.+dot(toLamp,toLamp)));
+    let baseIdx=clamp(round(delta/27.),-1.,1.);
+    let stripRough=clamp(coatRough+sqrt(normalVar)*.35,.03,.32);
+    let coatWeight=.25+.75*pow(1.-nv,4.);
+    for(var k=-1;k<=1;k++){
+     let bayZ=lampZ+27.*(baseIdx+f32(k));
+     for(var side=-1;side<=1;side+=2){
+      let sx=f32(side);
+      let tint=lampTint(sx);
+      let armA=vec3f(sx*7.6,8.02,bayZ);
+      let armB=vec3f(sx*4.8,8.02,bayZ);
+      let stripA=vec3f(sx*6.6,8.02,bayZ-4.2);
+      let stripB=vec3f(sx*6.6,8.02,bayZ+4.2);
+      let rib=lampRibbon(b.world,sampleDir,armA,armB,.17,stripRough)*1.45+
+              lampRibbon(b.world,sampleDir,stripA,stripB,.12,stripRough+.018)*.88;
+      rgb+=tint*rib*coatWeight*select(1.,.78,pane);
+     }
     }
    }
    // Overcast paint: reflections carry the form, pigment sits underneath.
@@ -884,6 +993,21 @@ fn decodeMaterial(@builtin(global_invocation_id) id:vec3u) {
  textureStore(slopes,vec2i(id.xy),.25*(textureLoad(finer,at,0)+textureLoad(finer,at+vec2i(1,0),0)+
   textureLoad(finer,at+vec2i(0,1),0)+textureLoad(finer,at+vec2i(1,1),0)));
 }
+@group(0) @binding(38) var cubeSrc:texture_2d_array<f32>;
+@group(0) @binding(39) var cubeDst:texture_storage_2d_array<rgba16float,write>;
+@compute @workgroup_size(8,8,1)
+fn downsampleCube(@builtin(global_invocation_id) id:vec3u) {
+ let dims=textureDimensions(cubeDst);
+ if(id.x>=dims.x || id.y>=dims.y || id.z>=6u){return;}
+ let p=vec2i(id.xy)*2;
+ let layer=i32(id.z);
+ let s=.25*(
+  textureLoad(cubeSrc,p,layer,0)+
+  textureLoad(cubeSrc,p+vec2i(1,0),layer,0)+
+  textureLoad(cubeSrc,p+vec2i(0,1),layer,0)+
+  textureLoad(cubeSrc,p+vec2i(1,1),layer,0));
+ textureStore(cubeDst,vec2i(id.xy),layer,s);
+}
 
 @group(0) @binding(22) var lettering:texture_2d<f32>;
 // The warm industrial layer sits over a colder street canyon. Use the
@@ -898,6 +1022,7 @@ fn lampTint(x:f32)->vec3f {
 }
 // World direction through a pixel, inverting project() for every camera.
 fn pixelRay(ndc:vec2f)->vec3f {
+ if(c.clock.y==3.){return normalize(vec3f(ndc.x,-1.,ndc.y));}
  if(c.clock.y==2.){return normalize(vec3f(ndc.x,1.,-ndc.y));}
  var v=vec3f(ndc*vec2f(c.eye.w,1.)/c.params.y,1.);
  if(c.clock.y>0.){v=vec3f(ndc,1.);}
@@ -2018,6 +2143,10 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
  let ray=normalize(p-eye);
  var reflectedRay=reflect(ray,n);
  let spread=length(fwidth(reflectedRay));
+ let localFoot=max(length(fwidth(b.local)),1e-5);
+ let dndx=dpdx(n);
+ let dndy=dpdy(n);
+ let normalVar=clamp(dot(dndx,dndx)+dot(dndy,dndy),0.,.5);
  var shadow:f32;
  if(c.params.z>=5.){shadow=moonVisible(p+n*.11);}
  else{
@@ -2176,50 +2305,58 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
   let ripple=(water.rg-.502)*.12+vec2f(.006,-.014)*live.y+vec2f(hash(floor(p.xz*49.))-.5)*select(.005,0.,district);
   if(district){
    let rut=1.-smoothstep(.12,.58,track);
-   // Passing tires squeegee water out of the wheel tracks, leaving drier,
-   // higher-roughness ruts alongside mirror-like puddle patches.
+   // Two-regime wet road: (1) damp micro-rough asphalt preserving stone normals,
+   // (2) standing puddles flattening asphalt normals by 97% for mirror reflections,
+   // broken up by drier, higher-roughness tire tracks.
    let dryTrack=rut*step(l,6.6)*(.62+.38*swell(p.xz*vec2f(1.2,.11)+3.7));
    let centerPool=(1.-smoothstep(.18,.68,middle))*step(l,6.6);
    let level=pools(p.xz,centerPool)-.21*dryTrack+.35*water.a;
    let shore=max(.012,.05*pixel.y);
-   let deep=smoothstep(.59-shore,.625+shore,level);
-   let damp=smoothstep(.38,.59,level);
+   let puddle=smoothstep(.58-shore,.62+shore,level);
+   let damp=smoothstep(.36,.58,level);
+   let puddleFlat=1.-.97*puddle;
    // Roughness of the stones, plus the slopes this pixel is too wide to show.
    let scale=vec2f(4.7);
    let moment=textureSampleGrad(moments,tile,coords/scale,dx/scale,dy/scale).rgb;
    let mean=moment.gb-.5;
    let variance=max(0.,moment.r*.125-dot(mean,mean));
-   let micro=mix(.54,.38,max(oil*.7,white*.6))+.28*dryTrack*(1.-deep)-.16*damp;
-   let rough=mix(clamp(pow(pow(micro,4.)+2.6*variance*(1.-.55*damp),.25),.24,.88),.024,deep);
-   // Close up the same stones tilt the film one by one.
+   let micro=mix(.54,.38,max(oil*.7,white*.6))+.28*dryTrack*(1.-puddle)-.18*damp;
+   let dampRough=clamp(pow(pow(micro,4.)+2.6*variance*(1.-.55*damp),.25),.24,.88);
+   let rough=mix(dampRough,.015,puddle);
+   // Damp regime tilts the film with stone normals; puddle flattens stone normals by 97%.
    let slope=vec2f(base_.a,response.x)-.5;
-   let tilt=(ripple*.8+slope*.065*(1.-deep))*(1.-.58*damp)+ripple*deep*.5;
+   let flatSlope=slope*puddleFlat;
+   let tilt=(ripple*.75+flatSlope*.068)*(1.-.52*damp)+ripple*puddle*.45;
    let depth=distance(p,c.eye.xyz);
    let uv=b.pos.xy/c.screen.xy+tilt*smoothstep(.0,7.,depth);
    let facing=saturate(-ray.y);
    let fresnel=.02+.98*pow(1.-facing,5.);
-   let film=mix(mix(.11,.42,damp)*(1.-.48*dryTrack),1.,deep);
+   let film=mix(mix(.11,.42,damp)*(1.-.48*dryTrack),1.,puddle);
    // Gaps between stones hide part of the sky from the film. A puddle's surface
    // lies above them, so give back exactly what that occlusion took.
    let ao=saturate(1.-.42*joint-.5*(1.-response.z)-.2*response.w);
    let visible=max(.3,saturate(pow(facing+ao,exp2(-16.*rough-1.))-1.+ao));
-   let lift=mix(1.,1./visible,deep);
-   let body=mix(.06+.09*damp,.04,deep);
-   roadReflection=roadMirror(uv,rough,depth)*(fresnel*1.55+body)*film*visible*lift;
+   let lift=mix(1.,1./visible,puddle);
+   let body=mix(.06+.09*damp,.035,puddle);
+   let facet=normalize(vec3f(-flatSlope.x*.34-ripple.x*1.5,1.,-flatSlope.y*.34-ripple.y*1.5));
+   if(c.clock.y>0.){
+    roadReflection=lacquer(reflect(ray,facet),p,rough)*(fresnel*1.4+body)*film;
+   }else{
+    roadReflection=roadMirror(uv,rough,depth)*(fresnel*1.55+body)*film*visible*lift;
+   }
    // The mirror is too coarse for so small a moon, so the wet stones catch it here.
-   let facet=normalize(vec3f(-slope.x*.34*(1.-.8*deep)-ripple.x*1.6,1.,-slope.y*.34*(1.-.8*deep)-ripple.y*1.6));
    let between=normalize(moonDir-ray);
-   let alpha=max(.04,rough*rough);
+   let alpha=max(.03,rough*rough);
    let lobe=saturate(dot(facet,between));
    let peak=lobe*lobe*(alpha*alpha-1.)+1.;
    let spark=min(14.,alpha*alpha/(3.14159*peak*peak));
    let bend=.02+.98*pow(1.-saturate(dot(between,moonDir)),5.);
    roadReflection+=moonlight()*spark*bend*moonDir.y*film*visible*shadow*1.6;
    // Foam, tyre spray, dark wet puddles, and lighter matte-dry tire tracks.
-   color*=1.-.52*deep-.22*damp*(1.-deep)+.16*dryTrack*(1.-deep);
-   roadReflection*=1.-.35*live.x*(1.-deep);
+   color*=1.-.56*puddle-.25*damp*(1.-puddle)+.16*dryTrack*(1.-puddle);
+   roadReflection*=1.-.35*live.x*(1.-puddle);
   }else if(rainy){
-   let reflected=textureSampleLevel(mirror,linearSampler,b.pos.xy/c.screen.xy+ripple,0.).rgb;
+   let reflected=select(textureSampleLevel(mirror,linearSampler,b.pos.xy/c.screen.xy+ripple,0.).rgb,lacquer(reflect(ray,n),p,.15),c.clock.y>0.);
    if(nightScene()){
     let sheen=max(wet,.74*water.a);
     roadReflection=reflected*sheen*(.74+.42*pow(1.-abs(ray.y),3.));
@@ -2236,7 +2373,7 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
   let d=abs(turn(p-vec3f(c.screen.z,0,c.screen.w),-c.params.x));
   color*=.32+.68*smoothstep(.9,1.32,max(d.x,d.z*.43));
  }else if(cutout && (m==19 || m>=100)){
-  let paint=autoPaint(b,ray,n,sun,nightScene(),spread);
+  let paint=autoPaint(b,ray,n,sun,nightScene(),spread,localFoot,normalVar);
   // Explicit exposure reserves alpha 0 for the rig, 255 for scenery.
   if(c.clock.y<0.){return vec4f(paint.rgb,f32(b.vehicle+1u)/255.);}
   return paint;

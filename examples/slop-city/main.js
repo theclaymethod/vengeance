@@ -29,6 +29,7 @@ class Drive {
     this.auto = auto
     this.water = new Water(mode)
     this.time = this.yaw = this.turn = this.speed = this.tick = 0
+    this.cam = { heading: 0, jerk: 0, jerkV: 0, latG: 0, accel: 0, fov: 0, gear: 0 }
     this.x = 1.65
     this.z = startZ
     this.data = new Float32Array(data)
@@ -75,16 +76,16 @@ class Drive {
     this.codes[j + 7] = playerSeed
   }
   remember() {
-    const { before, x, z, yaw, time, swing } = this
+    const { before, x, z, yaw, time, swing, cam } = this
     before.instances.set(this.instances)
-    Object.assign(before, { x, z, yaw, time })
+    Object.assign(before, { x, z, yaw, time, cam: { ...cam } })
     before.swing = swing && {
       route: swing, p: [...swing.p], follow: [...swing.follow], view: swing.view && [...swing.view], time: swing.time,
     }
   }
   // Draw a pose between the last two steps. Water and collisions keep their own clock.
   present(mix, draw) {
-    const { before, instances, x, z, yaw, time, swing } = this
+    const { before, instances, x, z, yaw, time, swing, cam } = this
     const blend = (a, b) => a + (b - a) * mix
     const now = swing && { p: swing.p, follow: swing.follow, view: swing.view, time: swing.time }
     if (mix < 1) {
@@ -99,6 +100,15 @@ class Drive {
       this.z = blend(before.z, z)
       this.yaw = blend(before.yaw, yaw)
       this.time = blend(before.time, time)
+      this.cam = {
+        heading: blend(before.cam.heading, cam.heading),
+        jerk: blend(before.cam.jerk, cam.jerk),
+        jerkV: cam.jerkV,
+        latG: blend(before.cam.latG, cam.latG),
+        accel: blend(before.cam.accel, cam.accel),
+        fov: blend(before.cam.fov, cam.fov),
+        gear: cam.gear,
+      }
       if (swing && before.swing?.route === swing) {
         swing.p = swing.p.map((v, k) => blend(before.swing.p[k], v))
         swing.follow = swing.follow.map((v, k) => blend(before.swing.follow[k], v))
@@ -111,7 +121,7 @@ class Drive {
     try {
       draw(this)
     } finally {
-      Object.assign(this, { instances, x, z, yaw, time, codes: new Uint32Array(instances.buffer) })
+      Object.assign(this, { instances, x, z, yaw, time, cam, codes: new Uint32Array(instances.buffer) })
       if (now) Object.assign(swing, now)
     }
   }
@@ -125,6 +135,8 @@ class Drive {
       if (this.tick % 2 === 0) this.water.advance()
       this.finished = this.swing.p[2] >= endZ
     } else {
+      const prevSpeed = this.speed
+      const prevYaw = this.yaw
       const axis = (pos, neg) => +keys.has(pos) - keys.has(neg)
       this.brake = keys.has('ArrowDown')
       const gas = this.auto || keys.has('ArrowUp')
@@ -164,6 +176,31 @@ class Drive {
       }
       this.x = x
       this.z = Math.min(z, endZ)
+      // 4-term High Pass chase-camera state: slip heading, longitudinal jerk spring,
+      // lateral-G sway/roll, and speed + acceleration FOV breathing.
+      const cam = this.cam
+      const realAccel = (this.speed - prevSpeed) / dt
+      const yawRate = (this.yaw - prevYaw) / dt
+      const velHeading = this.speed > 0.4 ? Math.atan2(Math.sin(this.yaw) * this.speed, Math.cos(this.yaw) * this.speed) : this.yaw
+      const steerTarget = this.auto ? steer * 0.37 : this.turn
+      const slipAngle = steerTarget - this.yaw
+      const targetHeading = 0.5 * velHeading + 0.5 * (this.yaw + slipAngle * 0.85)
+      cam.heading += (targetHeading - cam.heading) * (1 - Math.exp(-9 * dt))
+      // High-pass longitudinal jerk spring + subtle upshift kick
+      const gear = this.speed > 10.2 ? 2 : this.speed > 5.2 ? 1 : 0
+      const shiftKick = gear > cam.gear && realAccel > 1.5 ? 2.8 : 0
+      cam.gear = gear
+      const jerkInput = (realAccel - cam.accel) * 0.42 + shiftKick
+      cam.accel += (realAccel - cam.accel) * (1 - Math.exp(-10 * dt))
+      cam.jerkV += (jerkInput - 34 * cam.jerk - 11.5 * cam.jerkV) * dt
+      cam.jerk = clamp(cam.jerk + cam.jerkV * dt, -0.55, 0.85)
+      // Lateral-G sway + roll
+      const rawLatG = clamp((this.speed * yawRate + this.speed * slipAngle * 1.4) / 9.81, -1.2, 1.2)
+      cam.latG += (rawLatG - cam.latG) * (1 - Math.exp(-8 * dt))
+      // Speed + acceleration FOV breathing
+      const speedNorm = clamp(this.speed / 14, 0, 1)
+      const targetFov = speedNorm * speedNorm * 0.068 + clamp(cam.accel / 6, -0.02, 0.045) * 0.65
+      cam.fov += (targetFov - cam.fov) * (1 - Math.exp(-6 * dt))
       this.traffic()
       this.tires(this.x, this.z, this.speed)
       this.water.advance()
