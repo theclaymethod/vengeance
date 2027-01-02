@@ -1,5 +1,7 @@
-// Stateless ballistic spray: every droplet cloud is a pure function of time, so any frame can be seeked.
+// Surf and cliff splashes are pure functions of time. Everything torn off the live basin is integrated in sim.wgsl.
 @group(2) @binding(0) var sceneDepth: texture_depth_2d;
+struct Drop { pos: vec3f, life: f32, vel: vec3f, size: f32 }
+@group(2) @binding(1) var<storage, read> drops: array<Drop>;
 struct Puff { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) tone: vec4f, @location(2) pos: vec3f, @location(3) @interpolate(flat) seed: vec2f }
 fn rnd(i: u32, k: f32) -> f32 { return hash2(vec2f(f32(i) * .731 + k * 17.3, k * 3.1 + f32(i & 1023u) * 1.37)).x; }
 
@@ -21,7 +23,7 @@ fn rnd(i: u32, k: f32) -> f32 { return hash2(vec2f(f32(i) * .731 + k * 17.3, k *
       birth = vec3f(tubeX(z2) - .6 + 1.8 * r1.y, 8.9 - 5. * smoothstep(F.flags.y, F.flags.y + 18., z2), z2); vel = vec3f(3. + r2.x * 4., 2.4 + 2.6 * r2.y, -1.);
       size = .16 + .5 * r2.y; fade = .09; fall = 1.8;
     }
-  } else if (kind < 3u || F.shock.z <= 0.) {
+  } else {
     let swellBeat = floor(t / 3.1 + rnd(i % 7u, 9.)); let since = fract(t / 3.1 + rnd(i % 7u, 9.)) * 3.1;
     let along = (r1.x - .5) * 2.; let back = pow(abs(along), 1.5) * 62.;
     let w = mix(6.2, 34., smoothstep(4., 110., back));
@@ -32,25 +34,6 @@ fn rnd(i: u32, k: f32) -> f32 { return hash2(vec2f(f32(i) * .731 + k * 17.3, k *
     size = 1.1 + 2.3 * r2.y; fade = .20;
     let p = birth + vel * since - vec3f(0., 4.9, 0.) * since * since * .8;
     return emit(v, i, p, size * (1. + since * .9), fade * smoothstep(0., .15, since) * (1. - smoothstep(1.2, 3.1, since)), r1);
-  } else {
-    var s = 0.; var at: vec2f; var n: vec2f; var h = 0.;
-    if (F.shock.y > .5) {
-      let a = r1.x * 2. * PI; n = vec2f(sin(a), cos(a)); at = F.hero.xz + n * F.shock.x; h = crestHeight(F.shock.x, dot(n * F.shock.x, side), F.shock.z); s = F.shock.x;
-      vel = vec3f(n.x * -2.5, 5. + 9. * r2.x, n.y * -2.5);
-    } else {
-      s = 12. + (exp(r1.x * 4.) - 1.) / 53.6 * min(F.shock.x, 900.); let sg = select(-1., 1., (i & 8u) == 0u);
-      n = side * sg; at = F.hero.xz + d * s + n * trenchWidth(s); h = crestHeight(s, n.x, trenchPower(s)); fade = smoothstep(0., .4, trenchPower(s));
-      vel = vec3f(-n.x * (3. + 6. * r2.y) + d.x * 3., 3. + 9. * r2.x, -n.y * (3. + 6. * r2.y) + d.y * 3.);
-    }
-    if (kind == 7u) {
-      birth = vec3f(at.x - n.x * 3.5, seabed(at) + 1., at.y - n.y * 3.5); vel *= vec3f(1., .55, 1.);
-    } else { birth = vec3f(at.x, h * .96, at.y); }
-    size = (.5 + 1.7 * r2.y) * (1. + s * .0045); fade *= .075; fall = 7.;
-    if (kind == 6u && F.shock.y < .5) {
-      let tip = F.shock.x * mix(.78, 1., r1.x);
-      birth = vec3f(F.hero.x + d.x * tip, 4., F.hero.z + d.y * tip) + vec3f(side.x, 0., side.y) * (r1.y - .5) * 90.;
-      vel = vec3f(0., 12. + 26. * r2.x, 0.) + vec3f(side.x, 0., side.y) * (r2.y - .5) * 24.; let far = smoothstep(150., 800., F.shock.x); size = (4. + 6. * r2.y) * (1. + 1.4 * far); fade = mix(.05, .30, far) * F.shock.z; fall = 8.;
-    }
   }
   let p = birth + vel * age - vec3f(0., fall * .5, 0.) * age * age;
   return emit(v, i, p, size * (.7 + age * 1.1), fade * smoothstep(0., .12, age) * (1. - smoothstep(life * .35, life, age)), r1);
@@ -69,6 +52,21 @@ fn emit(v: u32, i: u32, p: vec3f, size: f32, alpha: f32, r: vec2f) -> Puff {
   let tone = ambient(vec3f(0., 1., 0.)) * .70 + vec3f(.84, 1., 1.22) * SUN_LIGHT * sun * (.030 + .15 * forward);
   let clip = select(project(world), vec4f(0.), alpha * near < .003);
   return Puff(clip, corner, vec4f(tone, alpha * near), world, vec2f(f32(i & 3u), f32((i >> 2u) & 3u)) * .25 + r * .1);
+}
+@vertex fn dropVertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Puff {
+  let d = drops[i];
+  if (d.life <= 0.) { return Puff(vec4f(0., 0., 2., 1.), vec2f(0.), vec4f(0.), vec3f(0.), vec2f(0.)); }
+  let r = hash2(vec2f(f32(i) * .37, 5.)); let corner = vec2f(f32(v & 1u), f32(v >> 1u)) * 2. - 1.;
+  let size = d.size * (1. + 1.1 * smoothstep(3., .5, d.life));
+  let drawn = vec2f(dot(d.vel, F.right.xyz), dot(d.vel, F.up.xyz)); let fast = length(drawn);
+  let y = select(vec2f(0., 1.), drawn / max(fast, .01), fast > .5); let x = vec2f(y.y, -y.x);
+  let q = x * corner.x * size + y * corner.y * size * (1. + min(fast * .055, 1.6));
+  let world = d.pos + F.right.xyz * q.x + F.up.xyz * q.y;
+  let ahead = dot(d.pos - F.eye.xyz, F.fwd.xyz);
+  let forward = pow(saturate(dot(normalize(d.pos - F.eye.xyz), F.sun.xyz)), 5.);
+  let tone = ambient(vec3f(0., 1., 0.)) * .8 + vec3f(.9, 1., 1.14) * SUN_LIGHT * sunThrough(d.pos) * (.035 + .15 * forward);
+  let alpha = mix(.55, .16, smoothstep(.06, .32, d.size)) * smoothstep(0., .7, d.life) * smoothstep(6., 22., ahead);
+  return Puff(project(world), corner, vec4f(tone, alpha), world, r);
 }
 @fragment fn sprayFragment(i: Puff) -> @location(0) vec4f {
   let r = length(i.uv); if (r > 1.) { discard; }

@@ -1,4 +1,4 @@
-import { createRenderer, loadAssets, bufferSize, MAX_CAPSULES } from './render.js';
+import { createRenderer, loadAssets, bufferSize, MAX_CAPSULES, BASIN_STEP } from './render.js';
 
 const canvas = document.querySelector('canvas');
 const output = document.querySelector('output');
@@ -72,12 +72,19 @@ function cross3(a, b) {
 
 // `?fixed` runs the four acts over 0..6 s for deterministic capture; live mode loops them over 16 s,
 // and Punch / Roar jump straight to the wind-up.
+const acts = () => isFixed ? [1.35, 2.75, 3.85, 6.0] : state.mode === 'sequence' ? [3.5, 7.6, 10.6, 18.0] : [0, 0, 0.95, 8.5];
+const loopTime = (tSec, loopDur) => isFixed ? clamp(tSec, 0, loopDur) : (((tSec - state.seqOrigin) % loopDur) + loopDur) % loopDur;
+
+// The water always gets the same seconds to respond, however briskly the camera runs through the acts.
+const LEAD_IN = 6, AFTERMATH = 8;
+function basinClock(tSec) {
+  const [, , impact, end] = acts(), t = loopTime(tSec, end);
+  return t < impact ? t * (isFixed ? LEAD_IN / impact : 1) : (isFixed ? LEAD_IN : impact) + ((t - impact) / (end - impact)) * AFTERMATH;
+}
+const basinAge = (clock) => clock - (isFixed ? LEAD_IN : acts()[2]);
+
 function evaluateTimeline(tSec) {
-  let act1End, act2End, act3End, loopDur;
-  if (isFixed) [act1End, act2End, act3End, loopDur] = [1.35, 2.75, 3.85, 6.0];
-  else if (state.mode === 'sequence') [act1End, act2End, act3End, loopDur] = [3.5, 7.6, 10.6, 18.0];
-  else [act1End, act2End, act3End, loopDur] = [0, 0, 0.95, 8.5];
-  const localT = isFixed ? clamp(tSec, 0, loopDur) : (((tSec - state.seqOrigin) % loopDur) + loopDur) % loopDur;
+  const [act1End, act2End, act3End, loopDur] = acts(), localT = loopTime(tSec, loopDur);
 
   let pos, target, fovDeg, roll = 0, act, breach = 0, punch = 0, roar = 0, charge = 0;
   let exposure = 1, front = 0, open = 0, age = 0, gust = 0.55, peel = 9;
@@ -190,7 +197,20 @@ async function init() {
   const page = warrior.memory.grow(1) * 65536;
   const capsules = new Float32Array(warrior.memory.buffer, page, MAX_CAPSULES * 12);
   const renderer = await createRenderer(device, ctx, format, assets, HERO, YAW);
-  const uniforms = new Float32Array(14 * 4);
+  const uniforms = new Float32Array(15 * 4);
+  let basinStep = -1;
+  renderer.restartBasin();
+
+  // Seeking replays the solve from rest, so a fixed frame is always the same water. Live play never resets it.
+  function stepBasin(tSec, roaring) {
+    const target = Math.floor(basinClock(tSec) / BASIN_STEP);
+    if (isFixed && target < basinStep) { renderer.restartBasin(); basinStep = -1; }
+    if (!isFixed && (target < basinStep || target > basinStep + 8)) basinStep = target - 2;
+    const ages = [];
+    for (let i = basinStep + 1; i <= target; i++) ages.push(basinAge(i * BASIN_STEP));
+    if (ages.length) renderer.advanceBasin(ages, roaring);
+    basinStep = target;
+  }
 
   function resize() {
     const [w, h] = bufferSize(canvas.clientWidth, canvas.clientHeight, isFixed ? 1 : window.devicePixelRatio || 1);
@@ -209,14 +229,17 @@ async function init() {
     const cut = Math.floor(last.act) !== Math.floor(f.act);
     const barrel = f.act < 2.35;
     const [azimuth, half] = groundSpan(f, aspect);
+    stepBasin(tSec, f.roaring);
+    const presence = smoothstep(1.55, 1.98, f.act);
     uniforms.set([
       canvas.width, canvas.height, tSec, state.curlPhase,
       ...f.pos, f.tan, ...f.right, aspect, ...f.up, +f.submerged, ...f.fwd, f.breach, ...SUN, f.charge,
       f.front, +f.roaring, f.open, f.age, ...HERO, YAW, azimuth, half, MAX_CAPSULES, f.act,
       +barrel, f.peel, f.gust, renderer.cloudDivisor,
       ...last.pos, cut ? 0 : 1, ...last.right, f.exposure, ...last.up, 0, ...last.fwd, 0,
+      presence, renderer.driftBlend(), basinClock(tSec), 0,
     ]);
-    renderer.render(uniforms, capsules, { time: tSec, submerged: f.submerged, barrel, parted: f.open > 0, hero: f.act > 1.5, spray: SPRAY });
+    renderer.render(uniforms, capsules, { time: tSec, submerged: f.submerged, barrel, basin: presence > 0, hero: f.act > 1.5, spray: SPRAY });
   }
 
   // Deterministic frame hook for examples/cinema/capture.mjs & verification

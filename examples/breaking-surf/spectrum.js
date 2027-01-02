@@ -1,8 +1,8 @@
 // JONSWAP storm sea with Hasselmann spreading, split across three FFT patches without overlap.
 const N = 256, G = 9.81, WIND = 16, FETCH = 160000;
 const PATCHES = [640, 78, 13];
-const SWELL_HEIGHT = 3.1;
-const TOWARD = Math.atan2(0.94, 0.34);
+const SWELL_HEIGHT = 5.2;
+const TOWARD = Math.atan2(-0.88, -0.48);
 
 function lgamma(x) {
   const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.001208650973866179, -0.000005395239384953];

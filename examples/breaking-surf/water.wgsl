@@ -1,4 +1,4 @@
-// Every water surface: open sea, the plunging barrel, the parted walls, plus the seabed beneath them.
+// Every water surface: open sea, the plunging barrel, and the seabed beneath them.
 struct Wet {
   @builtin(position) clip: vec4f,
   @location(0) pos: vec3f,
@@ -26,16 +26,20 @@ fn causticLight(p: vec3f, lod: f32) -> vec3f {
 }
 
 struct Foam { cover: f32, tint: f32, h: vec2f }
-// Foam breaks from solid froth into lace and then single strands as coverage falls.
+fn lace(uv: vec2f) -> vec3f {
+  let a = textureSample(foamTex, wrap, uv / 11.5);
+  let b = textureSample(foamTex, wrap, vec2f(uv.x * .8 - uv.y * .6, uv.x * .6 + uv.y * .8) / 3.3 + .3);
+  return vec3f(a.r * .62 + b.r * .38, a.g * .45 + b.g * .55, b.r);
+}
+// Solid froth opens into gaps, then films, then wisps as coverage falls. No threshold is sharper than a pixel.
+fn froth(l: vec3f, amount: f32) -> Foam {
+  let k = 1.02 - amount * 1.06; let soft = .10 + fwidth(l.x) * .7;
+  let cover = smoothstep(k - soft, k + soft, l.x) * smoothstep(.0, .08, amount);
+  return Foam(cover * mix(.72, 1., saturate(amount * 1.3)), l.y * .55 + saturate((l.x - k) * 1.4) * .5, vec2f(dpdx(l.x), dpdy(l.x)));
+}
 fn foamSheet(uv: vec2f, amount: f32) -> Foam {
   if (amount < .004) { return Foam(0., 0., vec2f(0.)); }
-  let a = textureSample(foamTex, wrap, uv / 5.3);
-  let b = textureSample(foamTex, wrap, uv.yx / 1.37 + .3);
-  let far = textureSample(foamTex, wrap, uv / 37. + .17);
-  let web = a.r * .58 + b.r * .24 + far.b * .34;
-  let k = 1.12 - amount * 1.15;
-  let cover = smoothstep(k, k + .30, web);
-  return Foam(cover, a.g * .5 + b.g * .5, vec2f(dpdx(web), dpdy(web)));
+  return froth(lace(uv), amount);
 }
 
 fn shadeWater(P: vec3f, n: vec3f, macroN: vec3f, variance: f32, foam: Foam, thin: f32, churn: f32, sunlit: f32, mirror: vec4f) -> vec3f {
@@ -46,12 +50,12 @@ fn shadeWater(P: vec3f, n: vec3f, macroN: vec3f, variance: f32, foam: Foam, thin
   let lod = clamp(log2(1. + sqrt(variance) * 60.), 0., 5.);
   var refl = envSky(vec3f(R.x, abs(R.y) + .012, R.z), lod);
   refl = mix(refl, vec3f(.016, .026, .030), saturate(-R.y * 2.2));
-  refl = mix(refl, mirror.rgb, mirror.a);
-  let sky = ambient(macroN);
+  refl = mix(refl * vec3f(.87, .98, 1.11), mirror.rgb, mirror.a);
+  let sky = ambient(macroN) * vec3f(.90, 1., 1.06);
   let s = F.sun.xyz;
   let through = pow(saturate(dot(-V, s) * .5 + .5), 3.) * (.35 + .65 * saturate(1. - abs(dot(macroN, s))));
   var body = vec3f(.0045, .0125, .0175) * (sky * 1.3 + SUN_LIGHT * sunlit * .10);
-  body += vec3f(.0215, .0410, .0285) * SUN_LIGHT * thin * through * (.06 + .94 * sunlit);
+  body += vec3f(.0190, .0330, .0215) * SUN_LIGHT * thin * through * (.06 + .94 * sunlit);
   body += vec3f(.016, .038, .034) * sky * thin;
   let aerated = vec3f(.066, .096, .096) * (sky * .8 + SUN_LIGHT * sunlit * .11);
   body = mix(body, aerated, saturate(churn) * .55);
@@ -59,8 +63,8 @@ fn shadeWater(P: vec3f, n: vec3f, macroN: vec3f, variance: f32, foam: Foam, thin
   if (foam.cover > .003) {
     let wrapLight = saturate(dot(n, s) * .55 + .45);
     let back = pow(saturate(dot(-V, s)), 4.) * .5;
-    let white = vec3f(.62, .65, .66) * (.58 + .55 * foam.tint);
-    let lit = white * (sky * 1.1 + SUN_LIGHT * sunlit * (wrapLight + back) * .26);
+    let white = vec3f(.78, .81, .82) * (.36 + .88 * foam.tint);
+    let lit = white * (mix(vec3f(dot(sky, vec3f(.3, .5, .2))), sky, .45) * 1.35 + SUN_LIGHT * max(sunlit, .0) * (wrapLight + back) * .28);
     c = mix(c, lit, foam.cover * .96);
   }
   return c;
@@ -90,18 +94,8 @@ fn polar(id: u32) -> vec3f {
 }
 @vertex fn seaVertex(@builtin(vertex_index) id: u32) -> Wet {
   let g = polar(id); let q = g.xy;
-  let span = g.z * .018 + .02;
-  let p = seaPoint(q, span);
-  let e = max(span, .25);
-  var n = vec3f(0., 1., 0.);
-  if (F.shock.z > 0.) {
-    let r = parted(q);
-    if (r.w > 0. && r.x < 200.) {
-      let px = seaPoint(q + vec2f(e, 0.), 40.).y - seaPoint(q, 40.).y; let pz = seaPoint(q + vec2f(0., e), 40.).y - seaPoint(q, 40.).y;
-      n = normalize(vec3f(-px / e, 1., -pz / e));
-    }
-  }
-  return Wet(project(p), p, q, n, vec3f(1., 0., 0.), vec4f(q, 0., 0.));
+  let sea = seaPoint(q, g.z * .018 + .02);
+  return Wet(project(sea.p), sea.p, q, vec3f(0., 1., 0.), vec3f(1., 0., 0.), vec4f(q, 0., sea.inside));
 }
 
 fn insideBarrel(q: vec2f) -> bool {
@@ -111,11 +105,30 @@ fn insideBarrel(q: vec2f) -> bool {
   return q.y > -13. && q.y < 78. && d > -12.5 && d < 21.;
 }
 
-fn surfaceColor(i: Wet, n: vec3f, rip: Ripple, amount: f32, thin: f32, churn: f32, mirror: vec4f) -> vec3f {
-  let near = parted(i.q);
-  let foam = foamSheet(select(i.q + vec2f(rip.n.x, rip.n.z) * .5, crestUV(near.yx), near.w > 0. && near.x < 70.), amount);
-  let rough = normalize(n + vec3f(foam.h.x, 0., foam.h.y) * foam.cover * 1.5);
-  return shadeWater(i.pos, rough, i.n, rip.variance + foam.cover * .2, foam, thin, churn, sunThrough(i.pos), mirror);
+// Metres of water between a point and the sun, marched through the live surface: shadows and thin-crest glow alike.
+fn waterTowardSun(p: vec3f, jitter: f32) -> f32 {
+  var t = 1.1 * (1. + .5 * jitter); var path = 0.;
+  for (var i = 0; i < 9; i++) {
+    let q = p + F.sun.xyz * t; let dt = t * .44;
+    path += dt * smoothstep(-.4, .6, basinHeight(q.xz, f32(i) * .45) - q.y);
+    t *= 1.72;
+  }
+  return path;
+}
+fn waterMirrored(p: vec3f, r: vec3f, jitter: f32) -> f32 {
+  var t = 3. * (1. + jitter); var hit = 0.;
+  for (var i = 0; i < 5; i++) {
+    let q = p + r * t;
+    hit = max(hit, smoothstep(0., 1.5 + t * .05, basinHeight(q.xz, 1. + f32(i) * .6) - q.y));
+    t *= 2.3;
+  }
+  return hit;
+}
+fn bareRock(q: vec2f, n: vec3f, sunlit: f32) -> vec3f {
+  let fine = textureSample(rockTex, wrap, q / 3.7); let wide = textureSample(rockTex, wrap, q / 21.);
+  let m = normalize(n - vec3f(fine.y - .5 + (wide.y - .5) * .7, 0., fine.z - .5 + (wide.z - .5) * .7) * 1.1);
+  let stone = mix(vec3f(.014, .016, .017), vec3f(.052, .049, .043), fine.a * .7 + wide.a * .3) * (.4 + .8 * smoothstep(.15, .6, fine.r));
+  return stone * (ambient(m) * .7 + SUN_LIGHT * sunlit * saturate(dot(m, F.sun.xyz)) * .3);
 }
 
 // Looking up through the surface: Snell's window inside total internal reflection.
@@ -133,20 +146,69 @@ fn fromBelow(P: vec3f, n: vec3f) -> vec3f {
 
 @fragment fn seaFragment(i: Wet) -> @location(0) vec4f {
   if (insideBarrel(i.q)) { discard; }
-  let r = parted(i.q);
-  if (r.w > 0. && r.x < 6.5) { discard; }
-  let amp = swell(i.q);
-  let rip = seaRipple(i.q, dpdx(i.q), dpdy(i.q), amp);
-  let n = normalize(vec3f(rip.n.x + i.n.x, rip.n.y * i.n.y, rip.n.z + i.n.z));
-  if (F.up.w > .5) { return vec4f(fromBelow(i.pos, n), 1.); }
+  let dx = dpdx(i.q); let dy = dpdy(i.q);
+  let rip = seaRipple(i.q, dx, dy, swell(i.q));
+  if (F.up.w > .5) { return vec4f(fromBelow(i.pos, rip.n), 1.); }
   let big = textureSample(foamTex, wrap, i.q / 173.).b;
-  var amount = smoothstep(-.10, -.62, rip.fold) * (.35 + .8 * big);
+  let dist = distance(i.pos, F.eye.xyz);
+  let inside = i.sheet.w;
+  let uv = basinUV(i.q);
+  let ux = vec2f(dot(dx, punchSide()), dot(dx, punchDir())) / BASIN; let uy = vec2f(dot(dy, punchSide()), dot(dy, punchDir())) / BASIN;
+  let skin = mix(vec4f(0., 1., 0., 0.), textureSampleGrad(basinSkin, wrap, uv, ux, uy), inside);
+  let air = textureSampleLevel(basinAir, edge, uv, 0.) * inside;
+  let drift = textureSampleLevel(basinDrift, edge, uv, 0.) * inside;
+  let depth = mix(99., textureSampleLevel(basinShape, edge, uv, 0.).w, inside);
+
+  let N = normalize(skin.xyz);
+  let chop = smoothstep(0., 9., depth);
+  let T = normalize(vec3f(1., 0., 0.) - N * N.x); let B = normalize(vec3f(0., 0., 1.) - N * N.z);
+  let slope = rip.n.xz / max(rip.n.y, .2) * mix(.45, 1., chop) * (1. + air.x * .8);
+  let n = normalize(N + T * slope.x + B * slope.y);
+  let variance = rip.variance * (1. + air.x * 2.) + saturate(1. - dot(skin.xyz, skin.xyz)) * .35 + .01 * air.x;
+
+  var amount = smoothstep(-.16, -.70, rip.fold) * (.30 + .75 * big);
   let shore = headland(i.q);
-  amount = max(amount, 1.05 * exp(-max(shore, 0.) / (4. + 3. * big)));
-  amount = max(amount, .46 * exp(-max(shore, 0.) / 26.) * big * 1.5);
-  if (r.w > 0.) { amount = max(amount, crestFoam(r.yx, r.w)); }
-  let thin = saturate(min(i.pos.y, 4.) * .16 + .05) * smoothstep(0., .35, 1. - rip.n.y) * .8 * (1. - r.w * smoothstep(120., 40., r.x));
-  return vec4f(surfaceColor(i, n, rip, amount, thin, amount * .35, vec4f(0.)), 1.);
+  amount = max(amount, .92 * exp(-max(shore - 3., 0.) / (3. + 4. * big)));
+  amount = max(amount, .44 * exp(-max(shore, 0.) / 24.) * big * 1.4);
+  amount = max(amount, skin.w * 1.05);
+  amount = max(amount, .55 * smoothstep(2.2, .1, depth) * smoothstep(.25, .6, big + air.x * .5));
+  let wa = 1. - F.basin.y; let wb = F.basin.y;
+  let blend = (lace(i.q - basinToWorld(drift.xy)) * wa + lace(i.q - basinToWorld(drift.zw) + 31.7) * wb - .5) / sqrt(wa * wa + wb * wb) + .5;
+  let steep = inside * smoothstep(.80, .45, N.y);
+  var pattern = mix(lace(i.q), blend, inside);
+  if (steep > .01) {
+    // A falling face is read by height, and the lace on it drops with the water instead of stretching over it.
+    let fall = i.pos.y * .42 + F.view.z * 6.5; let v = i.pos.xz - F.hero.xz; let across = abs(dot(N.xz, punchSide()));
+    let sheet = mix(lace(vec2f(dot(v, punchSide()), fall)), lace(vec2f(dot(v, punchDir()) + 9., fall)), smoothstep(.25, .6, across / max(length(N.xz), .01)));
+    let strand = textureSample(foamTex, wrap, vec2f(dot(v, punchDir()) + dot(v, punchSide()), fall * .22) / 29.).a;
+    pattern = mix(pattern, sheet, steep);
+    amount = mix(amount, amount * .72 + .34 * smoothstep(.46, .74, strand), steep * smoothstep(1., 5., depth));
+  }
+  let foam = froth(pattern, amount);
+
+  let jitter = ign(i.clip.xy);
+  var path = 0.; var hidden = 0.;
+  let V = normalize(F.eye.xyz - i.pos);
+  let near = inside * smoothstep(560., 380., dist);
+  if (near > 0.) {
+    let P = vec3f(i.q.x, i.pos.y, i.q.y);
+    path = waterTowardSun(P, jitter) * near;
+    let R = reflect(-V, normalize(mix(N, n, .5)));
+    hidden = waterMirrored(P, R, jitter) * near;
+  }
+  let sunlit = sunThrough(i.pos) * exp(-path * .13);
+  let away = smoothstep(.10, -.30, dot(N, F.sun.xyz));
+  var thin = away * exp(-path * .42) * smoothstep(1., 5., i.pos.y) * .8;
+  thin = max(thin, saturate(min(i.pos.y, 4.) * .14) * smoothstep(0., .35, 1. - rip.n.y) * .55 * exp(-path * .3));
+  let mirror = vec4f(vec3f(.013, .019, .021) + vec3f(.055, .06, .06) * skin.w, hidden * .9);
+  let froze = normalize(n + (T * foam.h.x + B * foam.h.y) * foam.cover * -2.2);
+  let light = mix(sunThrough(i.pos), sunlit, inside);
+  var c = shadeWater(i.pos, froze, N, variance + foam.cover * .2, foam, thin, saturate(amount * .30 + air.x * .55), light, mirror);
+  if (depth < 3.) {
+    let seen = exp(-depth * 2.1) * (1. - foam.cover);
+    c = mix(c, bareRock(i.q, N, light) + c * .35, seen);
+  }
+  return vec4f(c, 1.);
 }
 
 // ---- Plunging barrel. Cross-section: trough, overturning face, falling lip, back slope.
@@ -195,7 +257,7 @@ fn barrelPoint(u: f32, z: f32) -> vec3f {
 fn barrelArc(u: f32) -> f32 { return select(4.1 * (min(u, .62) - .12) / .5 * PI * 1.35 + max(u - .62, 0.) * 40., 13. * (u / .12 - 1.), u < .12); }
 fn barrelSurface(u: f32, z: f32) -> vec3f {
   let p = barrelPoint(u, z);
-  let sea = seaPoint(p.xz, .4);
+  let sea = seaPoint(p.xz, .4).p;
   let seam = smoothstep(0., .05, u) * (1. - smoothstep(.955, 1., u)) * smoothstep(-13., -9., z) * (1. - smoothstep(66., 78., z));
   return mix(vec3f(p.x, sea.y, z), p + vec3f(0., (sea.y) * .6, 0.), seam);
 }
@@ -226,7 +288,7 @@ fn barrelSurface(u: f32, z: f32) -> vec3f {
   let variance = .0008 + .3 * max(small.z - dot(small.xy, small.xy), 0.) + .1 * max(tiny.z - dot(tiny.xy, tiny.xy), 0.);
   let bumped = normalize(n - T * s.x - B * s.y);
   if (F.up.w > .5) {
-    let boil = foamSheet(i.q * .6, .62 * exp(-pow((i.pos.x - tubeCentre(i.pos.z).x + 4.) / 4.2, 2.)) + .22);
+    let boil = foamSheet(i.q * .6, .62 * exp(-pow((i.pos.x - tubeCentre(i.pos.z).x + 4.) / 4.2, 2.)) + .15);
     let under = fromBelow(i.pos, normalize(vec3f(bumped.x, abs(bumped.y) + .05, bumped.z)));
     return vec4f(mix(under, vec3f(.13, .19, .20) * (.5 + boil.tint), boil.cover * .8), 1.);
   }
@@ -238,10 +300,10 @@ fn barrelSurface(u: f32, z: f32) -> vec3f {
   let tip = exp(-pow((u - .62) / .014, 2.));
   let closed = 1. - tubeOpen(i.pos.z);
   let trough = 1. - smoothstep(.06, .15, u);
-  var amount = .30 * nn.b * closed + .56 * tip + lip * (.10 + .42 * smoothstep(.45, .8, streak)) + .40 * smoothstep(.62, .85, streak) * face * (.35 + .65 * arc);
+  var amount = .30 * nn.b * closed + .44 * tip * smoothstep(.40, .72, streak) + lip * .44 * smoothstep(.48, .82, streak) + .40 * smoothstep(.62, .85, streak) * face * (.35 + .65 * arc);
   let landing = exp(-pow((i.pos.x - tubeCentre(i.pos.z).x + 4.9) / 2.3, 2.)) * trough * closed;
-  amount = max(amount, landing * 1.15);
-  amount = max(amount, trough * .44 * closed);
+  amount = max(amount, landing * .58);
+  amount = max(amount, trough * .33 * closed);
   let foam = foamSheet(q, amount);
   let thickness = mix(1., .0, smoothstep(.34, .60, u));
   let veil = .35 + 1.25 * smoothstep(.25, .8, streak) * (.6 + .4 * saturate(1. - s.y * 2.));
@@ -260,98 +322,7 @@ fn barrelSurface(u: f32, z: f32) -> vec3f {
   return vec4f(c, 1.);
 }
 
-// Foam is torn off the back slope, drawn over the crest and down the face in one continuous sheet.
-// uv: metres along the wall, metres outward from the crest (negative down the face).
-fn crestFoam(uv: vec2f, power: f32) -> f32 {
-  let torn = textureSample(foamTex, wrap, vec2f(uv.x, uv.y * .45 + F.view.z * 2.) / 61.).b;
-  let big = textureSample(foamTex, wrap, uv / 173.).b;
-  return power * (.16 + .80 * torn) * exp(-max(uv.y - 2., 0.) / (5. + 24. * big * torn));
-}
-fn crestUV(uv: vec2f) -> vec2f { return vec2f(uv.x, uv.y + F.view.z * 5.) * .30; }
-
-// ---- Walls of the parted sea.
-const WALL_LENGTH = 520u;
-const WALL_RISE = 110u;
-fn wallPoint(k: f32, v: f32, side: f32) -> vec3f {
-  let roar = F.shock.y > .5;
-  let d = punchDir(); let sideDir = punchSide();
-  var origin: vec2f; var outward: vec2f; var s = 0.; var a = 0.; var metre = 0.;
-  if (roar) {
-    let ang = k * PI * side;
-    let radial = d * cos(ang) + sideDir * sin(ang);
-    origin = F.hero.xz + radial * F.shock.x; outward = radial; s = F.shock.x; a = dot(radial * F.shock.x, sideDir);
-    metre = ang * F.shock.x;
-  } else {
-    s = -24. + 30. * (exp(k * log(1. + (F.shock.x + 24.) / 30.)) - 1.);
-    a = side * trenchWidth(s);
-    origin = F.hero.xz + d * s + sideDir * a; outward = sideDir * side; metre = s;
-  }
-  let power = select(trenchPower(s), F.shock.z, roar);
-  if (v < .22) { return seaPoint(origin + outward * mix(9., 0., v / .22), 2.); }
-  let w = (v - .22) / .78;
-  let crest = seaPoint(origin, 2.);
-  let foot = seabed(origin) - 1.5;
-  let height = crest.y - foot;
-  let t = F.view.z;
-  let g = vec3f(metre * .062, w * height * .055 + t * .45, select(side * 7., 0., roar));
-  let bulge = (smoothNoise(g) - .5) * 11. + (smoothNoise(g * 2.7 + 3.) - .5) * 5.2 + (smoothNoise(g * 6.1 + 9.) - .5) * 2.3;
-  let curl = -(2.4 + 6.5 * smoothNoise(vec3f(metre * .05, 2., t * .3))) * sin(saturate(w * 4.6) * PI);
-  let hollow = 6.5 * sin(saturate((w - .12) / .8) * PI) - 8. * smoothstep(.74, 1., w);
-  let push = (curl + hollow + bulge * smoothstep(0., .08, w)) * power;
-  let y = mix(crest.y, foot, pow(w, 1.12)) + 2.6 * sin(saturate(w * 8.) * PI) * power;
-  let p = origin + outward * push;
-  return vec3f(p.x, y, p.y);
-}
-@vertex fn wallVertex(@builtin(vertex_index) id: u32, @builtin(instance_index) which: u32) -> Wet {
-  let v = f32(id % (WALL_RISE + 1u)) / f32(WALL_RISE);
-  let k = f32(id / (WALL_RISE + 1u)) / f32(WALL_LENGTH);
-  let side = select(-1., 1., which == 1u);
-  let p = wallPoint(k, v, side);
-  let dk = wallPoint(min(k + .0015, 1.), v, side) - wallPoint(max(k - .0015, 0.), v, side);
-  let dv = wallPoint(k, min(v + .008, 1.), side) - wallPoint(k, max(v - .008, 0.), side);
-  let n = normalize(cross(dk, dv)) * side;
-  let rel = p.xz - F.hero.xz;
-  let along = select(dot(rel, punchDir()), k * side * PI * F.shock.x, F.shock.y > .5);
-  let arc = select(-(v - .22) / .78 * 66., mix(9., 0., v / .22), v < .22);
-  return Wet(project(p), p, p.xz, n, normalize(dk), vec4f(along, arc, v, 2.));
-}
-@fragment fn wallFragment(i: Wet) -> @location(0) vec4f {
-  let V = normalize(F.eye.xyz - i.pos);
-  var n = normalize(i.n);
-  if (dot(n, V) < 0.) { n = -n; }
-  let T = normalize(i.tangent - n * dot(i.tangent, n)); let B = normalize(cross(n, T));
-  let t = F.view.z; let v = i.sheet.z;
-  let q = vec2f(i.sheet.x, i.sheet.y * .6 + t * 4.5);
-  let dx = dpdx(q); let dy = dpdy(q);
-  let a = textureSampleGrad(seaSlope, wrap, q / 47., 1, dx / 47., dy / 47.);
-  let b = textureSampleGrad(seaSlope, wrap, q / 11.3, 2, dx / 11.3, dy / 11.3);
-  let s = a.xy * .95 + b.xy * 1.0;
-  let variance = .004 + .5 * max(a.z - dot(a.xy, a.xy), 0.) + max(b.z - dot(b.xy, b.xy), 0.);
-  let bumped = normalize(n - T * s.x - B * s.y);
-  let fall = textureSample(foamTex, wrap, vec2f(i.sheet.x / 23., (i.sheet.y + t * 9.) / 150.)).a;
-  let fallFine = textureSample(foamTex, wrap, vec2f(i.sheet.x / 7.1, (i.sheet.y + t * 12.) / 61.)).a;
-  let big = textureSample(foamTex, wrap, vec2f(i.sheet.x, i.sheet.y + t * 4.) / 88.).b;
-  let w = saturate((v - .22) / .78);
-  let crest = 1. - smoothstep(.02, .20, w);
-  let foot = smoothstep(.80, 1., w);
-  let veins = smoothstep(.50, .78, fall * .62 + fallFine * .48);
-  let lace = textureSample(foamTex, wrap, vec2f(i.sheet.x, (i.sheet.y + t * 5.) * .3) / 31.).a;
-  let falling = saturate(foot * (.34 + .3 * big) + veins * (.42 + .30 * big) * (1. - .35 * w) + .05 * big);
-  let amount = max(falling * smoothstep(0., .10, w), crestFoam(i.sheet.xy, 1.) * crest);
-  let foam = foamSheet(crestUV(i.sheet.xy * vec2f(1., .7)), amount);
-  let thin = (1. - smoothstep(.0, .22, w)) * smoothstep(.20, .30, v) * (.20 + .55 * lace);
-  let R = reflect(-V, bumped);
-  let low = saturate(w * 1.3);
-  let mirror = vec4f(.020, .028, .030, saturate(low * .8 - R.y * .7));
-  let sun = sunThrough(i.pos) * mix(1., .28, smoothstep(.1, .75, w));
-  var c = shadeWater(i.pos, normalize(bumped + (T * foam.h.x + B * foam.h.y) * foam.cover * 1.4), n, variance + foam.cover * .2, foam, thin, amount * .55 + .08, sun, mirror);
-  c *= mix(1., .46, smoothstep(.18, .7, w));
-  let churn = pow(foot, 1.6) * (.35 + .75 * big) * (.75 + .5 * lace);
-  c = mix(c, vec3f(.40, .43, .44) * (ambient(vec3f(0., 1., 0.)) * .9 + SUN_LIGHT * sun * .12), saturate(churn));
-  return vec4f(c, 1.);
-}
-
-// ---- Seabed: lit by caustics in Act 1, exposed and streaming in Act 4.
+// ---- Seabed, lit by caustics in Act 1.
 const BED_RINGS = 420u;
 fn bedGrid(id: u32) -> vec3f {
   let ring = id / (SPOKES + 1u); let spoke = id % (SPOKES + 1u);
@@ -368,9 +339,6 @@ fn bedGrid(id: u32) -> vec3f {
   return Wet(project(p), p, g.xy, n, vec3f(1., 0., 0.), vec4f(g.xy, 0., 3.));
 }
 @fragment fn bedFragment(i: Wet) -> @location(0) vec4f {
-  let r = parted(i.q);
-  if (F.up.w < .5 && (r.w <= 0. || r.x > 4.)) { discard; return vec4f(0.); }
-  let V = normalize(F.eye.xyz - i.pos);
   let uv = i.q / 3.7;
   let fineH = textureSample(rockTex, wrap, uv); let wideH = textureSample(rockTex, wrap, i.q / 21.);
   let sand = smoothstep(.50, .66, textureSample(foamTex, wrap, i.q / 61.).b + .25 * (i.n.y - .9));
@@ -383,26 +351,9 @@ fn bedGrid(id: u32) -> vec3f {
   var albedo = mix(stone, grit, sand);
   albedo = mix(albedo, vec3f(.022, .030, .012), smoothstep(.56, .8, textureSample(foamTex, wrap, i.q / 9.).b) * (1. - sand) * .7);
   albedo *= .45 + .75 * smoothstep(.15, .6, fineH.r);
-  if (F.up.w > .5) {
-    let dim = exp(i.pos.y * vec3f(.30, .085, .070));
-    let light = causticLight(i.pos, .4) * SUN_LIGHT * dim * (.22 + saturate(dot(n, normalize(vec3f(F.sun.x, .9, F.sun.z)))));
-    return vec4f(albedo * (light * .27 + vec3f(.085, .15, .18) * dim), 1.);
-  }
-  albedo = mix(albedo, stone * .62 * (.45 + .75 * smoothstep(.15, .6, fineH.r)), .86);
-  let pool = smoothstep(.57, .47, wideH.r + (i.pos.y - seabed(i.q)) * .2) * smoothstep(.22, .5, textureSample(foamTex, wrap, i.q / 33.).b);
-  n = normalize(mix(n, vec3f(0., 1., 0.), pool * .93));
-  let sun = sunThrough(i.pos) * .9;
-  let rough = mix(mix(.62, .46, calm), .12, pool);
-  let sky = ambient(n);
-  let R = reflect(-V, n);
-  let fr = .03 + .97 * pow(1. - saturate(dot(n, V)), 5.) * pow(1. - rough, 1.6);
-  var c = albedo * mix(.50, .22, pool) * (sky * .8 + SUN_LIGHT * sun * saturate(dot(n, F.sun.xyz)) * .32);
-  c += envSky(vec3f(R.x, abs(R.y) + .05, R.z), mix(3.4, .8, pool)) * fr * mix(.05, .42, pool);
-  c += ggx(n, V, F.sun.xyz, rough, vec3f(.03)) * SUN_LIGHT * sun * mix(.05, .4, pool);
-  let wash = .80 * smoothstep(select(-9., -22., F.shock.y > .5), 2., r.x) + .26 * smoothstep(.55, .85, textureSample(foamTex, wrap, (i.q + punchDir() * F.view.z * 1.6) / 47.).b);
-  let foam = foamSheet(i.q + punchDir() * F.view.z * 1.2, wash);
-  c = mix(c, vec3f(.55, .58, .59) * (.6 + .5 * foam.tint) * (sky * .9 + SUN_LIGHT * sun * .14), foam.cover * .92);
-  return vec4f(c, 1.);
+  let dim = exp(i.pos.y * vec3f(.30, .085, .070));
+  let light = causticLight(i.pos, .4) * SUN_LIGHT * dim * (.22 + saturate(dot(n, normalize(vec3f(F.sun.x, .9, F.sun.z)))));
+  return vec4f(albedo * (light * .27 + vec3f(.085, .15, .18) * dim), 1.);
 }
 
 // ---- Caustics: a photon sheet refracted through the live surface and added up on the seabed.
