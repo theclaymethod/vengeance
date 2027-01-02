@@ -398,6 +398,122 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const mip = (texture, baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 })
   const link = (pipeline, from, to) => ({ pipeline, view: to, group: group(pipeline, { 3: sampler, 30: from }) })
   const wetLevels = 6
+  // Double-buffered 256^2 rgba16float live car cubemap probe (9 mip levels: 256 -> 1).
+  const cubeSide = 256
+  const cubeMips = 9
+  const carProbes = [0, 1].map(() =>
+    device.createTexture({
+      size: [cubeSide, cubeSide, 6],
+      format: lightFormat,
+      mipLevelCount: cubeMips,
+      usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.STORAGE_BINDING,
+    }),
+  )
+  const carProbeViews = carProbes.map(t => t.createView({ dimension: 'cube' }))
+  const carProbeFaces = carProbes.map(t =>
+    Array.from({ length: 6 }, (_, f) =>
+      t.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: 0, mipLevelCount: 1 }),
+    ),
+  )
+  const carProbeDepth = tex([cubeSide, cubeSide], 'depth32float')
+  const cubeSampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' })
+  const cubeDownsample = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module, entryPoint: 'downsampleCube' },
+  })
+  const cubeMipGroups = carProbes.map(t =>
+    Array.from({ length: cubeMips - 1 }, (_, k) =>
+      device.createBindGroup({
+        layout: cubeDownsample.getBindGroupLayout(0),
+        entries: [
+          { binding: 38, resource: t.createView({ dimension: '2d-array', baseMipLevel: k, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 6 }) },
+          { binding: 39, resource: t.createView({ dimension: '2d-array', baseMipLevel: k + 1, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 6 }) },
+        ],
+      }),
+    ),
+  )
+  const probeUniforms = Array.from({ length: 6 }, () => buffer(64, U.UNIFORM))
+  const probeBox = pipe('box', [boxes], 'paint', 1, { mirrored: 0, cutout: 0 })
+  const probeStorefronts = [0, 1].map(cutout => pipe('box', [boxes], 'storefront', 1, { mirrored: 0, cutout }))
+  const probeSky = pipe('sky', [], 'horizon', 1)
+  const probeHologram = pipe('box', [boxes], 'hologram', 1, { mirrored: 0 })
+  let probeBindGroups = []
+  let activeProbe = 0
+  let probeFace = 0
+  let probeNeedsInit = true
+  let probeWeather = -1
+  const probeCenter = [0, 1.05, -468]
+  const probeSpecs = [
+    [Math.PI / 2, 1],
+    [-Math.PI / 2, 1],
+    [0, 2],
+    [0, 3],
+    [0, 1],
+    [Math.PI, 1],
+  ]
+  const probeScratch = new Float32Array(16)
+  function downsampleProbe(encoder, idx) {
+    const cpass = encoder.beginComputePass({ label: 'car probe mip downsample' })
+    cpass.setPipeline(cubeDownsample)
+    for (let k = 1; k < cubeMips; k++) {
+      const side = Math.max(1, cubeSide >> k)
+      const groups = Math.ceil(side / 8)
+      cpass.setBindGroup(0, cubeMipGroups[idx][k - 1])
+      cpass.dispatchWorkgroups(groups, groups, 6)
+    }
+    cpass.end()
+  }
+  function renderProbeFace(encoder, dstIdx, f, s, districtMesh) {
+    const [yaw, clockY] = probeSpecs[f]
+    probeScratch.set([
+      probeCenter[0], probeCenter[1], probeCenter[2], 1,
+      yaw, 1, s.weather, 0,
+      cubeSide, cubeSide, s.x, s.z,
+      s.time, clockY, 0, 0,
+    ])
+    q.writeBuffer(probeUniforms[f], 0, probeScratch)
+    const ppass = encoder.beginRenderPass({
+      label: 'car probe face ' + f,
+      colorAttachments: [{ view: carProbeFaces[dstIdx][f], loadOp: 'clear', storeOp: 'store' }],
+      depthStencilAttachment: {
+        view: carProbeDepth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'discard',
+      },
+    })
+    const bg = probeBindGroups[f]
+    ppass.setIndexBuffer(index, 'uint16')
+    const meshes = districtMesh ? [city, districtMesh] : [city]
+    const minZ = probeCenter[2] - 72
+    const maxZ = probeCenter[2] + 72
+    const partsToDraw = f === 2 || f === 3 ? [0] : [0, 1, 2]
+    for (const part of partsToDraw) {
+      if (part === 0) {
+        ppass.setPipeline(probeBox)
+        ppass.setBindGroup(0, bg.box[1 - dstIdx])
+      } else {
+        ppass.setPipeline(probeStorefronts[part - 1])
+        ppass.setBindGroup(0, bg.storefronts[part - 1])
+      }
+      for (const { buffer: vbuf, edges } of meshes.map(m => m[part])) {
+        const first = firstAhead(edges, minZ)
+        const last = firstAhead(edges, maxZ)
+        ppass.setVertexBuffer(0, vbuf)
+        if (first < last) ppass.drawIndexed(36, last - first, 0, 0, first)
+      }
+    }
+    ppass.setPipeline(probeSky)
+    ppass.setBindGroup(0, bg.sky)
+    ppass.draw(3)
+    if (f !== 3 && districtMesh && districtMesh[3].edges.length) {
+      ppass.setPipeline(probeHologram)
+      ppass.setBindGroup(0, bg.hologram)
+      ppass.setVertexBuffer(0, districtMesh[3].buffer)
+      ppass.drawIndexed(36, districtMesh[3].edges.length)
+    }
+    ppass.end()
+  }
   function halveAll(encoder, chain) {
     for (const { pipeline, view, group } of chain) {
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }] })
@@ -444,33 +560,48 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           entries: Object.entries(resources).map(([binding, resource]) => ({ binding: Number(binding), resource })),
         })
       })
+      passes[id].probeGroups = [0, 1].map(pIdx =>
+        id === 2
+          ? null
+          : [0, 1].map(k => {
+              const pipeline = pipelines[k]
+              const resources = [
+                { buffer: uniform },
+                water.createView(),
+                (id === 1 ? fallback : targets[2]).createView(),
+                sampler,
+                shadow.createView(),
+                compare,
+                probes.createView(),
+                { buffer: weights },
+                wrap,
+                { buffer: traffic },
+                { buffer: neighbors },
+                atlas,
+                tile,
+              ]
+              const entries = resources.map((resource, binding) => ({ resource, binding }))
+              entries.push(
+                { binding: 22, resource: signMap.createView() },
+                { binding: 26, resource: street.createView() },
+                { binding: 27, resource: reactions.createView() },
+                { binding: 31, resource: moments },
+                { binding: 33, resource: (id === 1 ? fallbackDepth : targets[3]).createView() },
+                { binding: 34, resource: signs },
+                { binding: 35, resource: wallDepth },
+                { binding: 36, resource: carProbeViews[pIdx] },
+                { binding: 37, resource: cubeSampler },
+              )
+              return device.createBindGroup({
+                layout: pipeline.getBindGroupLayout(0),
+                entries,
+              })
+            }),
+      )
       passes[id].groups = pipelines.map((pipeline, k) => {
+        if (id !== 2 && k < 2) return passes[id].probeGroups[0][k]
         const resources = [{ buffer: uniform }]
-        if (id !== 2 && k < 2)
-          resources.push(
-            water.createView(),
-            (id === 1 ? fallback : targets[2]).createView(),
-            sampler,
-            shadow.createView(),
-            compare,
-            probes.createView(),
-            { buffer: weights },
-            wrap,
-            { buffer: traffic },
-            { buffer: neighbors },
-            atlas,
-            tile,
-          )
         const entries = resources.map((resource, binding) => ({ resource, binding }))
-        if (id !== 2 && k < 2) entries.push(
-          { binding: 22, resource: signMap.createView() },
-          { binding: 26, resource: street.createView() },
-          { binding: 27, resource: reactions.createView() },
-          { binding: 31, resource: moments },
-          { binding: 33, resource: (id === 1 ? fallbackDepth : targets[3]).createView() },
-          { binding: 34, resource: signs },
-          { binding: 35, resource: wallDepth },
-        )
         if (!id && k === 4) entries.push({ binding: 9, resource: { buffer: traffic } })
         // The sky also draws the distant streets, hazed with the shop glow.
         if (id !== 2 && k === 2) entries.push({ binding: 3, resource: sampler }, { binding: 26, resource: street.createView() })
@@ -485,6 +616,54 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           entries,
         })
       })
+    })
+    probeBindGroups = Array.from({ length: 6 }, (_, f) => {
+      const pCam = { buffer: probeUniforms[f] }
+      const pSignage = { 0: pCam, 3: sampler, 26: street.createView() }
+      return {
+        box: [0, 1].map(readIdx =>
+          group(probeBox, {
+            0: pCam,
+            1: water.createView(),
+            2: fallback.createView(),
+            3: sampler,
+            4: shadow.createView(),
+            5: compare,
+            6: probes.createView(),
+            7: { buffer: weights },
+            8: wrap,
+            9: { buffer: traffic },
+            10: { buffer: neighbors },
+            11: atlas,
+            12: tile,
+            22: signMap.createView(),
+            26: street.createView(),
+            27: reactions.createView(),
+            31: moments,
+            33: fallbackDepth.createView(),
+            34: signs,
+            35: wallDepth,
+            36: carProbeViews[readIdx],
+            37: cubeSampler,
+          }),
+        ),
+        storefronts: probeStorefronts.map(sf =>
+          group(sf, {
+            0: pCam,
+            3: sampler,
+            4: shadow.createView(),
+            5: compare,
+            6: probes.createView(),
+            7: { buffer: weights },
+            8: wrap,
+            12: tile,
+            22: signMap.createView(),
+            26: street.createView(),
+          }),
+        ),
+        sky: group(probeSky, pSignage),
+        hologram: group(probeHologram, { ...pSignage, 22: signMap.createView() }),
+      }
     })
   }
   resize()
@@ -571,15 +750,49 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       level = s.water.near.tick
     }
     const encoder = device.createCommandEncoder()
+    // Time-sliced double-buffered 256^2 rgba16float live car cubemap probe.
+    // Runs in Drive mode only; Swing & Wingsuit skip probe updates cleanly.
+    if (!swing && !s.probe) {
+      const movedFar = Math.hypot(s.x - probeCenter[0], s.z - probeCenter[2]) > 20
+      if (probeNeedsInit || probeWeather !== s.weather || movedFar) {
+        probeCenter[0] = s.x
+        probeCenter[1] = 1.05
+        probeCenter[2] = s.z
+        for (let f = 0; f < 6; f++) renderProbeFace(encoder, activeProbe, f, s, districtMesh)
+        downsampleProbe(encoder, activeProbe)
+        probeFace = 0
+        probeNeedsInit = false
+        probeWeather = s.weather
+      } else {
+        const writeProbe = 1 - activeProbe
+        if (probeFace === 0) {
+          probeCenter[0] = s.x
+          probeCenter[1] = 1.05
+          probeCenter[2] = s.z
+        }
+        const facesThisFrame = 1
+        for (let step = 0; step < facesThisFrame && probeFace < 6; step++, probeFace++) {
+          renderProbeFace(encoder, writeProbe, probeFace, s, districtMesh)
+        }
+        if (probeFace >= 6) {
+          downsampleProbe(encoder, writeProbe)
+          activeProbe = writeProbe
+          probeFace = 0
+        }
+      }
+    }
     for (const id of s.mode ? [2, 1, 0] : [2, 0]) {
-      const { pipelines, groups, uniform, storefronts, storefrontGroups, fleet, fleetGroup, hologram, hologramGroup, steam, steamGroup, wing, wingGroup } = passes[id]
+      const { pipelines, groups, probeGroups, uniform, storefronts, storefrontGroups, fleet, fleetGroup, hologram, hologramGroup, steam, steamGroup, wing, wingGroup } = passes[id]
+      const hpScale = s.probe || reducedMotion.matches || swing ? 0 : 1
+      const cam = s.cam
+      const slipYaw = cam ? cam.heading : s.yaw
       const follow = width < height ? 9 : 7.4
       uniforms.set([
-        s.x - s.yaw * 3,
+        s.x - slipYaw * 3,
         2.95,
         s.z - follow,
         width / height,
-        s.yaw * 0.46,
+        slipYaw * 0.5,
         width < height ? 1.12 : 1.58,
         s.weather,
         id,
@@ -596,13 +809,22 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         const sway = reducedMotion.matches ? 0 : 1
         const chase = width < height ? 9.8 : 8.9
         uniforms.set([
-          s.x - s.yaw * 3.6 + sway * 0.035 * Math.sin(s.time * 0.83),
+          s.x - slipYaw * 3.6 + sway * 0.035 * Math.sin(s.time * 0.83),
           1.92 + sway * 0.022 * Math.sin(s.time * 1.31 + 0.6),
           s.z - chase,
         ])
         uniforms[5] = width < height ? 1.3 : 1.86
         uniforms[14] = 0.018 + sway * 0.0022 * Math.sin(s.time * 0.59)
-        uniforms[15] = sway * (s.yaw * 0.035 + 0.0018 * Math.sin(s.time * 0.71))
+        uniforms[15] = sway * (slipYaw * 0.035 + 0.0018 * Math.sin(s.time * 0.71))
+      }
+      // 4-term High Pass chase camera in Drive mode (zeroed under prefers-reduced-motion):
+      // (a) 50% slip-angle heading blend, (b) high-pass longitudinal jerk spring,
+      // (c) lateral-G sway + subtle horizon roll, (d) speed + acceleration FOV breathing.
+      if (hpScale > 0 && cam) {
+        uniforms[0] -= cam.latG * 0.24
+        uniforms[2] -= cam.jerk * 0.62
+        uniforms[15] += cam.latG * 0.022
+        uniforms[5] *= 1 - cam.fov
       }
       // Move both the reflection and main cameras. Swing blends from this
       // same chase pose even after the parked car's speed has been zeroed.
@@ -677,7 +899,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       }
       function use(k) {
         pass.setPipeline(pipelines[k])
-        pass.setBindGroup(0, groups[k])
+        pass.setBindGroup(0, id !== 2 && k < 2 ? probeGroups[activeProbe][k] : groups[k])
       }
       use(0)
       pass.setIndexBuffer(index, 'uint16')
