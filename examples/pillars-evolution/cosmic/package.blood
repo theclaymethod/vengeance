@@ -1,0 +1,8 @@
+Package {
+    name: "cosmic",
+    version: "0.1.0",
+    ffi: Ffi {
+        symbols: ["cosmic_reset", "cosmic_set", "cosmic_drag", "cosmic_zoom", "cosmic_step", "cosmic_film"],
+        common: Link { ld_flags: ["--export-memory"] }
+    }
+}
