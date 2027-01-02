@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>Kerr Aurora · Relic</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: #03060c;
+    color: #eef4fa;
+    font: 500 15px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas:active { cursor: grabbing; }
+  output {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    text-align: center;
+    color: #eef4fa;
+    background: rgba(3, 6, 12, 0.88);
+    pointer-events: none;
+    z-index: 20;
+  }
+  output[hidden] { display: none; }
+  nav {
+    position: fixed;
+    left: 50%;
+    bottom: max(18px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+    padding: 5px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(6, 11, 18, 0.82);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+    z-index: 10;
+  }
+  nav:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+  button {
+    appearance: none;
+    border: 0;
+    border-radius: 999px;
+    min-height: 44px;
+    padding: 0 20px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #eef4fa;
+    font: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+    white-space: nowrap;
+    transition: background 140ms ease, transform 110ms ease;
+  }
+  button[aria-pressed="true"] {
+    background: rgba(88, 224, 168, 0.22);
+    color: #ecfff7;
+  }
+  @media (hover: hover) {
+    button:hover { background: rgba(255, 255, 255, 0.16); }
+    button[aria-pressed="true"]:hover { background: rgba(88, 224, 168, 0.34); }
+  }
+  button:active { transform: scale(0.96); }
+  button:focus-visible {
+    outline: 2px solid #72f0ba;
+    outline-offset: 2px;
+  }
+  a.credit {
+    position: fixed;
+    right: max(14px, env(safe-area-inset-right));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    z-index: 9;
+    font: 400 12px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    color: rgba(226, 236, 248, 0.58);
+    text-decoration: none;
+  }
+  a.credit:hover { color: rgba(226, 236, 248, 0.92); }
+  @media (max-width: 560px) {
+    a.credit { display: none; }
+  }
+  @media (max-width: 380px) {
+    nav { padding: 4px; border-radius: 26px; }
+    button { padding: 0 15px; font-size: 14px; }
+  }
+</style>
+<canvas aria-label="Kerr black hole photon ring and gravitationally lensed volumetric aurora. Drag to orbit, scroll to zoom."></canvas>
+<output>Loading WebGPU…</output>
+<nav hidden>
+  <button id="spin" type="button" aria-pressed="true">a = 0.99</button>
+  <button id="view" type="button" aria-pressed="false">Aurora</button>
+</nav>
+<a class="credit" href="https://github.com/bcjordan/astro-sim" target="_blank" rel="noopener">Inspired by @bcjordan/astro-sim</a>
+<script type="module" src="../../web/nav.js"></script>
+<script type="module" src="app.js"></script>
+</html>
