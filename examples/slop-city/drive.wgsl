@@ -2,7 +2,15 @@
 // so each pipeline compiles in only the ones it needs.
 override mirrored=false;
 override cutout=false;
-struct Camera { eye:vec4f, params:vec4f, screen:vec4f, clock:vec4f }
+struct Camera {
+ eye:vec4f,
+ params:vec4f,
+ screen:vec4f,
+ clock:vec4f,
+ attitude:vec4f,
+ skyTint:vec4f,
+ atmo:vec4f,
+}
 @group(0) @binding(0) var<uniform> c:Camera;
 @group(0) @binding(27) var reactions:texture_2d<f32>;
 @group(0) @binding(1) var surface:texture_2d<f32>;
@@ -224,14 +232,41 @@ fn proportions(seed:u32)->vec4f {
  shape.x*=scale.x-roof*variation.w*.16;
  shape.y+=roof*(scale.y-1.);
  shape.z+=sign(local.z)*overhang*(scale.z-1.)+roof*variation.w*.66;
+ let isHero=c.atmo.w>.5 && instance==u32(c.atmo.w-.5);
+ let morph=select(0.,c.attitude.z,isHero);
+ if(isHero && u32(mat)==19u && morph>.001){
+  shape.x*=1.-.18*morph;
+  shape.y+=.22*morph;
+ }
  let h0=surfaceAt(center.x,center.z);
  let sl=surfaceSlope(center.x,center.z);
- let upS=normalize(vec3f(-sl.x,1.,-sl.y));
+ let upGround=normalize(vec3f(-sl.x,1.,-sl.y));
+ let upBase=normalize(mix(upGround,vec3f(0.,1.,0.),morph));
  let fwdFlat=vec3f(sin(dims.x),0.,cos(dims.x));
- let rightS=normalize(cross(upS,fwdFlat));
- let fwdS=cross(rightS,upS);
- b.world=vec3f(center.x,h0+center.y,center.z)+rightS*shape.x+upS*shape.y+fwdS*shape.z;
- b.world.y+=crown(b.world.x);
+ let rightBase=normalize(cross(upBase,fwdFlat));
+ let fwdBase=cross(rightBase,upBase);
+ var rightS=rightBase;
+ var upS=upBase;
+ var fwdS=fwdBase;
+ if(isHero && (abs(c.attitude.x)>.0005 || abs(c.attitude.y)>.0005)){
+  let cp=cos(c.attitude.x);
+  let sp=sin(c.attitude.x);
+  let cr=cos(c.attitude.y);
+  let sr=sin(c.attitude.y);
+  let fwdP=fwdBase*cp+upBase*sp;
+  let upP=upBase*cp-fwdBase*sp;
+  rightS=rightBase*cr+upP*sr;
+  upS=upP*cr-rightBase*sr;
+  fwdS=fwdP;
+ }
+ if(isHero){
+  let pivot=vec3f(0.,.72,0.);
+  let rel=shape-pivot;
+  b.world=vec3f(center.x,h0+center.y+pivot.y,center.z)+rightS*rel.x+upS*rel.y+fwdS*rel.z;
+ }else{
+  b.world=vec3f(center.x,h0+center.y,center.z)+rightS*shape.x+upS*shape.y+fwdS*shape.z;
+ }
+ b.world.y+=crown(b.world.x)*(1.-morph);
  b.pos=project(b.world);
  // Inverse-transpose of the roof taper and fore/aft rake. Reflections
  // stay attached to the glass when a seed changes the roof silhouette.
@@ -921,6 +956,7 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32,localFoot:f32
   let pigment=paint*flop*(ambientLight*(1.-metal)+broad*metal*1.85*flakeSparkle+keyTint*sun*baseSpec*metal*.18);
   rgb=pigment*(1.-coatFresnel)+env*(coatFresnel*1.42+.075)+coatSpec*(coatFresnel*.18+.025);
  }
+ let isHeroCar=c.atmo.w>.5 && b.vehicle==u32(c.atmo.w-.5);
  if(m==19){
   let angle=atan2(wheel.y,wheel.x)+sign(z)*b.motion.x;
   let spokes=5.+f32(seed%3);
@@ -934,6 +970,10 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32,localFoot:f32
   if(r>.06 && r<.18 && !rim){rgb+=.075+.04*sin(r*420.);}
   if(r>.22 && r<.234){rgb=vec3f(.68); }
   if(c.params.z==6. && r<.234){rgb*=.48;}
+  if(isHeroCar && c.attitude.w>.02){
+   let ring=(1.-smoothstep(.09,.29,r))*c.attitude.w;
+   rgb+=vec3f(.14,.92,1.42)*ring*1.45;
+  }
  }else if(m==101 || m==109){
   // Forward premultiplied-alpha car glass: crisp Fresnel reflections over dark interior depth.
   let post=x>.71 && (abs(z+.155)<.045 || (b.local.z< -.92 && abs(z+1.22)<.036));
@@ -973,6 +1013,9 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32,localFoot:f32
   let hot=b.motion.y;
   rgb=vec3f(1.,.076+.32*hot,.029+.20*hot);
   if(m==108 && hot<.5){rgb*=.27;}
+  if(isHeroCar && c.atmo.z>.02){
+   rgb+=vec3f(1.15,.52,.18)*c.atmo.z*1.75;
+  }
  }else if(m==105){
   rgb=headlamp(vec3f(.88,.96,1.));
  }else if(m==106){
@@ -991,6 +1034,9 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32,localFoot:f32
   rgb=select(vec3f(.92,.91,.84),vec3f(.042,.055,.068),ink);
  }else if(m==110){
   rgb=vec3f(.027)+env*.16;
+  if(isHeroCar && c.attitude.w>.02){
+   rgb+=vec3f(.14,.84,1.3)*c.attitude.w*.95;
+  }
  }else{
 
   if(x>.82 && r<.448){
@@ -1151,7 +1197,7 @@ fn neonAir(dir:vec3f)->vec3f {
  // Broad cloud shelves, compressed toward the horizon.
  let shelf=vec2f(dir.x,1.)/(up+.16);
  let cloud=sin(shelf.y*2.1+shelf.x*.8+c.clock.x*.021)*.6+sin(shelf.x*2.3-shelf.y*3.7)*.4;
- return air*(1.+.11*cloud*smoothstep(.015,.2,up));
+ return air*c.skyTint.rgb*(1.+.11*cloud*smoothstep(.015,.2,up));
 }
 // Charcoal cloud over one sodium glow where the avenue meets the sky.
 fn noirAir(dir:vec3f)->vec3f {
@@ -1211,9 +1257,11 @@ fn aerial(rgb:vec3f,p:vec3f)->vec3f {
  let rise=path.y*.027;
  let column=select((1.-exp(-rise))/rise,1.,abs(rise)<.001);
  let bank=1.+.2*sin(p.x*.031+p.z*.023-c.clock.x*.11);
- let mass=select(select(vec2f(.0015,.0072),vec2f(.0013,.0078),noir),vec2f(.0009,.0025),day);
+ let hazeScale=select(1.,c.skyTint.w,c.params.z==5.);
+ let mass=select(select(vec2f(.0015,.0072),vec2f(.0013,.0078),noir),vec2f(.0009,.0025),day)*hazeScale;
  let depth=d*(mass.x+mass.y*bank*exp(-max(0.,eye.y)*.027)*column);
- let near=select(select(vec3f(.112,.143,.156),vec3f(.052,.051,.05),noir),vec3f(.42,.51,.6),day);
+ let nearBase=select(select(vec3f(.112,.143,.156),vec3f(.052,.051,.05),noir),vec3f(.42,.51,.6),day);
+ let near=select(nearBase,nearBase*c.skyTint.rgb,c.params.z==5.);
  let air=mix(near,airlight(ray),smoothstep(5.,150.,d));
  var light=mix(air,rgb,exp(-depth));
  if(c.params.z==5. && abs(eye.x)<22.){
@@ -1221,7 +1269,7 @@ fn aerial(rgb:vec3f,p:vec3f)->vec3f {
   let reach=min(d,46.);
   let halfway=eye+ray*reach*.62;
   let low=exp(-max(0.,halfway.y-4.)*.055)*exp(-max(0.,abs(halfway.x)-13.)*.2);
-  light+=shopLight(halfway)*(1.-exp(-reach*.006))*low*.5;
+  light+=shopLight(halfway)*(1.-exp(-reach*.006))*low*.5*c.atmo.y;
  }
  // Integrate the luminous cores and soft halos of the closest street lamps
  // along the visible segment. A foreground surface cuts off the beam.
@@ -2465,6 +2513,7 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
    // Foam, tyre spray, dark wet puddles, and lighter matte-dry tire tracks.
    color*=1.-.56*puddle-.25*damp*(1.-puddle)+.16*dryTrack*(1.-puddle);
    roadReflection*=1.-.35*live.x*(1.-puddle);
+   if(c.params.z==5.){roadReflection*=c.atmo.x;}
   }else if(rainy){
    let reflected=select(textureSampleLevel(mirror,linearSampler,b.pos.xy/c.screen.xy+ripple,0.).rgb,lacquer(reflect(ray,n),p,.15),c.clock.y>0.);
    if(nightScene()){
@@ -2481,7 +2530,7 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
   }
   emit+=water.b*vec3f(.69,.83,.91)*smoothstep(.0,.012,water.a)*select(0.,1.,wet>0.);
   let d=abs(turn(p-vec3f(c.screen.z,0,c.screen.w),-c.params.x));
-  color*=.32+.68*smoothstep(.9,1.32,max(d.x,d.z*.43));
+  color*=mix(.32+.68*smoothstep(.9,1.32,max(d.x,d.z*.43)),1.,c.attitude.z);
  }else if(cutout && (m==19 || m>=100)){
   let paint=autoPaint(b,ray,n,sun,nightScene(),spread,localFoot,normalVar);
   // Explicit exposure reserves alpha 0 for the rig, 255 for scenery.
@@ -2677,9 +2726,9 @@ struct Beam {
  var o:Beam;
  o.local=vec2f((f32(k&1)+f32(i/6u))*1.5-4.5,f32(k>>1)*23.-8.);
  let extra=max(0.,traffic[instance].body.y-2.4);
- o.world=center+turn(vec3f(o.local.x,.012,o.local.y+sign(o.local.y)*extra),dims.x);
+ o.world=vec3f(center.x,0.,center.z)+turn(vec3f(o.local.x,.012,o.local.y+sign(o.local.y)*extra),dims.x);
  o.world.y+=surfaceAt(o.world.x,o.world.z)+crown(o.world.x);
- o.pos=project(o.world);
+ o.pos=select(project(o.world),vec4f(2.,2.,2.,1.),center.y>12.);
  o.brake=f32(code.x&1u);
  return o;
 }

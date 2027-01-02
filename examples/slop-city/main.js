@@ -1,6 +1,8 @@
 import { shutterControls } from './shutter.js'
 import { Swing, facades } from './swing.js'
 import { Wingsuit } from './wingsuit.js'
+import { VehicleSim } from './vehicle.js'
+import { createPulseShotController } from './pulse-shots.js'
 import { Water, dt } from './water.js'
 import { extent } from './fleet.js'
 import { replan } from './urban.js'
@@ -23,16 +25,19 @@ function travel(t) {
 }
 const axle = (slot) => Math.max(1.43, extent(slot).reach - 2)
 class Drive {
-  constructor(data, weather, auto, start) {
+  constructor(data, weather, auto, start, vehicleModule, { fly = false, mood = 'neon' } = {}) {
     this.weather = weather
+    this.mood = mood || 'neon'
     const mode = [0, 1, 2, 1, 0, 1, 1][weather]
     this.mode = mode
     this.auto = auto
     this.water = new Water(mode)
-    this.time = this.yaw = this.turn = this.speed = this.tick = 0
-    this.cam = { heading: 0, jerk: 0, jerkV: 0, latG: 0, accel: 0, fov: 0, gear: 0 }
-    this.x = 1.65
-    this.z = this.start = start
+    this.vehicle = new VehicleSim(vehicleModule)
+    this.vehicle.init(1.65, start, fly, auto)
+    this.time = this.tick = 0
+    this.start = start
+    this.cameraOverride = null
+    this.syncFromVehicle()
     this.data = new Float32Array(data)
     this.instances = new Float32Array(this.data.length + 8)
     this.codes = new Uint32Array(this.instances.buffer)
@@ -46,6 +51,32 @@ class Drive {
     }
     this.traffic()
     this.remember()
+  }
+  syncFromVehicle() {
+    const snap = this.vehicle.snapshot()
+    this.x = snap.x
+    this.y = snap.y
+    this.z = snap.z
+    this.yaw = snap.yaw
+    this.pitch = snap.pitch
+    this.roll = snap.roll
+    this.speed = snap.speed
+    this.turn = snap.turn
+    this.slip = snap.slip
+    this.drift = snap.drift
+    this.flying = snap.flying
+    this.morph = snap.morph
+    this.boostEnergy = snap.boostEnergy
+    this.boostLevel = snap.boostLevel
+    this.thrusterGlow = snap.thrusterGlow
+    this.wheelSpin = snap.wheelSpin
+    this.brake = snap.brake
+    this.cam = snap.cam
+  }
+  swapFly(wantFly) {
+    this.flying = this.vehicle.swap(wantFly)
+    this.syncFromVehicle()
+    return this.flying
   }
   tires(x, z, v, cross = false, reach = 1.43) {
     if (!this.mode || !v || Math.abs(x) > 10) return
@@ -75,21 +106,21 @@ class Drive {
       if (kind) this.tires(x, z, ((ramp(t) * 8) / 3) * (cross ? 108 / 88 : 1), cross, axle(i / 8))
     }
     const j = src.length
-    a.set([this.x, 0, this.z, this.yaw, 0.22, (this.z - this.start) / 0.344], j)
+    a.set([this.x, this.y, this.z, this.yaw, 0.22, this.wheelSpin], j)
     this.codes[j + 6] = +this.brake
     this.codes[j + 7] = playerSeed
   }
   remember() {
-    const { before, x, z, yaw, time, swing, cam } = this
+    const { before, x, y, z, yaw, pitch, roll, morph, thrusterGlow, boostLevel, time, swing, cam } = this
     before.instances.set(this.instances)
-    Object.assign(before, { x, z, yaw, time, cam: { ...cam } })
+    Object.assign(before, { x, y, z, yaw, pitch, roll, morph, thrusterGlow, boostLevel, time, cam: { ...cam } })
     before.swing = swing && {
       route: swing, p: [...swing.p], follow: [...swing.follow], view: swing.view && [...swing.view], time: swing.time,
     }
   }
   // Draw a pose between the last two steps. Water and collisions keep their own clock.
   present(mix, draw) {
-    const { before, instances, x, z, yaw, time, swing, cam } = this
+    const { before, instances, x, y, z, yaw, pitch, roll, morph, thrusterGlow, boostLevel, time, swing, cam } = this
     const blend = (a, b) => a + (b - a) * mix
     const now = swing && { p: swing.p, follow: swing.follow, view: swing.view, time: swing.time }
     if (mix < 1) {
@@ -97,12 +128,18 @@ class Drive {
       for (let i = 0; i < instances.length; i += 8) {
         // Traffic wraps to the start of its lane. Never slide it back along the street.
         if (Math.hypot(instances[i] - before.instances[i], instances[i + 2] - before.instances[i + 2]) > 4) continue
-        for (const k of [0, 2, 3, 5]) this.shown[i + k] = blend(before.instances[i + k], instances[i + k])
+        for (const k of [0, 1, 2, 3, 5]) this.shown[i + k] = blend(before.instances[i + k], instances[i + k])
       }
       this.instances = this.shown
       this.x = blend(before.x, x)
+      this.y = blend(before.y, y)
       this.z = blend(before.z, z)
       this.yaw = blend(before.yaw, yaw)
+      this.pitch = blend(before.pitch, pitch)
+      this.roll = blend(before.roll, roll)
+      this.morph = blend(before.morph, morph)
+      this.thrusterGlow = blend(before.thrusterGlow, thrusterGlow)
+      this.boostLevel = blend(before.boostLevel, boostLevel)
       this.time = blend(before.time, time)
       this.cam = {
         heading: blend(before.cam.heading, cam.heading),
@@ -111,6 +148,10 @@ class Drive {
         latG: blend(before.cam.latG, cam.latG),
         accel: blend(before.cam.accel, cam.accel),
         fov: blend(before.cam.fov, cam.fov),
+        dist: blend(before.cam.dist, cam.dist),
+        height: blend(before.cam.height, cam.height),
+        pitch: blend(before.cam.pitch, cam.pitch),
+        roll: blend(before.cam.roll, cam.roll),
         gear: cam.gear,
       }
       if (swing && before.swing?.route === swing) {
@@ -125,11 +166,14 @@ class Drive {
     try {
       draw(this)
     } finally {
-      Object.assign(this, { instances, x, z, yaw, time, cam, codes: new Uint32Array(instances.buffer) })
+      Object.assign(this, {
+        instances, x, y, z, yaw, pitch, roll, morph, thrusterGlow, boostLevel, time, cam,
+        codes: new Uint32Array(instances.buffer),
+      })
       if (now) Object.assign(swing, now)
     }
   }
-  step() {
+  step(scriptedInput = null) {
     if (this.finished) return
     this.remember()
     const interval = this.swing ? dt / 2 : dt
@@ -152,89 +196,59 @@ class Drive {
       if (this.tick % 2 === 0) this.water.advance()
       this.finished = false
     } else {
-      const prevSpeed = this.speed
-      const prevYaw = this.yaw
+      const prevX = this.x
+      const prevZ = this.z
       const axis = (pos, neg) => +keys.has(pos) - keys.has(neg)
-      this.brake = keys.has('ArrowDown') || !!this.held
-      const gas = (this.auto && !this.held) || keys.has('ArrowUp')
-      const steer = this.auto ? 0.16 * Math.sin(this.time * 1.95) : axis('ArrowRight', 'ArrowLeft')
+      const boostKey = keys.has('ShiftLeft') || keys.has('ShiftRight')
+      const input = scriptedInput || {
+        throttle: (this.auto && !this.held) || keys.has('ArrowUp') ? 1 : 0,
+        brake: keys.has('ArrowDown') || !!this.held ? 1 : 0,
+        steer: axis('ArrowRight', 'ArrowLeft'),
+        lift: this.flying ? axis('KeyE', 'KeyQ') : 0,
+        boost: boostKey ? 1 : 0,
+        drift: !this.flying && keys.has('KeyE') ? 1 : 0,
+      }
+      this.vehicle.setAuto(scriptedInput ? false : this.auto)
       const wz = -488 + ((((this.z + 488) % 224) + 224) % 224)
-      const depth = this.water.a.h[this.water.index(this.x, wz)] || 0
-      const acceleration = this.brake ? -10 : gas ? 5 : -2.2
-      // Replay uses cruise control for matched poses. Manual throttle feels water drag.
-      this.speed = clamp(
-        this.speed + dt * (acceleration - (this.auto ? 0 : depth * this.speed * 2)),
-        0,
-        14,
-      )
-      if (this.auto) this.yaw += (steer * 0.37 - this.yaw) * 0.21
-      else this.turnWheel(steer)
-      let x = clamp(this.x + Math.sin(this.yaw) * this.speed * dt, -5.5, 5.5)
-      let z = this.z + Math.cos(this.yaw) * this.speed * dt
-      for (let i = 0; i < this.data.length; i += 8) {
-        const cross = this.data[i + 5] === 2
-        const dx = Math.abs(this.instances[i] - x),
-          dz = this.instances[i + 2] - z
-        const { half, reach } = extent(i / 8)
-        const width = 1.02 + (cross ? reach : half)
-        if (dx < width && Math.abs(dz) < 2.45 + (cross ? half : reach)) {
-          // Steering into a clear neighbour is a flank scrape, not a nose hit.
-          const beside =
-            Math.abs(this.instances[i] - this.x) >= width &&
-            Math.abs(this.instances[i + 2] - this.z) < 2.45 + reach
-          if (beside && !cross) {
-            x = this.x
-            this.speed *= Math.exp(-1.5 * dt)
-          } else if (dz > 0) {
-            z = this.z
-            // Keep a crawl while steering so the nose can slide clear.
-            this.speed = Math.min(this.speed, this.auto || !steer || steer * this.x > 5.4 ? 0 : 3)
-          } else x = this.x
+      const depth = this.y < 0.25 ? (this.water.a.h[this.water.index(this.x, wz)] || 0) : 0
+      const groundY = surfaceAt(this.x, this.z)
+      this.vehicle.step(dt, input, groundY, depth)
+      this.syncFromVehicle()
+      if (this.y < 2.2) {
+        let x = this.x
+        let z = this.z
+        let speed = this.speed
+        const steer = input.steer || 0
+        for (let i = 0; i < this.data.length; i += 8) {
+          const cross = this.data[i + 5] === 2
+          const dx = Math.abs(this.instances[i] - x),
+            dz = this.instances[i + 2] - z
+          const { half, reach } = extent(i / 8)
+          const width = 1.02 + (cross ? reach : half)
+          if (dx < width && Math.abs(dz) < 2.45 + (cross ? half : reach)) {
+            const beside =
+              Math.abs(this.instances[i] - prevX) >= width &&
+              Math.abs(this.instances[i + 2] - prevZ) < 2.45 + reach
+            if (beside && !cross) {
+              x = prevX
+              speed *= Math.exp(-1.5 * dt)
+            } else if (dz > 0) {
+              z = prevZ
+              speed = Math.min(speed, this.auto || !steer || steer * prevX > 5.4 ? 0 : 3)
+            } else x = prevX
+          }
+        }
+        if (x !== this.x || z !== this.z || speed !== this.speed) {
+          this.vehicle.applyGroundContact(x, z, speed)
+          this.syncFromVehicle()
         }
       }
-      this.x = x
-      this.z = z
-      // 4-term High Pass chase-camera state: slip heading, longitudinal jerk spring,
-      // lateral-G sway/roll, and speed + acceleration FOV breathing.
-      const cam = this.cam
-      const realAccel = (this.speed - prevSpeed) / dt
-      const yawRate = (this.yaw - prevYaw) / dt
-      const velHeading = this.speed > 0.4 ? Math.atan2(Math.sin(this.yaw) * this.speed, Math.cos(this.yaw) * this.speed) : this.yaw
-      const steerTarget = this.auto ? steer * 0.37 : this.turn
-      const slipAngle = steerTarget - this.yaw
-      const targetHeading = 0.5 * velHeading + 0.5 * (this.yaw + slipAngle * 0.85)
-      cam.heading += (targetHeading - cam.heading) * (1 - Math.exp(-9 * dt))
-      // High-pass longitudinal jerk spring + subtle upshift kick
-      const gear = this.speed > 10.2 ? 2 : this.speed > 5.2 ? 1 : 0
-      const shiftKick = gear > cam.gear && realAccel > 1.5 ? 2.8 : 0
-      cam.gear = gear
-      const jerkInput = (realAccel - cam.accel) * 0.42 + shiftKick
-      cam.accel += (realAccel - cam.accel) * (1 - Math.exp(-10 * dt))
-      cam.jerkV += (jerkInput - 34 * cam.jerk - 11.5 * cam.jerkV) * dt
-      cam.jerk = clamp(cam.jerk + cam.jerkV * dt, -0.55, 0.85)
-      // Lateral-G sway + roll
-      const rawLatG = clamp((this.speed * yawRate + this.speed * slipAngle * 1.4) / 9.81, -1.2, 1.2)
-      cam.latG += (rawLatG - cam.latG) * (1 - Math.exp(-8 * dt))
-      // Speed + acceleration FOV breathing
-      const speedNorm = clamp(this.speed / 14, 0, 1)
-      const targetFov = speedNorm * speedNorm * 0.068 + clamp(cam.accel / 6, -0.02, 0.045) * 0.65
-      cam.fov += (targetFov - cam.fov) * (1 - Math.exp(-6 * dt))
       this.traffic()
-      this.tires(this.x, this.z, this.speed)
+      if (this.y < 0.25) this.tires(this.x, this.z, this.speed)
       this.water.advance()
       this.finished = false
     }
     this.onStep?.(interval)
-  }
-  // The wheel winds on, then the body follows. Speed narrows the lock, and the
-  // kerb straightens the car before it can grind along the edge of the road.
-  turnWheel(steer) {
-    const lock = 0.46 - 0.18 * clamp(this.speed / 14, 0, 1)
-    const room = (side) => Math.max(0, 5.5 - side * this.x) * 0.3
-    const aim = clamp(steer * lock, -room(-1), room(1))
-    const rolling = Math.min(1, this.speed / 2.5)
-    this.turn += (aim - this.turn) * (1 - Math.exp(-14 * dt))
-    this.yaw += (this.turn - this.yaw) * (1 - Math.exp(-8 * rolling * dt))
   }
   rain(ago) {
     this.n = 0
@@ -243,7 +257,7 @@ class Drive {
     }
     const baseZ = this.swing?.p[2] ?? this.z
     const baseX = this.swing?.p[0] ?? this.x
-    const baseY = this.swing?.p[1] ?? surfaceAt(baseX, baseZ)
+    const baseY = this.swing?.p[1] ?? (surfaceAt(baseX, baseZ) + (this.y || 0))
     for (const d of this.water.drops) {
       const dz = d.z + Math.round((baseZ - d.z) / 224) * 224
       add(d.x - ago * d.vx, d.y - ago * d.vy, dz - ago * d.vz, 0.016 + 0.009 * d.y)
@@ -291,8 +305,8 @@ async function run() {
     if (path === 'signs.png') return createImageBitmap(await r.blob(), { colorSpaceConversion: 'none' })
     return path === 'drive.wgsl' ? r.text() : r.arrayBuffer()
   }
-  const [grid, shader, materials, motion, day, night, signs, neon, noir] = await Promise.all(
-    ['avenue', 'drive.wgsl', 'materials.bin', 'swing/swing.wasm', ...optional.keys()].map(async path => {
+  const [grid, shader, materials, motion, vehicleBytes, day, night, signs, neon, noir] = await Promise.all(
+    ['avenue', 'drive.wgsl', 'materials.bin', 'swing/swing.wasm', 'vehicle/vehicle.wasm', ...optional.keys()].map(async path => {
       try {
         const asset = await load(path)
         if (optional.has(path) && path.endsWith('.bin') && !baking && asset.byteLength !== reflectionBytes)
@@ -321,6 +335,7 @@ async function run() {
   const autoCollapse = options.has('collapse')
   let collapseQueued = false
   const swingModule = await WebAssembly.compile(motion)
+  const vehicleModule = await WebAssembly.compile(vehicleBytes)
   const baseWalls = facades(pack)
   const walls = baseWalls.map((w) => ({ ...w }))
   function syncWalls(refZ) {
@@ -346,19 +361,28 @@ async function run() {
   const hints = {
     swing: 'Hold Space to swing · Release to fly · A/D steer · S dive · W pump',
     flight: 'Space jump · A/D bank · S dive · W flare · Space low down to web · R restart',
+    fly: 'W/S thrust · A/D bank · E/Q climb & descend · Shift boost · F Drive · R replay',
   }
-  // The controls change when the glide hands over to the web line.
+  const flyBtn = $('#fly')
+  const moodSelect = $('#mood')
+  const moodParam = { neon: 'neon', storm: 'neon_storm', dusk: 'neon_dusk', haze: 'neon_haze', neon_storm: 'neon_storm', neon_dusk: 'neon_dusk', neon_haze: 'neon_haze' }[options.get('mood')] || 'neon'
+  let activeMood = moodParam
+  moodSelect.value = activeMood
+  // The controls change when the glide hands over to the web line or vehicle swaps mode.
   function controls() {
-    const kind = s.swing ? (s.swing.phase === 'flight' ? 'flight' : 'swing') : 'car'
+    const kind = s.swing ? (s.swing.phase === 'flight' ? 'flight' : 'swing') : (s.flying ? 'fly' : 'car')
     if (kind === shownControls) return
     shownControls = kind
     const flying = kind === 'flight'
+    const vehicleFly = kind === 'fly'
+    flyBtn.textContent = vehicleFly ? 'Drive' : 'Fly'
+    flyBtn.setAttribute('aria-pressed', String(vehicleFly))
     $('#swing').textContent = s.swing ? 'Back to car' : 'Swing'
     $('#car').hidden = !!s.swing
     gas.dataset.key = s.swing ? 'Space' : 'ArrowUp'
     flare.hidden = !flying
     brake.textContent = s.swing ? 'Dive' : 'Brake'
-    $('#hint').textContent = s.swing ? hints[kind] : hint
+    $('#hint').textContent = hints[kind] || hint
   }
   let shownControls
   const gas = $('#gas')
@@ -381,10 +405,14 @@ async function run() {
     controls()
   }
   const current = () => s?.swing && (s.swing.phase ? 'wing' : 'swing')
-  function reset(mode, auto = true, swinging = current()) {
+  function reset(mode, auto = true, swinging = current(), opts = {}) {
     if (modes[mode]?.disabled) mode = modes.findIndex(b => !b.disabled)
     const canyon = swinging === 'wing'
-    s = new Drive(carData, mode, auto, autoCollapse && !swinging ? HERO_LOT.start : startZ)
+    const fly = opts.fly ?? (s?.flying && !swinging) ?? false
+    const mood = opts.mood ?? activeMood
+    activeMood = mood
+    moodSelect.value = mood
+    s = new Drive(carData, mode, auto, autoCollapse && !swinging ? HERO_LOT.start : startZ, vehicleModule, { fly, mood })
     s.onStep = (interval) => {
       if (collapseQueued) {
         // Hold the whole tower in frame for a beat, or let the flier drop below the rooftops first. The
@@ -429,7 +457,9 @@ async function run() {
     const elev = Math.round(surfaceAt(s.x, s.z))
     const dist = Math.max(0, s.z - s.start)
     $('output').value = Math.round(s.speed * 3.6) + ' km/h'
-    $('#distance').textContent = `Elev ${elev >= 0 ? '+' : ''}${elev} m · ${formatDist(dist)}`
+    $('#distance').textContent = s.flying || s.y > 0.5
+      ? `${Math.round(s.y)} m AGL · ${formatDist(dist)}`
+      : `Elev ${elev >= 0 ? '+' : ''}${elev} m · ${formatDist(dist)}`
     action.textContent = s.auto ? 'Drive' : 'Replay'
   }
   const manual = () => {
@@ -437,6 +467,23 @@ async function run() {
     s.auto = false
   }
   modes.forEach((b, i) => (b.onclick = () => reset(i)))
+  flyBtn.onclick = () => {
+    if (s.swing) swingMode(null)
+    s.swapFly()
+    shownControls = null
+    controls()
+    show()
+    flyBtn.blur()
+  }
+  moodSelect.onchange = () => {
+    activeMood = moodSelect.value
+    if (s.weather !== 5) {
+      reset(5, s.auto, current(), { fly: s.flying, mood: activeMood })
+    } else {
+      s.mood = activeMood
+    }
+    show()
+  }
   $('#wing').onclick = () => {
     reset(s.weather, true, 'wing')
     show()
@@ -486,7 +533,17 @@ async function run() {
     if (e.target.closest?.('details') && ($('#camera').open || e.code === 'Space')) return
     if (e.metaKey || e.ctrlKey || e.altKey) return
     if (e.code === 'KeyR') reset(s.weather)
+    if (e.code === 'KeyF') {
+      if (s.swing) swingMode(null)
+      s.swapFly()
+      shownControls = null
+      controls()
+    }
     if (e.code === 'KeyX') triggerDemolish()
+    if (e.code === 'KeyE' || e.code === 'KeyQ' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      if (!s.swing) manual()
+      keys.add(e.code)
+    }
     if (e.code === 'Space' && e.target.tagName === 'BUTTON') return
     if (e.code === 'Space') {
       e.preventDefault()
@@ -537,8 +594,20 @@ async function run() {
     Number.isInteger(initial) ? initial : 5,
     true,
     options.has('wingsuit') ? 'wing' : options.has('swing') ? 'swing' : null,
+    { fly: options.has('fly'), mood: activeMood },
   )
-  show()
+  const pulseShots = createPulseShotController({
+    reset,
+    show,
+    getState: () => s,
+    done: () => device.queue.onSubmittedWorkDone(),
+  })
+  if (options.has('shot')) {
+    const tVal = Number(options.get('t'))
+    pulseShots.apply(options.get('shot'), Number.isFinite(tVal) ? tVal : 0)
+  } else {
+    show()
+  }
   await device.queue.onSubmittedWorkDone()
   if (stopped) return
   $('#msg').hidden = true
@@ -551,6 +620,7 @@ async function run() {
       stepCollapse,
       collapseSim,
       collapseMeta,
+      pulseShots,
       get state() {
         return s
       },

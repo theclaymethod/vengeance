@@ -105,7 +105,7 @@ export function shutterControls() {
 // its matching depth buffer provide all taps, including on disocclusion.
 export function createShutter(device, module, format, total) {
   const U = GPUBufferUsage
-  const history = new Float32Array(28)
+  const history = new Float32Array(40)
   const poses = new Float32Array(total * 4)
   const camera = device.createBuffer({ size: history.byteLength, usage: U.UNIFORM | U.COPY_DST })
   const previous = device.createBuffer({ size: poses.byteLength, usage: U.STORAGE | U.COPY_DST })
@@ -194,9 +194,9 @@ export function createShutter(device, module, format, total) {
         )
       }
       state.focusDistance = focus
-      history.set([state.shutterHistoryValid ? angle / 360 : 0, player, focus, lens.aperture], 16)
-      history.set([lens.threshold, lens.bloom, +followCar], 20)
-      history.set([2 ** lens.exposure, lens.vignette, lens.grain, 0], 24)
+      history.set([state.shutterHistoryValid ? angle / 360 : 0, player, focus, lens.aperture], 28)
+      history.set([lens.threshold, lens.bloom, +followCar], 32)
+      history.set([2 ** lens.exposure, lens.vignette, lens.grain, 0], 36)
       device.queue.writeBuffer(camera, 0, history)
       device.queue.writeBuffer(previous, 0, poses)
       pass.setPipeline(pipeline)
