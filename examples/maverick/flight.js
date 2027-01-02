@@ -7,11 +7,18 @@ import { felon, formation } from './bandit.js'
 
 const canvas = document.querySelector('canvas'),
   hud = document.querySelector('output')
+const _qs = new URLSearchParams(location.search)
+const isMobile =
+  !_qs.has('measure') &&
+  !_qs.has('replay') &&
+  !_qs.has('cinema') &&
+  _qs.get('capture') !== '1' &&
+  (innerWidth <= 768 || matchMedia('(pointer: coarse)').matches)
 const LOOP = 2000 * Math.PI,
   MISSION = LOOP / 3,
   BANK_START = 980,
-  ROWS = 431,
-  COLUMNS = 481,
+  ROWS = isMobile ? 95 : 431,
+  COLUMNS = isMobile ? 109 : 481,
   MAP = [2048, 3072],
   HIGH = 500,
   LOW = 42
@@ -993,12 +1000,39 @@ async function start() {
     return module
   }
   const common = await source('common.wgsl')
+  const mainSamples = isMobile ? 1 : 4
+  const bloomLevels = isMobile ? 1 : 5
+  const patchMobileWgsl = (name, code) => {
+    if (!isMobile) return code
+    let out = code.replaceAll('texture_depth_multisampled_2d', 'texture_depth_2d')
+    if (name === 'world') {
+      out = out
+        .replace('const COLUMNS=481u;', `const COLUMNS=${COLUMNS}u;`)
+        .replace('if(wall*facing>0.){', 'if(false && wall*facing>0.){')
+    } else if (name === 'clouds') {
+      out = out
+        .replace('for(var j=0;j<88;j++){', 'for(var j=0;j<24;j++){')
+        .replace('let step=3.2+max(t-60.,0.)*.026;', 'let step=10.5+max(t-60.,0.)*.085;')
+    } else if (name === 'post') {
+      out = out
+        .replace('let stride=(leave-enter)/44.;', 'let stride=(leave-enter)/10.;')
+        .replace('for(var j=0;j<44;j++){', 'for(var j=0;j<10;j++){')
+        .replace('for(var k=0;k<9;k++){', 'for(var k=0;k<3;k++){')
+        .replace('let f=(f32(k)+jitter)/9.-.5;', 'let f=(f32(k)+jitter)/3.-.5;')
+        .replace('bg/=9.;', 'bg/=3.;')
+        .replace(
+          'fn upsample(uv:vec2f)->Vapour{',
+          'fn upsample(uv:vec2f)->Vapour{return Vapour(textureSampleLevel(cloudTotal,linearClamp,uv,0.),textureSampleLevel(cloudNear,linearClamp,uv,0.));} fn upsample_full(uv:vec2f)->Vapour{'
+        )
+    }
+    return out
+  }
   const [bake, world, clouds, jet, post, combat, hostile, blast] = await Promise.all(
     ['bake', 'world', 'clouds', 'jet', 'post', 'combat', 'bandit', 'blast'].map(async (name) => {
       const code =
         (name === 'clouds' ? await source('cloud-light.wgsl') : '') +
         (await source(name + '.wgsl'))
-      return compile(name === 'bake' ? code : common + code, name)
+      return compile(patchMobileWgsl(name, name === 'bake' ? code : common + code), name)
     }),
   )
 
@@ -1236,7 +1270,7 @@ async function start() {
   const grid = buffer(indices, GPUBufferUsage.INDEX)
   const axes = new Float32Array(COLUMNS + ROWS)
   const terrainGrid = buffer(axes, GPUBufferUsage.STORAGE)
-  const shadow = texture([2048, 2048], 'depth32float', SAMPLED | TARGET)
+  const shadow = texture(isMobile ? [512, 512] : [2048, 2048], 'depth32float', SAMPLED | TARGET)
 
   const meshLayout = {
     arrayStride: 40,
@@ -1293,7 +1327,7 @@ async function start() {
   const contact = {
     module: combat,
     vertex: 'contact',
-    samples: 4,
+    samples: mainSamples,
     buffers: [
       {
         arrayStride: 36,
@@ -1319,7 +1353,7 @@ async function start() {
     vertex: 'airframe',
     fragment: 'lacquer',
     buffers: [meshLayout, poseLayout],
-    samples: 4,
+    samples: mainSamples,
   }
   const P = {}
   await Promise.all(
@@ -1343,14 +1377,14 @@ async function start() {
       sky: {
         module: world,
         fragment: 'heavens',
-        samples: 4,
+        samples: mainSamples,
         depth: { write: false, compare: 'always' },
       },
       terrain: {
         module: world,
         vertex: 'terrain',
         fragment: 'ground',
-        samples: 4,
+        samples: mainSamples,
         depth: solid,
       },
       jet: {
@@ -1358,7 +1392,7 @@ async function start() {
         vertex: 'skin',
         fragment: 'lacquer',
         buffers: [meshLayout],
-        samples: 4,
+        samples: mainSamples,
         depth: solid,
       },
       glass: {
@@ -1366,7 +1400,7 @@ async function start() {
         vertex: 'skin',
         fragment: 'bubble',
         buffers: [meshLayout],
-        samples: 4,
+        samples: mainSamples,
         depth: sheer,
         blend: over,
       },
@@ -1375,7 +1409,7 @@ async function start() {
         vertex: 'ribbon',
         fragment: 'vapour',
         buffers: [vapourLayout],
-        samples: 4,
+        samples: mainSamples,
         depth: sheer,
         blend: over,
       },
@@ -1405,10 +1439,12 @@ async function start() {
   function resize() {
     for (const t of targets) t.destroy()
     targets = []
-    const scale = Math.min(
-      devicePixelRatio,
-      Math.sqrt((1920 * 1200) / (innerWidth * innerHeight)),
-    )
+    const scale = isMobile
+      ? Math.min(devicePixelRatio, 0.75, Math.sqrt((320 * 1000) / Math.max(1, innerWidth * innerHeight)))
+      : Math.min(
+          devicePixelRatio,
+          Math.sqrt((1920 * 1200) / (innerWidth * innerHeight)),
+        )
     const w = (canvas.width = Math.round(innerWidth * scale)),
       h = (canvas.height = Math.round(innerHeight * scale))
     const make = (
@@ -1427,17 +1463,17 @@ async function start() {
       return t.createView()
     }
     T = {
-      worldColor: make(HDR, 1, 4, TRANSIENT),
-      worldDepth: make('depth32float', 1, 4),
+      worldColor: mainSamples > 1 ? make(HDR, 1, mainSamples, TRANSIENT) : null,
+      worldDepth: make('depth32float', 1, mainSamples),
       world: make(HDR),
-      jetColor: make(HDR, 1, 4, TRANSIENT),
-      jetDepth: make('depth32float', 1, 4),
+      jetColor: mainSamples > 1 ? make(HDR, 1, mainSamples, TRANSIENT) : null,
+      jetDepth: make('depth32float', 1, mainSamples),
       jet: make(HDR),
       blast: make(HDR, 2),
-      total: make(HDR, 3),
-      near: make(HDR, 3),
+      total: make(HDR, isMobile ? 4 : 3),
+      near: make(HDR, isMobile ? 4 : 3),
       hdr: make(HDR),
-      bloom: [2, 3, 4, 5, 6].map((d) => make(HDR, d)),
+      bloom: (isMobile ? [3] : [2, 3, 4, 5, 6]).map((d) => make(HDR, d)),
       shadow: shadow.createView(),
     }
     const frame = { buffer: uniform }
@@ -1532,11 +1568,13 @@ async function start() {
     )
   const stats = (window.stats = { frames: [], gpu: [], adapter: adapter.info })
 
+  let drawCount = 0
   function draw() {
+    drawCount++
     shape = canvas.width / canvas.height
     const V = view(shape)
-    terrainAxis(axes, 0, COLUMNS, V.position[0], 2)
-    terrainAxis(axes, COLUMNS, ROWS, V.position[2], 4)
+    terrainAxis(axes, 0, COLUMNS, V.position[0], isMobile ? 8 : 2)
+    terrainAxis(axes, COLUMNS, ROWS, V.position[2], isMobile ? 16 : 4)
     device.queue.writeBuffer(terrainGrid, 0, axes)
     const shaderTime = location.search === '?replay' ? S.time : mod(S.time, 3600)
     params.set([
@@ -1640,21 +1678,26 @@ async function start() {
       p.setBindGroup(0, bindings)
       p.draw(count)
     }
-    pass(
-      [],
-      [T.shadow, 1],
-      (p) => {
-        p.setVertexBuffer(0, plane)
-        if (!S.wreck) draw(p, 'caster', mesh.opaque)
-      },
-      stamp && { querySet: queries, beginningOfPassWriteIndex: 0 },
-    )
+    const doShadow = !isMobile || drawCount <= 2 || drawCount % 2 === 0
+    if (doShadow) {
+      pass(
+        [],
+        [T.shadow, 1],
+        (p) => {
+          p.setVertexBuffer(0, plane)
+          if (!S.wreck) draw(p, 'caster', mesh.opaque)
+        },
+        stamp && { querySet: queries, beginningOfPassWriteIndex: 0 },
+      )
+    }
     pass(
       [
-        color(T.worldColor, {
-          resolveTarget: T.world,
-          storeOp: 'discard',
-        }),
+        mainSamples > 1
+          ? color(T.worldColor, {
+              resolveTarget: T.world,
+              storeOp: 'discard',
+            })
+          : color(T.world),
       ],
       [T.worldDepth, 0],
       (p) => {
@@ -1684,9 +1727,10 @@ async function start() {
         p.setBindGroup(0, G.plume)
         if (plumes) p.draw(plumes, 1, hulls)
       },
+      !doShadow && stamp ? { querySet: queries, beginningOfPassWriteIndex: 0 } : undefined,
     )
     pass(
-      [color(T.jetColor, { resolveTarget: T.jet, storeOp: 'discard' })],
+      [mainSamples > 1 ? color(T.jetColor, { resolveTarget: T.jet, storeOp: 'discard' }) : color(T.jet)],
       [T.jetDepth, 0],
       (p) => {
         if (S.wreck) return
@@ -1699,15 +1743,17 @@ async function start() {
         draw(p, 'vapour', count)
       },
     )
-    pass([color(T.total), color(T.near)], null, (p) => draw(p, 'clouds', 3))
+    if (!isMobile || drawCount <= 2 || drawCount % 2 === 1) {
+      pass([color(T.total), color(T.near)], null, (p) => draw(p, 'clouds', 3))
+    }
     if (live) pass([color(T.blast)], null, (p) => draw(p, 'burn', 3))
     pass([color(T.hdr)], null, (p) => draw(p, 'composite', 3))
     pass([color(T.bloom[0])], null, (p) => draw(p, 'threshold', 3))
-    for (let i = 1; i < 5; i++)
+    for (let i = 1; i < bloomLevels; i++)
       pass([color(T.bloom[i])], null, (p) =>
         draw(p, 'shrink', 3, G.shrink[i - 1]),
       )
-    for (let i = 3; i >= 0; i--)
+    for (let i = bloomLevels - 2; i >= 0; i--)
       pass([color(T.bloom[i], { loadOp: 'load' })], null, (p) =>
         draw(p, 'spread', 3, G.spread[i + 1]),
       )

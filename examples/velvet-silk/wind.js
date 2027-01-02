@@ -5,7 +5,7 @@ const BOUT = 8, ROUNDS = 8, PLOTS = 96 * 96
 const SETTLE = 9
 
 // `home` holds every point of the undisturbed drape: the gown, then the sash.
-export async function createWind(device, code, home, grain, {STEP = 1 / 960, phase = 0} = {}) {
+export async function createWind(device, code, home, grain, {STEP = 1 / 960, phase = 0, rounds = ROUNDS, maxSubsteps = 0} = {}) {
   const module = device.createShaderModule({code})
   const errors = (await module.getCompilationInfo()).messages.filter(e => e.type === 'error')
   if (errors.length) throw Error(errors.map(e => 'wind ' + e.lineNum + ': ' + e.message).join('\n'))
@@ -52,15 +52,19 @@ export async function createWind(device, code, home, grain, {STEP = 1 / 960, pha
   // Shorten the last few steps until no silk thread comes too close to velvet.
   function clamp(pass) {
     run(pass, 'loosen', bound.loosen[turn], groups.knots)
-    look(pass)
-    for (let n = 1; n < ROUNDS; n++) {
-      run(pass, 'again', bound.again, 1)
-      run(pass, 'tighten', bound.tighten[turn], some.knots)
-      look(pass, some)
+    if (rounds > 0) {
+      look(pass)
+      for (let n = 1; n < rounds; n++) {
+        run(pass, 'again', bound.again, 1)
+        run(pass, 'tighten', bound.tighten[turn], some.knots)
+        look(pass, some)
+      }
+      run(pass, 'last', bound.last, 1)
+      run(pass, 'freeze', bound.freeze, some.knots)
+      run(pass, 'carry', bound.carry[side], some.fine)
+    } else {
+      run(pass, 'carry', bound.carry[side], groups.fine)
     }
-    run(pass, 'last', bound.last, 1)
-    run(pass, 'freeze', bound.freeze, some.knots)
-    run(pass, 'carry', bound.carry[side], some.fine)
     run(pass, 'commit', bound.commit[turn], groups.knots)
     side ^= 1
   }
@@ -106,6 +110,7 @@ export async function createWind(device, code, home, grain, {STEP = 1 / 960, pha
         spare += dt
         due = Math.floor(spare / STEP + 1e-6)
         spare -= due * STEP
+        if (maxSubsteps > 0 && due > maxSubsteps) due = maxSubsteps
       }
       device.queue.writeBuffer(air, 0, new Float32Array([...drift, step, ...flow, speed]))
     },

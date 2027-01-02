@@ -175,7 +175,7 @@ export class CollapseSim {
 }
 
 // Create GPU resources, bake both Mode 2 INT8 LUTs once, and return draw hooks for gpu.js
-export function createCollapseGPU(device, sources, module, camera, streetView, group, tex, upload, lightFormat) {
+export function createCollapseGPU(device, sources, module, camera, streetView, group, tex, upload, lightFormat, mainSamples = 4) {
   const U = GPUBufferUsage, T = GPUTextureUsage, q = device.queue
 
   // 1) Bake 2,088 B Mode 2 dust scattering LUT (32x16x64 rgba16float)
@@ -257,8 +257,8 @@ export function createCollapseGPU(device, sources, module, camera, streetView, g
       multisample: { count: samples || 1 },
     })
 
-  // Pipelines per pass: 0=main(4x MSAA), 1=wet mirror(1x), 2=shadow(depth-only 1x)
-  const passPipes = [4, 1, 0].map(samples => ({
+  // Pipelines per pass: 0=main(4x MSAA desktop / 1x mobile), 1=wet mirror(1x), 2=shadow(depth-only 1x)
+  const passPipes = [mainSamples, 1, 0].map(samples => ({
     slab: debrisPipe('collapseSlab', [instLayout(48, 'float32x4', 'float32x4', 'float32x4')], samples),
     voronoi: debrisPipe('collapseVoronoi', [instLayout(48, 'float32x4', 'float32x4', 'float32x4')], samples),
     splinter: debrisPipe('collapseSplinter', [instLayout(32, 'float32x4', 'float32x4')], samples),
