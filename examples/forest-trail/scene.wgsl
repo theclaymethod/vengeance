@@ -41,7 +41,10 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   let turned=mat2x2f(.8,.6,-.6,.8)*p;
   let clod=(smoothstep(.46,.7,noise(turned*11.))*.026+smoothstep(.48,.72,noise(p.yx*27.+7.))*.012)*(1.-.75*rut);
   let fine=(noise(p*78.)-.5)*.004;
-  return ground(p)+clump(p)+mudAt(p).x+(clod+fine*rough-.019*rut*lug*rough)*trail;
+  let m=mudAt(p);
+  let bermMask=m.w*smoothstep(.0015,.014,m.x)*f.clay.z;
+  let curlRidge=bermMask*(smoothstep(.35,.72,noise(turned*19.+3.5))*.0075+smoothstep(.4,.75,noise(p.yx*37.+11.))*.004);
+  return ground(p)+clump(p)+m.x+(clod+fine*rough+curlRidge-.019*rut*lug*rough)*trail;
 }
 @fragment fn soilPaint(v:V)->G{
   let p=v.world.xz;
@@ -64,15 +67,20 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   var n=normalize(vec3f(h-relief(p+vec2f(e,0),trail,rough),e,h-relief(p+vec2f(0,e),trail,rough)));
   let rut=smoothstep(.17,.06,abs(abs(v.uv.x)-.47));
   let grit=(coarse.xy-.5)*1.5+vec2f(.5-crumb.y,crumb.x-.5)*1.1;
+  let fresh=m.w*f.clay.z;
+  let bermCurl=fresh*smoothstep(.001,.012,m.x);
+  let rutWall=fresh*smoothstep(-.002,-.018,m.x);
+  let clayShear=sat(bermCurl*1.25+rutWall*.9);
   let folds=(squeeze.xy-.5)*.55*(1.-.8*rut);
-  n=normalize(n+vec3f(grit.x+folds.x,0,grit.y+folds.y)*trail*(.4+.6*detail));
+  n=normalize(n+vec3f(grit.x+folds.x,0,grit.y+folds.y)*trail*(.4+.6*detail)*(1.-.45*clayShear));
   let level=waterline(p.y)+m.y;
   let depth=level-h;
   let knob=coarse.b*.65+crumb.b*.35;
   let damp=smoothstep(.04,0.,-depth);
-  let wet=sat(.2+.45*noise(p*1.3)+.3*m.w+.25*rut+.45*damp-.25*noise(p*15.));
+  let wet=sat(.2+.45*noise(p*1.3)+.3*m.w+.25*rut+.45*damp+.32*clayShear*f.clay.y-.25*noise(p*15.));
   var clay=mix(vec3f(.2,.142,.098),vec3f(.066,.047,.034),sat(wet*1.15));
   clay*=(.42+1.15*knob+.3*noise(p*6.))*(1.-.3*rut*smoothstep(0.,.018,ground(p)+clump(p)+m.x-h));
+  clay=mix(clay,vec3f(.054,.037,.025)*(.72+.55*knob),clayShear*.52*f.clay.y);
   if(depth>.0008){
     let q=vec2f(.03,0);
     let ripple=vec2f(mudAt(p-q.xy).y-mudAt(p+q.xy).y,mudAt(p-q.yx).y-mudAt(p+q.yx).y)/.06;
@@ -90,8 +98,9 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
   let cover=1.-trail;
   let carpetNormal=vec3f((noise(p*13.)-.5)*.8,1,(noise(p*13.+50.)-.5)*.8);
   n=mix(n,normalize(n+carpetNormal*.8),cover);
-  let film=max(smoothstep(.32,.8,wet-(knob-.45)*.9),rim);
-  return surface(mix(clay,carpet,cover),SOIL,n,mix(mix(.22,.88,film),.22*noise(p*4.),cover));
+  let clayGloss=sat(clayShear*(.55+.45*f.clay.y));
+  let film=max(max(smoothstep(.32,.8,wet-(knob-.45)*.9),rim),clayGloss*.92);
+  return surface(mix(clay,carpet,cover),SOIL,n,mix(mix(.22,.92,film),.22*noise(p*4.),cover));
 }
 
 @vertex fn trunk(@builtin(vertex_index) id:u32,@location(0) a:vec4f,@location(1) b:vec4f,@location(2) m:vec4f)->V{
@@ -235,9 +244,17 @@ fn relief(p:vec2f,trail:f32,rough:f32)->f32{
 
 fn assemble(p:vec4f,part:f32)->vec3f{
   if(part>=1.&&part<5.){
-    let w=f.wheels[u32(part)-1u];
+    let idx=u32(part)-1u;
+    let w=f.wheels[idx];
     let c=cos(w.spin); let s=sin(w.spin);
-    let r=vec3f(p.x,p.y*c-p.z*s,p.y*s+p.z*c);
+    var r=vec3f(p.x,p.y*c-p.z*s,p.y*s+p.z*c);
+    // Subtle dynamic contact-patch sidewall bulge proportional to wheel load and clay moisture.
+    let rad=length(r.yz);
+    let contact=smoothstep(-.07,-.225,r.y)*exp(-pow(r.z/.135,2.));
+    let sidewall=smoothstep(.148,.192,rad)*(1.-.38*smoothstep(.235,.27,rad))*smoothstep(.02,.08,abs(r.x));
+    let deflect=f.load[idx]*(.7+.35*f.clay.y)*f.clay.z;
+    r.x+=sign(r.x)*contact*sidewall*deflect*.015;
+    r.y+=contact*smoothstep(.16,.245,rad)*deflect*.009;
     let lean=f.truck[0].y;
     let side=normalize(vec3f(w.ahead.y,lean,-w.ahead.x));
     let ahead=vec3f(w.ahead.x,0,w.ahead.y);
@@ -292,7 +309,7 @@ fn assemble(p:vec4f,part:f32)->vec3f{
   let r=abs(d.size)*step(.001,d.life)*min(1.,d.life*6.);
   let v=vec2f(dot(d.vel,f.right),dot(d.vel,f.up));
   let along=v/max(length(v),.01);
-  let stretch=1.+min(2.2,length(v)*select(.35,.6,d.size>0.));
+  let stretch=1.+min(2.6,length(v)*select(.55,.6,d.size>0.));
   let o=along*q.x*stretch+vec2f(-along.y,along.x)*q.y;
   let pos=d.pos+vec3f(0,0,nearestCopy(d.pos.z));
   let p=pos+(f.right*o.x+f.up*o.y)*r;
@@ -303,5 +320,7 @@ fn assemble(p:vec4f,part:f32)->vec3f{
   if(r>1.){discard;}
   let n=normalize(f.right*v.uv.z+f.up*v.uv.w-f.forward*sqrt(1.-r));
   if(v.kind.x>0.){return surface(vec3f(.24,.22,.2),DROP,n,1.);}
-  return surface(vec3f(.07,.05,.034),SOLID,n,.5);
+  let tone=fract(v.kind.y*.137);
+  let clay=mix(vec3f(.056,.038,.025),vec3f(.108,.074,.048),tone);
+  return surface(clay,SOLID,n,mix(.48,.86,f.clay.y));
 }
