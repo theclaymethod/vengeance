@@ -3,12 +3,11 @@ namespace relic
 priv const METAL: str = "#include <metal_stdlib>\nusing namespace metal;\n"
 priv const MARK: str = "// --- teacher ---"
 
-// A standalone directive in the base section opts into linear, unclipped
-// RGB. Keep SDR source byte-identical for existing manifests and replays.
 priv fn is_hdr(code:str) -> bool {
     for line in code.lines() {
-        if line.trim() == MARK || line.trim() == "// --- residual ---" { break }
-        if line.trim() == "// relic: hdr" { return true }
+        let t = line.trim()
+        if t == MARK || t == "// --- residual ---" { break }
+        if t == "// relic: hdr" { return true }
     }
     false
 }
@@ -17,35 +16,31 @@ priv fn rgb_expression(code:str,expr:str) -> str {
     if is_hdr(code) { expr.clone() } else { "clamp($expr,vec3f(0.0),vec3f(1.0))" }
 }
 
-// Small common subset. Only the function signatures need structural lowering.
 priv fn msl(wgsl: str) -> str {
-    let result = ""
+    let out = ""
     for line in wgsl.lines() {
         if line.starts_with("fn ") {
             let parts = line.split("->")
             if parts.len() != 2 { return "#error Expected fn name(args)->type {" }
-            let signature = parts[0].replace("fn ","").replace(")","")
-            let pair = signature.split("(")
+            let pair = parts[0].replace("fn ","").replace(")","").split("(")
             if pair.len() != 2 { return "#error Malformed function" }
-            result.push(parts[1].replace("{","").trim()); result.push(" ${pair[0]}(")
+            out.push("${parts[1].replace("{","").trim()} ${pair[0]}(")
             let sep = ""
             for arg in pair[1].split(",") {
-                let fields = arg.split(":")
-                if fields.len() != 2 { return "#error Expected name:type" }
-                result.push("$sep${fields[1]} ${fields[0]}")
-                sep = ","
+                let f = arg.split(":")
+                if f.len() != 2 { return "#error Expected name:type" }
+                out.push("$sep${f[1]} ${f[0]}"); sep = ","
             }
-            result.push("){\n")
-        } else { result.push("$line\n") }
+            out.push("){\n")
+        } else { out.push("$line\n") }
     }
-    result.replace("vec4f","float4").replace("vec3f","float3").replace("vec2f","float2")
+    out.replace("vec4f","float4").replace("vec3f","float3").replace("vec2f","float2")
         .replace("u32","uint").replace("f32","float").replace("let ","const auto ").replace("var ","auto ")
 }
 
 priv fn samples(code: str, points: [f32]) -> Vec<f32> needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError } {
-    let source = "$METAL${code}kernel void evaluate(device const float4 *inputs [[buffer(0)]],device float4 *pixels [[buffer(1)]],uint i [[thread_position_in_grid]]){pixels[2*i]=float4(teacher(inputs[i]),0);pixels[2*i+1]=float4(base(inputs[i]),0);}"
-    let bytes = run_gpu(source,"evaluate",floats(points),points.len()/4,points.len()*8)?
-    finite_values(bytes)?
+    let src = "$METAL${code}kernel void evaluate(device const float4 *inputs [[buffer(0)]],device float4 *pixels [[buffer(1)]],uint i [[thread_position_in_grid]]){pixels[2*i]=float4(teacher(inputs[i]),0);pixels[2*i+1]=float4(base(inputs[i]),0);}"
+    finite_values(run_gpu(src,"evaluate",floats(points),points.len()/4,points.len()*8)?)?
 }
 
 priv fn finite_values(bytes: [u8]) -> Vec<f32> fails { GpuError } {

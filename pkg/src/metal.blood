@@ -4,33 +4,24 @@ namespace relic
 
 priv fn upload(mut d: vgpu_metal.Device, data: [u8]) -> vgpu_metal.Buffer
     needs { vgpu_metal.Metal } fails { vgpu_metal.Error }
-{
-    let input = d.buffer(data.len())?
-    d.write(input,data)?
-    input
-}
+{ let b = d.buffer(data.len())?; d.write(b,data)?; b }
 
 priv fn submit_pixels(mut d: vgpu_metal.Device, pipeline: vgpu_metal.Compute,
     input: vgpu_metal.Buffer, output: vgpu_metal.Buffer, count: u64)
     needs { vgpu_metal.Metal } fails { vgpu_metal.Error }
 {
-    d.frame([.Compute(.{
-        pipeline, threads: .{ x:count, y:1, z:1 }, group: .{ x:64, y:1, z:1 },
-        bind: [vgpu_metal.storage("inputs",input),vgpu_metal.storage("pixels",output)]
-    })])?
+    d.frame([.Compute(.{ pipeline, threads: .{ x:count, y:1, z:1 }, group: .{ x:64, y:1, z:1 },
+        bind: [vgpu_metal.storage("inputs",input),vgpu_metal.storage("pixels",output)] })])?
 }
 
-// Use blood-vgpu reflection for both teacher sampling and portable shader replay.
 priv fn run_gpu(code: str, entry: str, data: [u8], count: u64, n: u64) -> Vec<u8>
     needs { vgpu_metal.Metal, std.sys.Stdio } fails { GpuError }
 {
     try {
         let d = vgpu_metal.Device.open()?
         defer d.close()
-        let pipeline = d.compute(d.shader(code)?,entry)?
-        let input = upload(mut d,data)?
-        let output = d.buffer(n)?
-        submit_pixels(mut d,pipeline,input,output,count)?
-        d.read(output)?
+        let out = d.buffer(n)?
+        submit_pixels(mut d,d.compute(d.shader(code)?,entry)?,upload(mut d,data)?,out,count)?
+        d.read(out)?
     } catch { e => { std.sys.Stdio.eprintln(e.text()); fail GpuError {} } }
 }

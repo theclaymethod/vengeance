@@ -16,13 +16,15 @@ export async function tree(root, paths) {
   const hash = createHash('sha256')
   let files = 0
   async function visit(prefix) {
-    const entries = await readdir(resolve(root,prefix),{withFileTypes:true})
-    for (const item of entries.sort((a,b)=>Buffer.compare(Buffer.from(a.name),Buffer.from(b.name)))) {
-      if (item.name === '.git') continue
-      const path = prefix + item.name
+    const entries = (await readdir(resolve(root,prefix),{withFileTypes:true}))
+      .filter(i => i.name !== '.git')
+      .sort((a,b)=>Buffer.compare(Buffer.from(a.name),Buffer.from(b.name)))
+    const hashes = await Promise.all(entries.map(i => i.isFile() ? digest(resolve(root,prefix+i.name)) : null))
+    for (let idx = 0; idx < entries.length; idx++) {
+      const item = entries[idx], path = prefix + item.name
       if (item.isDirectory()) await visit(path+'/')
       else if (item.isFile()) {
-        hash.update(JSON.stringify([path,await digest(resolve(root,path))]))
+        hash.update(JSON.stringify([path,hashes[idx]]))
         paths?.add(path)
         files++
       } else throw Error('Expected regular source file or directory at '+path)
@@ -32,8 +34,7 @@ export async function tree(root, paths) {
   if (!files) throw Error('Empty source tree')
   return hash.digest('hex')
 }
-// Positive, linear camera-space depth. Zero marks background. Score silhouette
-// differences separately so a background-heavy frame cannot hide depth drift.
+// Positive, linear camera-space depth (0 = background). Separate silhouette IoU from depth drift.
 export function parity(a,b) {
   if (!a.length || a.length!==b.length || a.length%4) throw Error('Expected matching float32 depth buffers')
   let union=0, overlap=0
@@ -45,22 +46,20 @@ export function parity(a,b) {
     if(x && y) errors[overlap++]=Math.abs(x-y)/x
   }
   if(!overlap) throw Error('No overlapping foreground')
-  const depth_p99=errors.subarray(0,overlap).sort()[Math.ceil(overlap*.99)-1]
-  const iou=overlap/union
+  const depth_p99=errors.subarray(0,overlap).sort()[Math.ceil(overlap*.99)-1], iou=overlap/union
   return {depth_p99,iou,pass:depth_p99<=0.005 && iou>=0.995}
 }
 async function depths(a,b) {
-  if(await real(a)===await real(b)) throw Error('Use two independent depth captures')
-  return parity(await readFile(a),await readFile(b))
+  const [ra,rb] = await Promise.all([real(a),real(b)])
+  if(ra===rb) throw Error('Use two independent depth captures')
+  const [ba,bb] = await Promise.all([readFile(a),readFile(b)])
+  return parity(ba,bb)
 }
 const metric = m => Number.isFinite(m?.psnr) && Number.isFinite(m.ssim) && Math.abs(m.ssim)<=1
-const limits={flip_p99:0.15,patch_lpips:0.12,highlight_rel_mse:0.05,edge_flip:0.12,motion_residual:0.025}
-export function worstDefect(scores) {
-  return Math.max(...Object.entries(limits).map(([name,limit])=>{
-    const x=scores?.[name]
-    return Number.isFinite(x) && x>=0 ? x/limit : NaN
-  }))
-}
+const limits = {flip_p99:0.15,patch_lpips:0.12,highlight_rel_mse:0.05,edge_flip:0.12,motion_residual:0.025}
+export const worstDefect = scores => Math.max(...Object.entries(limits).map(([k,lim])=>{
+  const x=scores?.[k]; return Number.isFinite(x) && x>=0 ? x/lim : NaN
+}))
 const byteCount = n => Number.isSafeInteger(n) && n>=0
 const timed = v => v?.webgl===0 && Number.isInteger(v.timed_frames) && v.timed_frames>=600 &&
   Number.isFinite(v.p50_ms) && v.p50_ms>0 && Number.isFinite(v.p95_ms) && v.p95_ms>=v.p50_ms
@@ -71,74 +70,54 @@ export function dominates(control, candidate, target) {
     control.p95_ms<=candidate.p95_ms && a.psnr>=b.psnr && a.ssim>=b.ssim
 }
 async function audit(file) {
-  const r=JSON.parse(await readFile(file,'utf8'))
-  const local=path=>resolve(dirname(file),path)
-  const errors=[]
-  const need=(ok,message)=>{if (!ok) errors.push(message)}
+  const r=JSON.parse(await readFile(file,'utf8')), local=p=>resolve(dirname(file),p), errors=[]
+  const need=(ok,msg)=>{ if (!ok) errors.push(msg) }
   const lock=r.lock, variants=r.variants??{}
   const {verifyClimb,verifyIsolation}=await import('./climb.mjs')
   if (r.field_climb && lock?.sha256) {
     const receipt=local(r.field_climb)
-    const rows=await verifyClimb(receipt,r.scene)
+    const [rows,field]=await Promise.all([verifyClimb(receipt,r.scene),readFile(receipt,'utf8').then(JSON.parse)])
     const prefix=r.modes?.[0]==='shared' || (!r.modes && !variants.m1_p840) ? 'p' : 'm1_p'
-    for (const row of rows) {
-      const id=prefix+row.budget
-      need(variants[id]?.weights_sha256===row.weights_sha256,id+' differs from field climb')
-    }
-    const field=JSON.parse(await readFile(receipt,'utf8'))
+    for (const row of rows) need(variants[prefix+row.budget]?.weights_sha256===row.weights_sha256,prefix+row.budget+' differs from field climb')
     need(field.ref_hi===lock.sha256 && field.revision===lock.revision,'scene and field reference differ')
   } else errors.push('missing verified field climb and frozen reference')
   need(r.preliminary===false,'preliminary or unspecified evidence')
   need(typeof r.scene==='string' && !!r.scene.trim() && !!r.host,'missing scene or device')
   if (lock?.source && lock.copy && lock.revision && lock.sha256) {
-    const source=await tree(local(lock.source)), copy=await tree(local(lock.copy))
-    need(await real(local(lock.source)) !== await real(local(lock.copy)),'source and copy must be separate')
+    const [rs,rc,source,copy]=await Promise.all([real(local(lock.source)),real(local(lock.copy)),tree(local(lock.source)),tree(local(lock.copy))])
+    need(rs!==rc,'source and copy must be separate')
     need(source===copy && copy===lock.sha256,'source copy differs from pinned source')
   } else errors.push('missing source lock')
   need(Array.isArray(lock?.depths) && lock.depths.length>0,'missing depth captures')
-  for(const frame of lock?.depths??[]) {
-    const result=await depths(local(frame.original),local(frame.port))
-    need(result.pass,'depth or silhouette mismatch at '+frame.port)
-  }
+  for(const [frame,res] of await Promise.all((lock?.depths??[]).map(async f=>[f,await depths(local(f.original),local(f.port))])))
+    need(res.pass,'depth or silhouette mismatch at '+frame.port)
   need(Number.isInteger(lock?.seed) && !!lock.rig && !!lock.training && !!lock.validation && !!lock.certification &&
     new Set([lock.training,lock.validation,lock.certification]).size===3,'missing rig or distinct train, validation and certification splits')
-  const baseline=r.control??(variants.tiled?'tiled':'lut_teacher')
-  const control=variants[baseline]
+  const baseline=r.control??(variants.tiled?'tiled':'lut_teacher'), control=variants[baseline]
   need(!['ref_hi','ref_super','excised'].includes(baseline),'control must be a separate variant')
   const modes=r.modes??(variants.m1_p840?['m1','m2']:['shared'])
   if (!Array.isArray(modes) || !['shared','m1,m2'].includes(modes.join(','))) throw Error('Expected modes ["shared"] or ["m1","m2"]')
   need(!!r.offline?.solver && !!r.offline.settings && !!r.offline.alignment,'missing offline teacher provenance')
   if (modes[0]==='shared') need(!!r.offline?.sharedReason,'explain why both targets share a fit')
-  const required=['ref_hi','ref_super','excised',baseline]
-  const candidates=[]
-  const seen=new Set()
+  const required=['ref_hi','ref_super','excised',baseline], candidates=[], seen=new Set()
   for (const mode of modes) for (const cap of budgets) {
-    const id=(mode==='shared'?'':mode+'_')+'p'+cap
+    const id=(mode==='shared'?'':mode+'_')+'p'+cap, v=variants[id]
     required.push(id)
-    const v=variants[id]
     if (!v) continue
     need(baseline!==id,'control cannot be a candidate')
     need(byteCount(v.bytes) && v.bytes>0 && v.bytes<=cap,id+' invalid byte count')
     need(Array.isArray(v.auxiliary),id+' declare auxiliary state files, even if empty')
     if (v.weights) {
-      const path=local(v.weights)
-      const files=[path,...(v.auxiliary??[]).map(local)]
-      const sizes=await Promise.all(files.map(async f=>(await stat(f)).size))
+      const path=local(v.weights), files=[path,...(v.auxiliary??[]).map(local)]
+      const [sizes,sha]=await Promise.all([Promise.all(files.map(async f=>(await stat(f)).size)),digest(path)])
       need(sizes[0]>0 && sizes.reduce((a,b)=>a+b,0)===v.bytes,id+' total state size mismatch')
-      const sha=await digest(path)
       need(sha===v.weights_sha256,id+' weight hash mismatch')
-      const key=mode+':'+sha
-      need(!seen.has(key),id+' duplicates another rung')
-      seen.add(key)
-    }
-    else errors.push(id+' missing weight file')
-    const target=mode==='m1'?'vs_ref_hi':'vs_ref_super'
-    const dominated=dominates(control,v,target)
-    const defect=worstDefect(v.defects)
-    const eligible=!dominated && timed(v) && v.p95_ms<=1000/60 && metric(v[target]) &&
-      defect<=1 && (mode!=='m1'||v.p95_ms<control?.p95_ms)
+      need(!seen.has(mode+':'+sha),id+' duplicates another rung')
+      seen.add(mode+':'+sha)
+    } else errors.push(id+' missing weight file')
+    const target=mode==='m1'?'vs_ref_hi':'vs_ref_super', dominated=dominates(control,v,target), defect=worstDefect(v.defects)
     need(Number.isFinite(defect),id+' missing or invalid worst-defect measurements')
-    candidates.push({id,dominated,eligible,defect})
+    candidates.push({id,dominated,defect,eligible:!dominated && timed(v) && v.p95_ms<=1000/60 && metric(v[target]) && defect<=1 && (mode!=='m1'||v.p95_ms<control?.p95_ms)})
   }
   for (const id of required) {
     const v=variants[id]
@@ -148,9 +127,8 @@ async function audit(file) {
       const trace=JSON.parse(await readFile(local(v.timing),'utf8'))
       verifyIsolation(trace.isolation)
       const times=trace.result?.[id]?.times
-      if (!Array.isArray(times) || times.length!==v.timed_frames || !times.every(t=>Number.isFinite(t)&&t>0)) {
-        errors.push(id+' invalid raw timing series')
-      } else {
+      if (!Array.isArray(times) || times.length!==v.timed_frames || !times.every(t=>Number.isFinite(t)&&t>0)) errors.push(id+' invalid raw timing series')
+      else {
         times.sort((a,b)=>a-b)
         need(trace.result[id].webgl===0 && times[Math.ceil(times.length*.5)-1]===v.p50_ms &&
           times[Math.ceil(times.length*.95)-1]===v.p95_ms,id+' percentiles or WebGL disagree with raw run')
@@ -163,12 +141,10 @@ async function audit(file) {
   if (pair?.movie && pair.sha256) {
     const path=local(pair.movie)
     need(await digest(path)===pair.sha256,'paired video hash mismatch')
-    const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_streams','-of','json',path]))
-    const stream=probe.streams[0]
+    const stream=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_streams','-of','json',path])).streams[0]
     need(stream?.width===1920 && stream.height>=2160 && stream.avg_frame_rate==='60/1' &&
       +stream.nb_frames===pair.frames && pair.frames>=r.frames?.clip && r.frames.clip>0,'expected paired 1080p60 views')
-    need(pair.top==='ref_hi' && candidates.some(c=>c.id===pair.bottom) && pair.rig===lock?.rig &&
-      pair.seed===lock?.seed && pair.webgl===0,'pair must match the locked rig and seed')
+    need(pair.top==='ref_hi' && candidates.some(c=>c.id===pair.bottom) && pair.rig===lock?.rig && pair.seed===lock?.seed && pair.webgl===0,'pair must match the locked rig and seed')
   } else errors.push('missing paired video and hash')
   const eligible=errors.length?[]:candidates.filter(c=>c.eligible).map(c=>c.id)
   console.log(JSON.stringify({scene:r.scene,complete:errors.length===0,eligible,
@@ -176,23 +152,17 @@ async function audit(file) {
     preferControl:candidates.filter(c=>c.dominated).map(c=>c.id),errors},null,2))
   if (errors.length) process.exitCode=1
 }
-
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const [arg,source,copy,...extra]=process.argv.slice(2)
   try {
     if (arg==='--parity' && source && copy && !extra.length) {
-      const metrics=await depths(source,copy)
-      console.log(JSON.stringify(metrics))
-      if (!metrics.pass) process.exitCode=1
+      const m=await depths(source,copy); console.log(JSON.stringify(m)); if (!m.pass) process.exitCode=1
     } else if (arg==='--lock' && source && copy && !extra.length) {
-      if (await real(source)===await real(copy)) throw Error('Use separate source and copy directories')
-      const sha256=await tree(source)
-      if (sha256!==await tree(copy)) throw Error('Source and reference copy differ')
-      console.log(JSON.stringify({source:resolve(source),copy:resolve(copy),sha256}))
+      const [rs,rc,s1,s2]=await Promise.all([real(source),real(copy),tree(source),tree(copy)])
+      if (rs===rc) throw Error('Use separate source and copy directories')
+      if (s1!==s2) throw Error('Source and reference copy differ')
+      console.log(JSON.stringify({source:resolve(source),copy:resolve(copy),sha256:s1}))
     } else if (arg && !source && !arg.startsWith('--')) await audit(arg)
     else throw Error('Usage: relic eval RESULTS.json | relic eval --lock SOURCE COPY | relic eval --parity ORIGINAL.f32 PORT.f32')
-  } catch (error) {
-    console.error(error.message)
-    process.exitCode=1
-  }
+  } catch (e) { console.error(e.message); process.exitCode=1 }
 }

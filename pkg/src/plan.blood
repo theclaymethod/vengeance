@@ -1,7 +1,5 @@
 namespace relic
 
-// One bit per lattice region, in row-major order. Each quadrant can run
-// entirely on the network, entirely on the teacher, or split between them.
 @derive(std.Json)
 priv struct Trial {
     width:u64, exact_mask:u32, quadrants:Vec<str>, grid_psnr:f64
@@ -16,29 +14,22 @@ priv struct Plan {
 }
 
 priv fn modes(mask:u32) -> Vec<str> {
-    let result:Vec<str> = []
-    for shift in [0u32,2u32,8u32,10u32] {
+    let r:Vec<str> = []
+    for shift in [0u32,2,8,10] {
         let bits = (mask >> shift) & 51
-        result.push(if bits == 0 { "neural" } else if bits == 51 { "exact" } else { "hybrid" })
+        r.push(if bits == 0 { "neural" } else if bits == 51 { "exact" } else { "hybrid" })
     }
-    result
+    r
 }
 
-// GPU command buffer time, with pipeline creation, upload and readback excluded.
-// Alternate order on one device to spread load and clock changes across trials.
-priv fn timings(bundles:Vec<Artifact>,mut report:Plan)
-    needs { vgpu_metal.Metal } fails { vgpu_metal.Error }
-{
+priv fn timings(bundles:Vec<Artifact>,mut report:Plan) needs { vgpu_metal.Metal } fails { vgpu_metal.Error } {
     let d = vgpu_metal.Device.open()?
     defer d.close()
     report.device = d.name.clone()
-    let pipelines:Vec<vgpu_metal.Compute> = []
-    let inputs:Vec<vgpu_metal.Buffer> = []
-    let output = d.buffer(1920*1080*16)?
+    let pipelines:Vec<vgpu_metal.Compute> = []; let inputs:Vec<vgpu_metal.Buffer> = []; let output = d.buffer(1920*1080*16)?
     for bundle in bundles {
         pipelines.push(d.compute(d.shader(bundle.metal)?,"tiled")?)
-        let bytes = frame_input(bundle,true,0.43,0.57)
-        inputs.push(upload(mut d,bytes)?)
+        inputs.push(upload(mut d,frame_input(bundle,true,0.43,0.57))?)
     }
     let count = groups(1920,report.pitch)*groups(1080,report.pitch)*64
     for round in 0..9 {
@@ -53,29 +44,20 @@ priv fn timings(bundles:Vec<Artifact>,mut report:Plan)
 
 priv struct Calibration { pixels:Vec<f32>, corners:Vec<f32>, targets:Vec<f32>, count:u64 }
 
-// Sample the actual four lattice endpoints across continuous z,w, including
-// interpolation and boundary clamping. Do not reuse training or proof points.
 priv fn calibration(code:str,pitch:u64,n:u64,start:u64) -> Calibration
     needs { vgpu_metal.Metal,std.sys.Stdio } fails { GpuError }
 {
-    let seed = start
-    let pixels:Vec<f32> = []
-    let corners:Vec<f32> = []
+    let seed = start; let pixels:Vec<f32> = []; let corners:Vec<f32> = []
     for _ in 0..n {
-        let x = (random(mut seed)*1920.0).to_u64()
-        let y = (random(mut seed)*1080.0).to_u64()
-        let z = random(mut seed)
-        let w = random(mut seed)
-        pixels.push((x.to_f32()+0.5)/1920.0); pixels.push((y.to_f32()+0.5)/1080.0)
-        pixels.push(z); pixels.push(w)
+        let (x,y,z,w) = ((random(mut seed)*1920.0).to_u64(),(random(mut seed)*1080.0).to_u64(),random(mut seed),random(mut seed))
+        pixels.push((x.to_f32()+0.5)/1920.0); pixels.push((y.to_f32()+0.5)/1080.0); pixels.push(z); pixels.push(w)
         for k in 0..4 {
             corners.push(std.num.min(1.0,(((x/pitch+k%2)*pitch).to_f32()+0.5)/1920.0))
             corners.push(std.num.min(1.0,(((y/pitch+k/2)*pitch).to_f32()+0.5)/1080.0))
             corners.push(z); corners.push(w)
         }
     }
-    let targets = samples(msl(code),pixels)?
-    Calibration { pixels,corners,targets,count:n }
+    Calibration { targets:samples(msl(code),pixels)?, pixels, corners, count:n }
 }
 
 priv fn grid_loss(bundle:Artifact,data:Calibration,pitch:u64) -> Vec<f64>
@@ -84,15 +66,11 @@ priv fn grid_loss(bundle:Artifact,data:Calibration,pitch:u64) -> Vec<f64>
     let corners = native_predictions(bundle,data.corners)?
     let losses = Vec.filled(16,0.0f64)
     for i in 0..data.count {
-        let x = (data.pixels[i*4]*1920.0).to_u64()
-        let y = (data.pixels[i*4+1]*1080.0).to_u64()
-        let u = (x%pitch).to_f32()/pitch.to_f32()
-        let v = (y%pitch).to_f32()/pitch.to_f32()
+        let (x,y) = ((data.pixels[i*4]*1920.0).to_u64(),(data.pixels[i*4+1]*1080.0).to_u64())
+        let (u,v) = ((x%pitch).to_f32()/pitch.to_f32(),(y%pitch).to_f32()/pitch.to_f32())
         for j in 0..3 {
             let k = 16*i+j
-            let a = corners[k]*(1.0-v)+corners[k+8]*v
-            let b = corners[k+4]*(1.0-v)+corners[k+12]*v
-            let e = (a*(1.0-u)+b*u-data.targets[8*i+j]).to_f64()
+            let e = ((corners[k]*(1.0-v)+corners[k+8]*v)*(1.0-u)+(corners[k+4]*(1.0-v)+corners[k+12]*v)*u-data.targets[8*i+j]).to_f64()
             losses[x/480+4*(y/270)] += e*e
         }
     }
@@ -115,32 +93,20 @@ priv fn candidate(mut report:Plan,bundle:Artifact,cal:Calibration,width:u64,mask
 
 priv fn frontier(mut report:Plan) needs { std.sys.Stdio } fails { GpuError } {
     for i in 0..report.trials.len() {
-        let sorted = report.trials[i].times_ms.clone()
-        sorted.sort()
-        if sorted[0] <= 0.0 || !sorted[6].is_finite() || !report.trials[i].grid_psnr.is_finite() {
-            reject("Invalid Metal calibration")?
-        }
+        let sorted = report.trials[i].times_ms.clone(); sorted.sort()
+        if sorted[0] <= 0.0 || !sorted[6].is_finite() || !report.trials[i].grid_psnr.is_finite() { reject("Invalid Metal calibration")? }
         report.trials[i].metal_ms = sorted[3]
     }
     let best = std.f64.MAX
     for i in 0..report.trials.len() {
-        let ms = report.trials[i].metal_ms
-        let db = report.trials[i].grid_psnr
+        let (ms,db) = (report.trials[i].metal_ms,report.trials[i].grid_psnr)
         for other in report.trials {
-            if other.metal_ms <= ms && other.grid_psnr >= db && (other.grid_psnr > db || other.metal_ms < ms) {
-                report.trials[i].pareto = false
-                break
-            }
+            if other.metal_ms <= ms && other.grid_psnr >= db && (other.grid_psnr > db || other.metal_ms < ms) { report.trials[i].pareto = false; break }
         }
-        if report.trials[i].pareto && ms <= report.max_ms && db >= report.min_psnr && ms < best {
-            best = ms
-            report.selected = .Some(i)
-        }
+        if report.trials[i].pareto && ms <= report.max_ms && db >= report.min_psnr && ms < best { best = ms; report.selected = .Some(i) }
     }
 }
 
-// Bounded search: first vary width, then promote the highest-loss cells of
-// the smallest and most accurate models. Measure each mixed kernel, never add tile timings.
 pub fn Relic.plan(move b:Relic,min_psnr:f64,max_ms:f64)
     needs { vgpu_metal.Metal,Blas,std.sys.Fs,std.sys.Stdio }
     fails { GpuError,std.sys.IoError,std.Malformed,std.json.Bad }
@@ -151,31 +117,20 @@ pub fn Relic.plan(move b:Relic,min_psnr:f64,max_ms:f64)
     if !b.parent.is_empty() || b.shared { reject("Planning requires a standalone screen field")? }
     b.planned = true
     let ir = model_shape(b)?
-    let ceiling = ir.width
-    let wasm = runtime()?
-    let code = screen_source(b.kind,"scene.json",true)?
+    let (ceiling,wasm,code) = (ir.width,runtime()?,screen_source(b.kind,"scene.json",true)?)
     let fit = sample_set(msl(code),training_points(),TRAIN)?
-    let xs = features(fit.points,ir.frequency)
-    let cal = calibration(code,b.pitch,16384,93251)?
+    let (xs,cal) = (features(fit.points,ir.frequency),calibration(code,b.pitch,16384,93251)?)
     let report = Plan { target:b.kind.name(),pitch:b.pitch,min_psnr,max_ms,device:"",
         calibration_pixels:cal.count,validation_pixels:24576,validation_grid_psnr:0.0,manifest_crc32:0,trials:[],selected:.None }
-    let bundles:Vec<Artifact> = []
-    let anchor:u64 = 0
+    let bundles:Vec<Artifact> = []; let anchor:u64 = 0
     for width in [20u64,24,32,40,ceiling] {
         if width > ceiling || (!bundles.is_empty() && width <= ir.width) { continue }
         ir.width = width
-        let net = train(ir,xs,fit.targets,[],[])
-        let packed = pack(net)
-        let bundle = emit(ir,packed,code,wasm,b)
+        let bundle = emit(ir,pack(train(ir,xs,fit.targets,[],[])),code,wasm,b)
         candidate(mut report,bundle,cal,width,0)?
-        let idx = bundles.len()
-        if idx == 0 || report.trials[idx].grid_psnr > report.trials[anchor].grid_psnr {
-            anchor = idx
-        }
+        if bundles.is_empty() || report.trials[bundles.len()].grid_psnr > report.trials[anchor].grid_psnr { anchor = bundles.len() }
         bundles.push(move bundle)
     }
-    // Try both ends of the width range. A small residual with a few exact
-    // regions can outperform the largest model even at a tight error bound.
     for model in [0u64,anchor] {
         ir.width = report.trials[model].width
         let ranking = report.trials[model].cell_squared_error.clone()
@@ -183,13 +138,11 @@ pub fn Relic.plan(move b:Relic,min_psnr:f64,max_ms:f64)
         for step in 1..17 {
             let worst:u64 = 0
             for j in 1..16 { if ranking[j] > ranking[worst] { worst = j } }
-            ranking[worst] = -1.0
-            b.exact_mask = b.exact_mask | (1u32 << worst.to_u32())
+            ranking[worst] = -1.0; b.exact_mask = b.exact_mask | (1u32 << worst.to_u32())
             if step == 16 && model != 0 { break }
             if step <= 2 || step%4 == 0 {
                 let bundle = emit(ir,bundles[model].weights,code,wasm,b)
-                candidate(mut report,bundle,cal,ir.width,b.exact_mask)?
-                bundles.push(move bundle)
+                candidate(mut report,bundle,cal,ir.width,b.exact_mask)?; bundles.push(move bundle)
             }
         }
         if anchor == 0 { break }
@@ -197,17 +150,14 @@ pub fn Relic.plan(move b:Relic,min_psnr:f64,max_ms:f64)
     timings(bundles,mut report) catch { e => { std.sys.Stdio.eprintln(e.text()); fail GpuError {} } }
     frontier(mut report)?
     std.sys.Stdio.write_out("Pareto frontier on ${report.device} · ${b.pitch} px grid · quadrants TL/TR/BL/BR\n")?
-    for trial in report.trials {
-        if trial.pareto {
-            std.sys.Stdio.write_out("width ${trial.width} · ${std.text.join(trial.quadrants,"/")} · ${(trial.grid_psnr*100.0).round()/100.0} dB · ${(trial.metal_ms*1000.0).round()/1000.0} ms Metal\n")?
-        }
+    for t in report.trials {
+        if t.pareto { std.sys.Stdio.write_out("width ${t.width} · ${std.text.join(t.quadrants,"/")} · ${(t.grid_psnr*100.0).round()/100.0} dB · ${(t.metal_ms*1000.0).round()/1000.0} ms Metal\n")? }
     }
     let .Some(index) = report.selected else {
         std.sys.Stdio.eprintln("No measured schedule meets $min_psnr dB within $max_ms ms. Relax a bound or change --coarse-grid.")
         fail GpuError {}
     }
-    let chosen = report.trials[index]
-    let bundle = bundles[index]
+    let chosen = report.trials[index]; let bundle = bundles[index]
     let cert = certify(bundle,code,wasm)?
     let validation = calibration(code,b.pitch,report.validation_pixels,674283)?
     report.validation_grid_psnr = quality(grid_loss(bundle,validation,b.pitch)?,validation.count)
@@ -215,7 +165,6 @@ pub fn Relic.plan(move b:Relic,min_psnr:f64,max_ms:f64)
         reject("Independent validation missed $min_psnr dB (points ${cert.held_out.psnr}, grid ${report.validation_grid_psnr}). No bundle written.")?
     }
     report.manifest_crc32 = std.hash.crc32(std.bytes.of_str(bundle.manifest))
-    persist(b,bundle,cert,wasm)?
-    save("${b.dir}/plan.json",std.json.encode(report))?
+    persist(b,bundle,cert,wasm)?; save("${b.dir}/plan.json",std.json.encode(report))?
     std.sys.Stdio.write_out("Selected ${std.text.join(chosen.quadrants,"/")} · ${(report.validation_grid_psnr*100.0).round()/100.0} dB validation grid · ${(chosen.metal_ms*1000.0).round()/1000.0} ms Metal · ${b.dir}/plan.json\n")?
 }
