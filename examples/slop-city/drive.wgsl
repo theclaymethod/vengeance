@@ -41,6 +41,40 @@ fn hash(p:vec2f)->f32 {
 fn turn(p:vec3f,a:f32)->vec3f {
  return vec3f(p.x*cos(a)+p.z*sin(a),p.y,p.z*cos(a)-p.x*sin(a));
 }
+// Shared San Francisco-style terrain elevation contract (matches surface.js).
+const TILE_Z:f32=704.;
+fn surfaceAt(x:f32,z:f32)->f32 {
+ let p=z+468.;
+ let longHill=8.6*sin(p*.0165)+4.2*sin(p*.029-.75)+3.*cos(p*.0092+.35)+14.;
+ let ax=abs(x);
+ let flank=smoothstep(11.5,28.,ax);
+ let dist=max(0.,ax-11.5);
+ let sx=select(-1.,1.,x>=0.);
+ let ridge=.085*dist*min(1.,dist/60.+.55)*(.65+.35*sin(z*.011+sx*1.1))+2.4*sin(x*.024+z*.008);
+ let rawSide=max(0.,ridge);
+ let stepSize=3.2;
+ let s=rawSide/stepSize;
+ let fs=floor(s);
+ let terraced=(fs+smoothstep(.18,.82,s-fs))*stepSize;
+ let sideLift=flank*min(34.,terraced);
+ return longHill+sideLift;
+}
+fn surfaceSlope(x:f32,z:f32)->vec2f {
+ let eps=.5;
+ let dx=(surfaceAt(x+eps,z)-surfaceAt(x-eps,z))/(2.*eps);
+ let dz=(surfaceAt(x,z+eps)-surfaceAt(x,z-eps))/(2.*eps);
+ return vec2f(dx,dz);
+}
+fn cityTileShift(z0:f32,refZ:f32)->f32 {
+ return floor((refZ+220.-z0)/TILE_Z+.5)*TILE_Z;
+}
+fn wrapMod(v:f32,span:f32)->f32 {
+ return v-span*floor(v/span);
+}
+fn mirrorEye()->vec3f {
+ let refY=surfaceAt(c.screen.z,c.screen.w);
+ return select(c.eye.xyz,vec3f(c.eye.x,2.*refY-c.eye.y,c.eye.z),c.params.w==1.);
+}
 fn clearSky()->bool{return c.params.z==0. || c.params.z==2.;}
 // Clear weather is lit late in the day from beyond the park, so cars, leaves
 // and the swinger carry a warm edge. Overcast modes keep the high sun.
@@ -49,20 +83,24 @@ fn sunDir()->vec3f {
  return normalize(select(vec3f(.38,1,-.66),vec3f(.46,.66,.6),clearSky()));
 }
 fn sunlight(p:vec3f)->vec3f {
+ let refY=surfaceAt(c.screen.z,c.screen.w);
  if(c.params.z>=5.){
   // The moon stands 16 degrees up, so a tower's shadow runs 3.4 times its height.
-  let q=p-vec3f(0,0,c.eye.z+50.);
-  return vec3f((q.xz-moonDir.xz/moonDir.y*q.y)/vec2f(46.,100.),.9-p.y/460.);
+  let q=p-vec3f(0.,refY,c.eye.z+50.);
+  return vec3f((q.xz-moonDir.xz/moonDir.y*q.y)/vec2f(46.,100.),.9-(p.y-refY)/460.);
  }
- let q=p-vec3f(0,0,c.eye.z+42.);
+ let q=p-vec3f(0.,refY,c.eye.z+42.);
  let d=sunDir();
  let reach=select(vec2f(62.,74.),vec2f(80.,104.),clearSky());
- return vec3f((q.xz-d.xz/d.y*q.y)/reach,.9-p.y/350.);
+ return vec3f((q.xz-d.xz/d.y*q.y)/reach,.9-(p.y-refY)/350.);
 }
 fn project(p:vec3f)->vec4f {
  if(c.params.w==2.){return vec4f(sunlight(p),1);}
  var q=p-c.eye.xyz;
- if(c.params.w==1.){q.y=-p.y-c.eye.y;}
+ if(c.params.w==1.){
+  let refY=surfaceAt(c.screen.z,c.screen.w);
+  q.y=2.*refY-p.y-c.eye.y;
+ }
  let r=turn(q,-c.params.x);
  if(c.clock.y==3.){return vec4f(r.x,r.z,-r.y-.12,-r.y);}
  if(c.clock.y==2.){return vec4f(r.x,-r.z,r.y-.12,r.y);}
@@ -113,28 +151,51 @@ fn crown(x:f32)->f32{return max(0.,8.5-abs(x))*.02;}
    if(b.normal.y>.5){b.normal=normalize(vec3f(select(side,0.,crossways),deep/(size.y-.27),select(0.,side,crossways)));}
   }
  }
- b.world=center+turn(shape,a);
- if(code.x==12u && code.y!=0u){
-  b.world.y+=crown(b.world.x)-select(0.,.006,code.y==3u);
-  b.normal.x+=sign(center.x)*.02*b.normal.y;
+ let tileShift=cityTileShift(center.z,c.screen.w);
+ let wCenter=vec3f(center.x,center.y,center.z+tileShift);
+ let isGround=code.x==12u || code.x==13u || code.x==14u || code.x==64u || code.x==66u;
+ b.world=wCenter+turn(shape,a);
+ var baseH=0.;
+ if(isGround){
+  b.world.y+=surfaceAt(b.world.x,b.world.z);
+  if(code.x==12u && code.y!=0u){
+   b.world.y+=crown(b.world.x)-select(0.,.006,code.y==3u);
+  }
+  if(b.normal.y>.5){
+   let sl=surfaceSlope(b.world.x,b.world.z);
+   let camber=select(0.,sign(center.x)*.02,code.x==12u && code.y!=0u);
+   b.normal=normalize(vec3f(-sl.x+camber,1.,-sl.y));
+  }
+ }else{
+  baseH=surfaceAt(wCenter.x,wCenter.z);
+  b.world.y+=baseH;
+  // Extend building foundation plinths downward into sloped hillsides so buildings never float.
+  let isBuilding=(center.y-size.y*.5<1.5) && size.y>1.4 &&
+    code.x!=10u && code.x!=11u && code.x!=33u && code.x!=39u &&
+    code.x!=80u && code.x!=81u && code.x!=82u;
+  if(isBuilding && b.local.y< -.4){
+   let cornerH=surfaceAt(b.world.x,b.world.z);
+   b.world.y=min(b.world.y,cornerH-1.8);
+  }
  }
  b.pos=project(b.world);
  // Clear overhead lantern strings and their thin wires from the foreground
  // corridor between the elevated swing camera and the hero silhouette.
  let isOverheadLantern=(code.x==82u && ((code.y>>4)&3u)==3u) || (code.x==34u && size.y<.06);
- if(isOverheadLantern && c.params.w==0. && center.y>5. && c.eye.y>2.4 &&
-    abs(center.y-c.eye.y)<4.5 && center.z>c.eye.z-1. && center.z<c.eye.z+10.){
+ let liftedCenterY=wCenter.y+baseH;
+ if(isOverheadLantern && c.params.w==0. && center.y>5. && c.eye.y>baseH+2.4 &&
+    abs(liftedCenterY-c.eye.y)<4.5 && wCenter.z>c.eye.z-1. && wCenter.z<c.eye.z+10.){
   b.pos=vec4f(2.,2.,2.,1.);
  }
  // Collapse faces that point away. Passes that discard would shade them anyway.
- let warped=code.x==12u || code.x==35u || code.x==40u || code.x==60u || code.x==71u || code.x==82u;
- let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1.,-1.,1.),c.params.w==1.);
+ let warped=isGround || code.x==35u || code.x==40u || code.x==60u || code.x==71u || code.x==82u;
+ let eye=mirrorEye();
  if(!warped && c.params.w!=2. && dot(b.normal,b.world-eye)>0.){b.pos=vec4f(2.,2.,2.,1.);}
  // Hide intact static proxy of the demolished hero tower cleanly across all passes.
  if(collapseInfo.origin.w>.5 && code.x!=12u && code.x!=13u){
-  let cd=abs(center.xz-collapseInfo.origin.xz);
+  let cd=abs(wCenter.xz-collapseInfo.origin.xz);
   if(cd.x<collapseInfo.extents.x+2.6 && cd.y<collapseInfo.extents.z+2.6 &&
-     center.y>collapseInfo.origin.y+.4 && center.y<collapseInfo.origin.y+collapseInfo.extents.y+18.){
+     liftedCenterY>collapseInfo.origin.y+.4 && liftedCenterY<collapseInfo.origin.y+collapseInfo.extents.y+18.){
    b.pos=vec4f(2.,2.,2.,1.);
   }
  }
@@ -157,7 +218,13 @@ fn proportions(seed:u32)->vec4f {
  shape.x*=scale.x-roof*variation.w*.16;
  shape.y+=roof*(scale.y-1.);
  shape.z+=sign(local.z)*overhang*(scale.z-1.)+roof*variation.w*.66;
- b.world=center+turn(shape,dims.x);
+ let h0=surfaceAt(center.x,center.z);
+ let sl=surfaceSlope(center.x,center.z);
+ let upS=normalize(vec3f(-sl.x,1.,-sl.y));
+ let fwdFlat=vec3f(sin(dims.x),0.,cos(dims.x));
+ let rightS=normalize(cross(upS,fwdFlat));
+ let fwdS=cross(rightS,upS);
+ b.world=vec3f(center.x,h0+center.y,center.z)+rightS*shape.x+upS*shape.y+fwdS*shape.z;
  b.world.y+=crown(b.world.x);
  b.pos=project(b.world);
  // Inverse-transpose of the roof taper and fore/aft rake. Reflections
@@ -165,7 +232,8 @@ fn proportions(seed:u32)->vec4f {
  let nx=normal.x/(scale.x-roof*variation.w*.16);
  let nz=normal.z/scale.z;
  let shear=variation.w*step(.97,local.y)*(.66*nz-.16*local.x*nx);
- b.normal=turn(vec3f(nx,(normal.y-shear)/scale.y,nz),dims.x);
+ let ln=vec3f(nx,(normal.y-shear)/scale.y,nz);
+ b.normal=normalize(rightS*ln.x+upS*ln.y+fwdS*ln.z);
  b.local=local;
  b.code=vec2u(u32(mat),code.y);
  b.vehicle=instance;
@@ -210,9 +278,21 @@ struct Part { at:vec3f, material:f32, size:vec3f, extra:f32 }
  var b:Hit;
  b.local=local;
  b.size=part.size;
- b.world=center+turn(shape+part.at,dims.x);
- if(center.y==0.){b.world.y+=crown(b.world.x);}
- b.normal=turn(normal,dims.x);
+ let placed=shape+part.at;
+ if(center.y==0.){
+  let h0=surfaceAt(center.x,center.z);
+  let sl=surfaceSlope(center.x,center.z);
+  let upS=normalize(vec3f(-sl.x,1.,-sl.y));
+  let fwdFlat=vec3f(sin(dims.x),0.,cos(dims.x));
+  let rightS=normalize(cross(upS,fwdFlat));
+  let fwdS=cross(rightS,upS);
+  b.world=vec3f(center.x,h0,center.z)+rightS*placed.x+upS*placed.y+fwdS*placed.z;
+  b.world.y+=crown(b.world.x);
+  b.normal=normalize(rightS*normal.x+upS*normal.y+fwdS*normal.z);
+ }else{
+  b.world=center+turn(placed,dims.x);
+  b.normal=turn(normal,dims.x);
+ }
  b.pos=project(b.world);
  b.code=vec2u(u32(part.material),select(code.y,bitcast<u32>(part.extra),part.material==6.));
  b.motion=vec2f(select(dims.x,dims.z,round),f32(code.x&1u));
@@ -220,11 +300,11 @@ struct Part { at:vec3f, material:f32, size:vec3f, extra:f32 }
  return b;
 }
 @fragment fn livery(b:Hit)->@location(0) vec4f {
- if(mirrored && b.world.y< -.2){discard;}
+ if(mirrored && b.world.y<surfaceAt(b.world.x,b.world.z)-.35){discard;}
  let m=b.code.x;
  let paint=swatch(0,(b.code.y>>19)&15u);
  let trim=swatch(1,(b.code.y>>19)&15u);
- let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.);
+ let eye=mirrorEye();
  let ray=normalize(b.world-eye);
  var n=normalize(b.normal);
  let night=nightScene();
@@ -471,9 +551,11 @@ fn sprawl(p:vec3f,footprint:f32)->vec3f {
 // Decode the interpolated street probe into sharp and satin reflections.
 // Weights are row-major, packed in groups of four by reflections.py.
 fn lacquer(r:vec3f,p:vec3f,rough:f32)->vec3f {
- let dir=r+vec3f(p.x,p.y-1.4,0.)/22.;
+ let groundY=surfaceAt(p.x,p.z);
+ let dir=r+vec3f(p.x,p.y-groundY-1.4,0.)/22.;
  let slope=dir.y/max(.001,length(dir.xz));
- let uvw=vec3f(atan2(dir.x,dir.z)/6.2831853,(atan(slope)+.42)/1.9907963,((p.z+472.)/8.+.5)/24.);
+ let zFrac=wrapMod(p.z+472.,192.)/192.;
+ let uvw=vec3f(atan2(dir.x,dir.z)/6.2831853,(atan(slope)+.42)/1.9907963,(zFrac*23.+.5)/24.);
  let latent=textureSampleLevel(probes,wrap,uvw,0.);
  var h:array<vec4f,3>;
  for(var i=0u;i<3;i++){
@@ -555,7 +637,8 @@ fn streetCard(dir:vec3f,p:vec3f,rough:f32,spread:f32)->vec4f {
  let enter=max(0.,(8.9*side-p.x)/dir.x);
  let leave=min(90.,(17.2*side-p.x)/dir.x);
  if(leave<=enter){return vec4f(0.);}
- var o=p;
+ let groundY=surfaceAt(p.x,p.z);
+ var o=vec3f(p.x,p.y-groundY,wrapMod(p.z+520.,384.)-520.);
  var d=select(dir,vec3f(1e-5),abs(dir)<vec3f(1e-5));
  // A ray that meets the road first carries on from its mirror image.
  if(d.y<0. && o.y+d.y*enter<0.){o.y=-o.y;d.y=-d.y;}
@@ -657,7 +740,7 @@ fn vehicleLight(b:Hit,d:vec3f,background:vec3f,rough:f32)->vec3f {
   if(along< -span || abs(delta.x*d.z-delta.y*d.x)>span){continue;}
   let axis=car.pose.zw;
   let across=axis*vec2f(1,-1);
-  let o=vec3f(dot(delta,across),b.world.y,dot(delta,axis.yx));
+  let o=vec3f(dot(delta,across),b.world.y-surfaceAt(car.pose.x,car.pose.y),dot(delta,axis.yx));
   let v=vec3f(dot(d.xz,across),d.y,dot(d.xz,axis.yx));
   let seed=car.info.x;
   let vary=proportions(seed);
@@ -930,10 +1013,11 @@ fn autoPaint(b:Hit,ray:vec3f,n:vec3f,sun:f32,night:bool,spread:f32,localFoot:f32
      for(var side=-1;side<=1;side+=2){
       let sx=f32(side);
       let tint=lampTint(sx);
-      let armA=vec3f(sx*7.6,8.02,bayZ);
-      let armB=vec3f(sx*4.8,8.02,bayZ);
-      let stripA=vec3f(sx*6.6,8.02,bayZ-4.2);
-      let stripB=vec3f(sx*6.6,8.02,bayZ+4.2);
+      let lampY=surfaceAt(sx*6.6,bayZ)+8.02;
+      let armA=vec3f(sx*7.6,lampY,bayZ);
+      let armB=vec3f(sx*4.8,lampY,bayZ);
+      let stripA=vec3f(sx*6.6,lampY,bayZ-4.2);
+      let stripB=vec3f(sx*6.6,lampY,bayZ+4.2);
       let rib=lampRibbon(b.world,sampleDir,armA,armB,.17,stripRough)*1.45+
               lampRibbon(b.world,sampleDir,stripA,stripB,.12,stripRough+.018)*.88;
       rgb+=tint*rib*coatWeight*select(1.,.78,pane);
@@ -1129,22 +1213,25 @@ fn aerial(rgb:vec3f,p:vec3f)->vec3f {
  }
  // Integrate the luminous cores and soft halos of the closest street lamps
  // along the visible segment. A foreground surface cuts off the beam.
- if(!day && eye.y<22. && abs(eye.x)<22.){
+ let eyeLocalY=eye.y-surfaceAt(eye.x,eye.z);
+ if(!day && eyeLocalY<22. && abs(eye.x)<22.){
   let center=lampBlock(eye.z);
-  let fade=(1.-smoothstep(13.,22.,max(eye.y,abs(eye.x))))*select(1.,.7,noir);
+  let fade=(1.-smoothstep(13.,22.,max(eyeLocalY,abs(eye.x))))*select(1.,.7,noir);
   let local=eye.z-center;
   let advanced=select(0.,sign(local),abs(local)>13.5);
   for(var i=0;i<3;i++){
    let index=f32(i)-1.;
    let slot=index+advanced+sign(ray.z);
    let z=center+slot*27.+sign(slot)*7.*step(1.5,abs(slot));
-   let source=vec3f(select(-6.6,6.6,eye.x+ray.x*abs(z-eye.z)>0.),8.02,z);
+   let sx=select(-6.6,6.6,eye.x+ray.x*abs(z-eye.z)>0.);
+   let lampY=surfaceAt(sx,z)+8.02;
+   let source=vec3f(sx,lampY,z);
    let delta=source-eye;
    let along=clamp(dot(delta,ray),0.,d);
    let offset=delta-along*ray;
    let r2=dot(offset,offset);
    // Air below the shade catches more light than the air above it.
-   let skirt=mix(.35,1.,smoothstep(.6,-1.4,eye.y+ray.y*along-8.02));
+   let skirt=mix(.35,1.,smoothstep(.6,-1.4,eye.y+ray.y*along-lampY));
    light+=lampTint(source.x)*fade*(.085/(.09+r2)+.082*skirt*exp(-r2*.085))
      *smoothstep(0.,2.,along)*(1.-smoothstep(30.,41.,along));
   }
@@ -1295,7 +1382,7 @@ fn mediaWall(b:Hit)->vec3f {
 }
 // Projected light has no body. It adds over whatever stands behind it.
 @fragment fn hologram(b:Hit)->@location(0) vec4f {
- if(mirrored && b.world.y< -.2){discard;}
+ if(mirrored && b.world.y<surfaceAt(b.world.x,b.world.z)-.35){discard;}
  let sideways=b.size.z>b.size.x;
  let face=select(abs(b.normal.z),abs(b.normal.x),sideways);
  if(face<.5 || (select(b.local.z*(c.eye.z-b.world.z),b.local.x*(c.eye.x-b.world.x),sideways)<0.)){discard;}
@@ -1340,7 +1427,7 @@ fn signCell(code:u32)->vec4f {
 fn shopLight(p:vec3f)->vec3f {
  let theme=select(select(0.,1.,c.params.z==5.),2.,c.params.z==6.);
  let row=theme*2.+select(0.,1.,p.x>0.)+.5;
- return textureSampleLevel(street,linearSampler,vec2f((p.z+520.)/384.,row/11.),0.).rgb;
+ return textureSampleLevel(street,linearSampler,vec2f(wrapMod(p.z+520.,384.)/384.,row/11.),0.).rgb;
 }
 struct Finish { color:vec3f, emit:vec3f }
 // Keep Noir to amber and ivory. A trace of the paint separates one from the next.
@@ -1791,11 +1878,11 @@ fn relight(made:Finish,p:vec3f,n:vec3f)->vec4f {
  let plane=vec2f(across,p.y);
  let dx=dpdx(plane);
  let dy=dpdy(plane);
- if(mirrored && p.y< -.2){discard;}
+ if(mirrored && p.y<surfaceAt(p.x,p.z)-.35){discard;}
  // Nothing is this deep. The early exit stops Metal keeping every branch's
  // registers live, which halves the cost of each shop pixel.
  if(p.y< -60.){return vec4f(0.);}
- let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.);
+ let eye=mirrorEye();
  let ray=normalize(p-eye);
  var made:Finish;
  if(m==10){made=shopWindow(b,n,ray);}
@@ -2138,8 +2225,9 @@ fn masonryLight(hit:vec3f,layer:i32,lod:f32,depthUV:vec2f,key:vec3f)->f32 {
 fn lampOffset(p:vec3f,district:bool)->vec3f {
  let localZ=p.z-lampBlock(p.z);
  let dz=localZ-clamp(round(localZ/27.),-1.,1.)*27.;
- return select(vec3f(abs(p.x)-6.8,p.y-5.8,p.z-22.*round(p.z/22.)),
-               vec3f(abs(p.x)-6.6,p.y-8.02,dz),district)*vec3f(select(1.,-1.,p.x<0.),1.,1.);
+ let localY=p.y-surfaceAt(p.x,p.z);
+ return select(vec3f(abs(p.x)-6.8,localY-5.8,p.z-22.*round(p.z/22.)),
+               vec3f(abs(p.x)-6.6,localY-8.02,dz),district)*vec3f(select(1.,-1.,p.x<0.),1.,1.);
 }
 
 @fragment fn paint(b:Hit)->@location(0) vec4f{
@@ -2147,7 +2235,7 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
  let m=b.code.x;
  let seed=b.code.y;
  let n=normalize(b.normal);
- let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.);
+ let eye=mirrorEye();
  let ray=normalize(p-eye);
  var reflectedRay=reflect(ray,n);
  let spread=length(fwidth(reflectedRay));
@@ -2195,7 +2283,7 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
  if(m>=32 && m<=41){
   return vec4f(aerial(noirStone(architecture(b,st)),p),1.);
  }
- if(mirrored && p.y< -.2){discard;}
+ if(mirrored && p.y<surfaceAt(p.x,p.z)-.35){discard;}
  if(m==63 || m==64 || m==70){
   let own=accent(b,ray);
   if(clearSky() || district){return vec4f(aerial(own,p),1.);}
@@ -2265,8 +2353,10 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
   let gutter=curb*smoothstep(7.86,7.94,l);
   let drain=seed==3u;
   let rainy=c.params.z>0. && c.params.z!=4.;
-  let uv=vec2f(p.x/17.+.5,(p.z+488.)/224.);
-  let local=(p.xz*8.-floor(c.eye.xz*8.))/vec2f(textureDimensions(reactions));
+  let uv=vec2f(p.x/17.+.5,wrapMod(p.z+488.,224.)/224.);
+  let wpz=-488.+wrapMod(p.z+488.,224.);
+  let wez=-488.+wrapMod(c.eye.z+488.,224.);
+  let local=(vec2f(p.x,wpz)*8.-floor(vec2f(c.eye.x,wez)*8.))/vec2f(textureDimensions(reactions));
   let fade=1.-smoothstep(.36,.48,max(abs(local.x),abs(local.y)));
   var water=vec4f(.502,.502,0.,0.);
   var live=vec2f(0.);
@@ -2575,7 +2665,7 @@ struct Beam {
  o.local=vec2f((f32(k&1)+f32(i/6u))*1.5-4.5,f32(k>>1)*23.-8.);
  let extra=max(0.,traffic[instance].body.y-2.4);
  o.world=center+turn(vec3f(o.local.x,.012,o.local.y+sign(o.local.y)*extra),dims.x);
- o.world.y+=crown(o.world.x);
+ o.world.y+=surfaceAt(o.world.x,o.world.z)+crown(o.world.x);
  o.pos=project(o.world);
  o.brake=f32(code.x&1u);
  return o;
@@ -2600,9 +2690,10 @@ struct Drop { @builtin(position) pos:vec4f, @location(0) uv:vec2f, @location(1) 
 @vertex fn spray(@builtin(vertex_index) i:u32,@location(6) point:vec4f)->Drop{
  var o:Drop;
  let corner=vec2f(f32((i<<1)&2),f32(i&2))*2.-1.;
- o.pos=project(point.xyz+vec3f(0.,crown(point.x),0.));
- o.uv=corner;
  let rain=point.w<0.;
+ let lift=select(surfaceAt(point.x,point.z)+crown(point.x),0.,rain);
+ o.pos=project(point.xyz+vec3f(0.,lift,0.));
+ o.uv=corner;
  o.pos.x+=corner.x*select(point.w,.009,rain)/c.eye.w+select(0.,corner.y*.017,rain);
  o.pos.y+=corner.y*select(point.w,.15,rain);
  o.alpha=select(.75,.52,rain);
@@ -2628,8 +2719,10 @@ struct Puff { @builtin(position) pos:vec4f, @location(0) uv:vec2f, @location(1) 
  let size=source.w*(.35+1.5*age);
  let drift=vec3f(.9*age*age+.25*sin(seed+age*4.),age*source.w*3.4,-.8*age);
  let across=vec3f(cos(c.params.x),0.,-sin(c.params.x));
+ let vShift=cityTileShift(source.z,c.screen.w);
+ let vPos=vec3f(source.x,source.y+surfaceAt(source.x,source.z+vShift),source.z+vShift);
  var o:Puff;
- o.world=source.xyz+drift+across*uv.x*size+vec3f(0.,uv.y*size,0.);
+ o.world=vPos+drift+across*uv.x*size+vec3f(0.,uv.y*size,0.);
  o.pos=project(o.world);
  o.uv=uv;
  o.life=vec2f(age,seed);
@@ -2686,7 +2779,7 @@ struct Limb {
 }
 @fragment fn suit(o:Limb)->@location(0) vec4f {
  let n=normalize(o.normal);
- let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.);
+ let eye=mirrorEye();
  let view=normalize(eye-o.world);
  let fresnel=1.-saturate(abs(dot(n,view)));
  let lit=.59+.46*max(0.,dot(n,sunDir()))+.17*n.y;
@@ -2733,7 +2826,7 @@ struct Fabric {
  return o;
 }
 @fragment fn fabric(o:Fabric)->@location(0) vec4f {
- let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.);
+ let eye=mirrorEye();
  let view=normalize(eye-o.world);
  var n=normalize(o.normal);
  if(dot(n,view)<0.){n=-n;}
@@ -2801,10 +2894,13 @@ fn bend(p:vec3f)->vec3f {
 @vertex fn branch(@builtin(vertex_index) id:u32,@location(0) a:vec4f,
  @location(1) b:vec4f,@location(2) style:vec4f)->Grove{
  let k=array<u32,6>(0,1,2,2,1,3)[id%6];
+ let tShift=cityTileShift(a.z,c.screen.w);
+ let tLift=surfaceAt(a.x,a.z+tShift);
+ let tOff=vec3f(0.,tLift,tShift);
  if(style.z>0.){
   var base:Grove;
   base.uv=vec2f(f32(k&1),f32(k>>1))*2.-1.;
-  base.world=a.xyz+vec3f(base.uv.x,0.,base.uv.y)*select(.64,1.,style.z>1.);
+  base.world=a.xyz+tOff+vec3f(base.uv.x,0.,base.uv.y)*select(.64,1.,style.z>1.);
   base.pos=project(base.world);
   if(id>=6){base.pos=vec4f(2,2,2,1);}
   base.layer=-1-i32(style.z);
@@ -2818,7 +2914,7 @@ fn bend(p:vec3f)->vec3f {
  let n=tangent*cos(angle)+cross(axis,tangent)*sin(angle);
  let end=select(a,b,k>1);
  var o:Grove;
- o.world=bend(end.xyz+n*end.w);
+ o.world=bend(end.xyz+n*end.w)+tOff;
  o.pos=project(o.world);
  o.tint=vec3f(.28,.198,.137)*style.x*(.64+.57*max(0.,dot(n,vec3f(.36,.78,-.55))));
  o.uv=vec2f(t*end.w*6.28,o.world.y);
@@ -2828,6 +2924,8 @@ fn bend(p:vec3f)->vec3f {
 @vertex fn sprig(@builtin(vertex_index) id:u32,@location(0) center:vec4f,
  @location(1) rotation:vec4f,@location(2) tint:vec4f)->Grove{
  let k=array<u32,6>(0,1,2,2,1,3)[id];
+ let tShift=cityTileShift(center.z,c.screen.w);
+ let tLift=surfaceAt(center.x,center.z+tShift);
  let a=rotation.x;
  let side=vec3f(-sin(a),0,cos(a));
  let dir=vec3f(cos(a)*cos(rotation.y),sin(rotation.y),sin(a)*cos(rotation.y));
@@ -2835,7 +2933,7 @@ fn bend(p:vec3f)->vec3f {
  var o:Grove;
  o.uv=vec2f(f32(k&1),f32(k>>1));
  let wave=.039*sin(3.1*c.clock.x+tint.w+center.x*1.7+center.z);
- o.world=bend(center.xyz+center.w*((o.uv.y-.5)*dir+(o.uv.x-.5)*across))+vec3f(wave,.36*wave,0.)*o.uv.y;
+ o.world=bend(center.xyz+center.w*((o.uv.y-.5)*dir+(o.uv.x-.5)*across))+vec3f(wave,.36*wave,0.)*o.uv.y+vec3f(0.,tLift,tShift);
  o.pos=project(o.world);
  o.tint=tint.rgb;
  o.normal=cross(dir,across);
@@ -2885,7 +2983,7 @@ fn bend(p:vec3f)->vec3f {
  if(nightScene()){
   if(c.params.z>=5.){
    let value=dot(color,vec3f(.3,.59,.11));
-   let lampX=vec3f(abs(o.world.x)-6.6,o.world.y-8.02,abs(fract((o.world.z-lampBlock(o.world.z))/27.+.5)-.5)*27.);
+   let lampX=vec3f(abs(o.world.x)-6.6,o.world.y-surfaceAt(o.world.x,o.world.z)-8.02,abs(fract((o.world.z-lampBlock(o.world.z))/27.+.5)-.5)*27.);
    let lit=lampTint(o.world.x)*.75*9./(9.+dot(lampX,lampX));
    let sky=select(vec3f(.19,.235,.24),vec3f(.1,.122,.14),c.params.z==6.);
    // Backlit leaves pass some moonlight and catch the rest along their edges.
@@ -3053,8 +3151,8 @@ struct Tower {
  let seed=hash(cell);
  let district=swell(cell*.119);
  let crown=(instance&1u)==1u;
- let packed=abs(center.x)<128. && center.y> -480. && center.y<176.;
- let lane=abs(center.x)<65. && center.y< -480.;
+ let packed=abs(center.x)<128. && center.y>c.screen.w-140. && center.y<c.screen.w+580.;
+ let lane=abs(center.x)<65. && center.y<c.screen.w-140.;
  let height=(24.+(27.+145.*district)*seed*seed+76.*smoothstep(.92,1.,seed))
     *select(1.,.31,lane)*smoothstep(29.,78.,c.eye.y)*(1.-smoothstep(1650.,2270.,radius));
  if(packed || height<1. || (crown && (radius>1150. || seed<.42))){
@@ -3065,7 +3163,8 @@ struct Tower {
  let local=select(select(q,q.yzx,id<16u),q.zxy,id<8u);
  let face=select(select(vec3f(0,0,1),vec3f(0,1,0),id<16u),vec3f(1,0,0),id<8u)*sign(q.z);
  let xz=center+local.xz*size*select(1.,.68,crown);
- let y=select(-3.5+(local.y+.5)*(height+3.5),height*(1.08+.18*local.y),crown);
+ let baseH=surfaceAt(center.x,center.y);
+ let y=baseH+select(-8.+(local.y+.5)*(height+8.),height*(1.08+.18*local.y),crown);
  let world=vec3f(xz.x,y,xz.y);
  return Tower(project(world),world,face,seed);
 }
