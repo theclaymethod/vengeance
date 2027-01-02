@@ -1,897 +1,931 @@
-// Wet Dog Shake — WebGPU Compute + Render Pipeline
-// Prepended at load time with dog.wgsl (relicDogFur, dogFurBase).
+// Wet Dog Shake. Prepended at load: dog.wgsl (relicDogFur) and the shared constants from app.js.
 
-struct FrameUniforms {
+struct Frame {
   viewProj: mat4x4f,
-  invViewProj: mat4x4f,
-  camPos: vec4f,      // xyz = camera world pos, w = time
-  camRight: vec4f,    // xyz = camera right, w = aspect
-  camUp: vec4f,       // xyz = camera up, w = fovScale
-  sim: vec4f,         // x = shakePhase [0..1], y = globalWetness [0..1], z = rainIntensity [0..1], w = shakeTimeSec
-  sim2: vec4f,        // x = shakeEnergy [0..1], y = dryWaveFront [0..1.4], z = breathPhase, w = pad
+  mirrorProj: mat4x4f,
+  sunProj: mat4x4f,
+  keyProj: mat4x4f,
+  eye: vec3f, time: f32,
+  right: vec3f, aspect: f32,
+  up: vec3f, tanHalf: f32,
+  forward: vec3f, pixel: f32,
+  shake: f32, env: f32, wet: f32, front: f32,
+  rain: f32, yaw: f32, pitch: f32, blink: f32,
+  shakeStart: f32, shakeSpan: f32, children: f32, height: f32,
+  cycle: f32, calm: f32, shells: f32,
 }
 
-struct StrandSeed {
-  rootPos: vec4f,     // xyz = rest root pos, w = spine_u [0..1]
-  rootNorm: vec4f,    // xyz = rest normal, w = radial_ang [0..1]
-  clumpPos: vec4f,    // xyz = local clump attractor pos, w = hairLength
-  colorMeta: vec4f,   // rgb = base dry fur albedo, w = thickness
-  curlMeta: vec4f,    // x = curlAmp, y = curlFreq, z = phaseSeed, w = zoneFlags (ear/tail/muzzle)
+struct Lock {
+  root: vec3f, radius: f32,
+  normal: vec3f, span: f32,
+  color: vec3f, ao: f32,
+  curl: f32, wave: f32, phase: f32, u: f32,
+  ang: f32, twist: f32, head: f32, ear: f32,
+  tail: f32, seed: f32, pad0: f32, pad1: f32,
+  off: array<vec4f, 7>,
 }
 
-struct StrandState {
-  p0: vec4f,          // xyz = root world pos, w = localWetness
-  p1: vec4f,          // xyz = mid-lower world pos, w = clumpFactor
-  p2: vec4f,          // xyz = mid-upper world pos, w = shedFlux
-  p3: vec4f,          // xyz = tip world pos, w = hairRadius
-  color: vec4f,       // rgb = base dry albedo, w = curlAmp
-  rootNorm: vec4f,    // xyz = rotated body surface normal, w = packed (curlFreq + phaseSeed)
+struct Guide {
+  p: array<vec4f, 8>,
+  normal: vec4f,
+  tune: vec4f,
 }
 
-struct DropletSeed {
-  anchorPos: vec4f,   // xyz = rest launch pos on fur tip, w = spine_u
-  anchorNorm: vec4f,  // xyz = rest outward normal, w = radial_ang
-  launchMeta: vec4f,  // x = launchPhase [0.04..0.78], y = speedScale, z = size, w = kind (0=drop, 1=mist, 2=rain)
-  randVec: vec4f,     // xyz = random scatter dir, w = phaseSeed
-}
-
-struct DropletState {
-  pos: vec4f,         // xyz = world pos, w = radius
-  vel: vec4f,         // xyz = world velocity, w = alpha
-  info: vec4f,        // x = kind (0=drop, 1=mist, 2=rain), y = brightness, z = ageNorm, w = pad
-}
-
-const GRID_U: u32 = 32u;
-const GRID_A: u32 = 16u;
+struct Rig { u: f32, twist: f32, head: f32, ear: f32, tail: f32 }
 
 @group(0) @binding(0) var<uniform> W: array<vec4f, 962>;
-@group(0) @binding(1) var<uniform> U: FrameUniforms;
-@group(0) @binding(2) var<storage, read> strandSeeds: array<StrandSeed>;
-@group(0) @binding(3) var<storage, read_write> strandStates: array<StrandState>;
-@group(0) @binding(4) var<storage, read> dropletSeeds: array<DropletSeed>;
-@group(0) @binding(5) var<storage, read_write> dropletStates: array<DropletState>;
-@group(0) @binding(6) var<storage, read> strandStatesR: array<StrandState>;
-@group(0) @binding(7) var<storage, read> dropletStatesR: array<DropletState>;
-@group(0) @binding(8) var<storage, read_write> fieldGrid: array<vec4f>;
-@group(0) @binding(9) var<storage, read> fieldGridR: array<vec4f>;
+@group(0) @binding(1) var<uniform> F: Frame;
+@group(0) @binding(2) var<storage, read> locks: array<Lock>;
+@group(0) @binding(3) var<storage, read_write> guidesOut: array<Guide>;
+@group(0) @binding(4) var<storage, read> guides: array<Guide>;
+@group(0) @binding(5) var<storage, read_write> ptsOut: array<vec4f>;
+@group(0) @binding(6) var<storage, read> pts: array<vec4f>;
+@group(0) @binding(7) var<storage, read_write> fieldOut: array<vec4f>;
+@group(0) @binding(8) var<storage, read> field: array<vec4f>;
+@group(0) @binding(9) var<storage, read_write> dropsOut: array<vec4f>;
+@group(0) @binding(10) var<storage, read> drops: array<vec4f>;
+@group(0) @binding(11) var smooth_: sampler;
+@group(0) @binding(12) var garden: texture_2d<f32>;
+@group(0) @binding(13) var sunMap: texture_depth_2d;
+@group(0) @binding(14) var keyMap: texture_depth_2d;
+@group(0) @binding(15) var coat: texture_2d<f32>;
+@group(0) @binding(16) var flowAo: texture_2d<f32>;
+@group(0) @binding(17) var slate: texture_2d<f32>;
+@group(0) @binding(18) var mirror: texture_2d<f32>;
+@group(0) @binding(19) var tile: sampler;
 
-// Full-body spine centerline in dog local space: z runs from +0.86 (nose) to -0.84 (tail plume)
-fn spineCenter(u: f32) -> vec3f {
-  let z = mix(0.84, -0.84, u);
-  let y = 0.40 - 0.39 * smoothstep(0.14, 0.44, u) + 0.22 * smoothstep(0.80, 1.0, u);
-  return vec3f(0.0, y, z);
+const PI = 3.14159265;
+const TAU = 6.28318531;
+const SUN_DIR = vec3f(0.1001, 0.4204, -0.9018);
+const KEY_DIR = vec3f(-0.5547, 0.6010, 0.5755);
+const SUN_RGB = vec3f(1.0, 0.70, 0.41) * 6.6;
+const KEY_RGB = vec3f(1.0, 0.965, 0.93) * 3.7;
+const SKY_RGB = vec3f(0.74, 0.77, 0.84) * 1.12;
+const BOUNCE_RGB = vec3f(0.30, 0.27, 0.25) * 0.62;
+const WATER = vec3f(0.92, 0.96, 1.0);
+
+fn hash1(n: f32) -> f32 { return fract(sin(n * 12.9898) * 43758.5453); }
+fn hashU(n: u32) -> f32 {
+  var x = n * 747796405u + 2891336453u;
+  x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  return f32(((x >> 22u) ^ x) & 0xffffffu) / 16777215.0;
 }
-
-// Traveling sinusoidal torsional spine shake angle (radians) from nose & floppy ears down to tail
-fn spineTwistAngle(u: f32, ph: f32, energy: f32) -> f32 {
-  let att = smoothstep(0.0, 0.14, ph);
-  let dec = smoothstep(1.0, 0.74, ph);
-  let env = att * dec * energy;
-  let waveArg = DOG_TWO_PI * (4.60 * ph - 0.82 * u);
-  let tailBoost = 1.0 + 0.38 * smoothstep(0.78, 1.0, u);
-  let amp = mix(0.58, 0.32, smoothstep(0.0, 0.80, u)) * tailBoost;
-  let primary = sin(waveArg) + 0.20 * sin(2.0 * waveArg - 0.42);
-  let idle = 0.025 * sin(U.sim2.z * 0.85) * (1.0 - 0.6 * u) * (1.0 - env);
-  return amp * env * primary + idle;
+fn hash3(p: vec3f) -> f32 {
+  var q = fract(p * 0.3183099 + vec3f(0.11, 0.17, 0.13));
+  q *= 17.0;
+  return fract(q.x * q.y * q.z * (q.x + q.y + q.z));
 }
-
-// Angular velocity d(angle)/d(phase) for centrifugal launch
-fn spineTwistVel(u: f32, ph: f32, energy: f32) -> f32 {
-  let att = smoothstep(0.0, 0.14, ph);
-  let dec = smoothstep(1.0, 0.74, ph);
-  let env = att * dec * energy;
-  let waveArg = DOG_TWO_PI * (4.60 * ph - 0.82 * u);
-  let tailBoost = 1.0 + 0.38 * smoothstep(0.78, 1.0, u);
-  let amp = mix(0.58, 0.32, smoothstep(0.0, 0.80, u)) * tailBoost;
-  return amp * env * DOG_TWO_PI * 4.60 * (cos(waveArg) + 0.40 * cos(2.0 * waveArg - 0.42));
-}
-
-// Identify floppy ear lobes in rest pose so they whip outward centrifugally during the shake
-fn earMaskRest(p: vec3f) -> f32 {
-  let ax = abs(p.x);
-  let side = smoothstep(0.145, 0.195, ax);
-  let zBand = smoothstep(0.28, 0.38, p.z) * smoothstep(0.62, 0.54, p.z);
-  let yBand = smoothstep(0.08, 0.18, p.y) * smoothstep(0.55, 0.46, p.y);
-  let tipWeight = smoothstep(0.49, 0.18, p.y);
-  return side * zBand * yBand * (0.25 + 0.75 * tipWeight);
-}
-
-// Deform a rest-pose dog point with grounded paws + traveling spine twist + centrifugal floppy-ear whip
-fn deformDogPos(p: vec3f, u: f32, ph: f32, energy: f32) -> vec3f {
-  // Paws planted on the floor at y = -0.62 stay anchored; twist ramps in cleanly above the ankles
-  let groundPin = smoothstep(-0.62, -0.22, p.y);
-  let spin = spineTwistAngle(u, ph, energy) * groundPin;
-
-  // Floppy ear centrifugal outward lift & whip
-  let em = earMaskRest(p);
-  var q = p;
-  if (em > 0.001) {
-    let att = smoothstep(0.0, 0.14, ph);
-    let dec = smoothstep(1.0, 0.74, ph);
-    let env = att * dec * energy;
-    let earWave = sin(DOG_TWO_PI * (4.60 * ph - 0.16) - 0.55);
-    let flare = env * em * (0.14 + 0.10 * abs(earWave));
-    let sgn = select(-1.0, 1.0, p.x >= 0.0);
-    // Hinge outward and lift upward from ear attachment at (sgn*0.18, 0.47, 0.47)
-    q.x += sgn * flare * 1.15;
-    q.y += flare * 0.95;
-    q.z -= flare * 0.25 * earWave;
-  }
-
-  let c = spineCenter(u);
-  let rel = q - c;
-  let ca = cos(spin);
-  let sa = sin(spin);
-  let rotXY = vec2f(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
-  let breath = 1.0 + 0.012 * sin(U.sim2.z * 1.8) * smoothstep(0.30, 0.72, u) * groundPin;
-  return vec3f(rotXY.x * breath, rotXY.y * breath, rel.z) + c;
-}
-
-fn deformDogNorm(n: vec3f, p: vec3f, u: f32, ph: f32, energy: f32) -> vec3f {
-  let groundPin = smoothstep(-0.62, -0.22, p.y);
-  let spin = spineTwistAngle(u, ph, energy) * groundPin;
-  let ca = cos(spin);
-  let sa = sin(spin);
-  return normalize(vec3f(n.x * ca - n.y * sa, n.x * sa + n.y * ca, n.z));
-}
-
-fn localCoatWetness(u: f32) -> f32 {
-  let baseWet = U.sim.y;
-  let dryFront = U.sim2.y;
-  let waveDry = smoothstep(u - 0.18, u + 0.18, dryFront);
-  return clamp(baseWet * (1.0 - 0.95 * waveDry), 0.0, 1.0);
-}
-
-// ============================================================================
-// COMPUTE PASS 0: Evaluate 3,848 B Relic INT8 Neural Field on 32x16 Spine Grid
-// ============================================================================
-@compute @workgroup_size(64)
-fn evalNeuralFieldGrid(@builtin(global_invocation_id) id: vec3u) {
-  let idx = id.x;
-  let total = GRID_U * GRID_A;
-  if (idx >= total) { return; }
-
-  let iu = idx % GRID_U;
-  let ia = idx / GRID_U;
-  let u = f32(iu) / f32(GRID_U - 1u);
-  let ang = f32(ia) / f32(GRID_A);
-  let ph = U.sim.x * U.sim2.x;
-  let wet = localCoatWetness(u);
-
-  fieldGrid[idx] = relicDogFur(vec4f(u, ang, ph, wet));
-}
-
-fn sampleFieldGrid(u: f32, ang: f32) -> vec4f {
-  let fu = clamp(u, 0.0, 1.0) * f32(GRID_U - 1u);
-  let fa = fract(ang) * f32(GRID_A);
-  let u0 = u32(floor(fu));
-  let u1 = min(u0 + 1u, GRID_U - 1u);
-  let a0 = u32(floor(fa)) % GRID_A;
-  let a1 = (a0 + 1u) % GRID_A;
-  let tu = fu - f32(u0);
-  let ta = fa - floor(fa);
-
-  let v00 = fieldGridR[a0 * GRID_U + u0];
-  let v10 = fieldGridR[a0 * GRID_U + u1];
-  let v01 = fieldGridR[a1 * GRID_U + u0];
-  let v11 = fieldGridR[a1 * GRID_U + u1];
-  return mix(mix(v00, v10, tu), mix(v01, v11, tu), ta);
-}
-
-// ============================================================================
-// COMPUTE PASS 1: Update 26,000 Curly Doodle Fur Strands from Relic Field
-// ============================================================================
-@compute @workgroup_size(64)
-fn updateStrands(@builtin(global_invocation_id) id: vec3u) {
-  let idx = id.x;
-  if (idx >= arrayLength(&strandSeeds)) { return; }
-
-  let seed = strandSeeds[idx];
-  let u = seed.rootPos.w;
-  let ang = seed.rootNorm.w;
-  let ph = U.sim.x;
-  let energy = U.sim2.x;
-  let wet = localCoatWetness(u);
-
-  let nf = sampleFieldGrid(u, ang);
-  let clump = nf.x;
-  let twistLag = (nf.y - 0.5) * 2.0 * energy;
-  let radialSplay = nf.z;
-  let shedFlux = nf.w * energy;
-
-  let rootW = deformDogPos(seed.rootPos.xyz, u, ph, energy);
-  let normW = deformDogNorm(seed.rootNorm.xyz, seed.rootPos.xyz, u, ph, energy);
-  let clumpW = deformDogPos(seed.clumpPos.xyz, u, ph, energy);
-
-  let c = spineCenter(u);
-  let radVec = rootW - c;
-  let radXY = vec2f(radVec.x, radVec.y);
-  let radLen = max(length(radXY), 0.04);
-  let radialOut = normalize(vec3f(radXY / radLen, normW.z * 0.35));
-  let spinTan = normalize(vec3f(-radXY.y / radLen, radXY.x / radLen, 0.0));
-
-  let em = earMaskRest(seed.rootPos.xyz);
-  let muzzleMask = smoothstep(0.14, 0.03, u);
-  let legMask = smoothstep(-0.22, -0.48, seed.rootPos.y);
-  let tailMask = smoothstep(0.84, 0.96, u);
-
-  // Natural downward/backward coat drape (floppy ears drape straight down; tail fans outward/back)
-  var desiredFlow = normalize(vec3f(0.0, -0.58, -0.81));
-  if (em > 0.25) {
-    desiredFlow = normalize(vec3f(sign(seed.rootPos.x) * 0.16, -0.96, -0.18));
-  } else if (tailMask > 0.3) {
-    desiredFlow = normalize(vec3f(0.0, 0.35, -0.94));
-  } else if (legMask > 0.3) {
-    desiredFlow = normalize(vec3f(0.0, -0.92, -0.38));
-  }
-
-  let tanFlowRaw = desiredFlow - normW * dot(desiredFlow, normW);
-  let tanFlow = select(vec3f(0.0, -1.0, 0.0), normalize(tanFlowRaw), length(tanFlowRaw) > 0.05);
-  // Doodle fur stands puffier off the body when dry, flattens into darker wet ringlets when soaked
-  let flowDir = normalize(tanFlow * mix(0.68, 0.88, wet) + normW * mix(0.72, 0.34, wet));
-
-  let hairLen = seed.clumpPos.w * mix(1.06, 0.88, wet * (1.0 - 0.5 * energy));
-  let shakeFlare = radialSplay * (0.32 + 0.68 * energy) * (1.0 - 0.55 * muzzleMask);
-  let loftAmt = clamp(
-    0.26 + 0.64 * shakeFlare + 0.24 * (1.0 - wet) * (1.0 - 0.4 * muzzleMask) - 0.20 * wet * (1.0 - energy),
-    0.10,
-    0.94
-  );
-  let outDir = normalize(mix(normW, radialOut, 0.48));
-  let loftDir = normalize(mix(flowDir, outDir, loftAmt));
-
-  // Gravity droop when soaked (stronger on ears & underside, projected outside surface normal)
-  let droopGain = (0.50 + 0.35 * em) * wet * (1.0 - 0.78 * energy) * hairLen * (1.0 - 0.55 * muzzleMask);
-  let rawDroop = vec3f(0.0, -1.0, -0.14) * droopGain;
-  let droop = rawDroop - normW * min(dot(rawDroop, normW), 0.0);
-
-  // Cosserat torsional whip deflection (strongest on floppy ears & plumed tail!)
-  let whipBoost = 1.0 + 0.55 * em + 0.45 * tailMask - 0.55 * legMask;
-  let rawWhip = spinTan * (twistLag * hairLen * (1.25 + 0.48 * radialSplay) * whipBoost * (1.0 - 0.40 * muzzleMask));
-  let whipVec = rawWhip - normW * min(dot(rawWhip, normW), 0.0) * 0.6;
-
-  // Capillary ringlet clumping pulls tips into tight wet locks
-  let rawClump = (clumpW - rootW) * (0.82 * clump * (1.0 - 0.35 * muzzleMask));
-  let clumpTipPull = rawClump - normW * min(dot(rawClump, normW), 0.0);
-
-  let p0 = rootW + normW * 0.002;
-  let dirLen = loftDir * hairLen;
-  let p1 = p0 + dirLen * 0.33 + droop * 0.18 + whipVec * 0.15 + clumpTipPull * 0.36;
-  let p2 = p0 + dirLen * 0.67 + droop * 0.55 + whipVec * 0.56 + clumpTipPull * 0.74;
-  let p3 = p0 + dirLen * 1.00 + droop * 1.00 + whipVec * 1.10 + clumpTipPull * 0.94;
-
-  // Keep floor clearance so paw fur never clips below y = -0.618
-  let p1c = vec3f(p1.x, max(p1.y, -0.616), p1.z);
-  let p2c = vec3f(p2.x, max(p2.y, -0.616), p2.z);
-  let p3c = vec3f(p3.x, max(p3.y, -0.616), p3.z);
-
-  let baseRadius = seed.colorMeta.w * mix(1.12, 1.32, clump);
-  // Dry doodle curls bloom wide & springy; wet ringlets tighten up!
-  let curlAmp = seed.curlMeta.x * mix(1.0, 0.36, wet * (1.0 - 0.45 * energy));
-  // Pack curlFreq (0..20) and phaseSeed (0..1) cleanly into rootNorm.w: floor(val)*0.1 = freq, fract = phase
-  let packedCurl = floor(seed.curlMeta.y * 10.0) + fract(seed.curlMeta.z) * 0.999;
-
-  strandStates[idx] = StrandState(
-    vec4f(p0, wet),
-    vec4f(p1c, clump),
-    vec4f(p2c, shedFlux),
-    vec4f(p3c, baseRadius),
-    vec4f(seed.colorMeta.rgb, curlAmp),
-    vec4f(normW, packedCurl)
-  );
-}
-
-// ============================================================================
-// COMPUTE PASS 2: Ballistic Centrifugal Water Sheets, Droplets, Mist & Rain
-// ============================================================================
-@compute @workgroup_size(64)
-fn updateDroplets(@builtin(global_invocation_id) id: vec3u) {
-  let idx = id.x;
-  if (idx >= arrayLength(&dropletSeeds)) { return; }
-
-  let d = dropletSeeds[idx];
-  let kind = d.launchMeta.w;
-  let t = U.camPos.w;
-
-  // Kind 2: Backlit studio rain streaks
-  if (kind > 1.5) {
-    let rainVis = U.sim.z;
-    if (rainVis < 0.01) {
-      dropletStates[idx] = DropletState(vec4f(0.0, -50.0, 0.0, 0.0), vec4f(0.0), vec4f(2.0, 0.0, 0.0, 0.0));
-      return;
-    }
-    let speed = 4.2 + 1.8 * d.launchMeta.y;
-    let fall = fract(d.randVec.w + t * speed * 0.22);
-    let x = d.anchorPos.x + (fall - 0.5) * 0.34;
-    let y = mix(2.2, -0.62, fall);
-    let z = d.anchorPos.z;
-    let edgeFade = smoothstep(0.0, 0.12, fall) * smoothstep(1.0, 0.88, fall);
-    dropletStates[idx] = DropletState(
-      vec4f(x, y, z, d.launchMeta.z),
-      vec4f(0.34, -speed, 0.0, rainVis * edgeFade * 0.48),
-      vec4f(2.0, 1.15, fall, 0.0)
-    );
-    return;
-  }
-
-  let ph = U.sim.x;
-  let energy = U.sim2.x;
-  let launchPh = d.launchMeta.x;
-  let dtPh = ph - launchPh;
-
-  if (energy < 0.02 || dtPh <= 0.0 || dtPh > 0.68) {
-    dropletStates[idx] = DropletState(vec4f(0.0, -50.0, 0.0, 0.0), vec4f(0.0), vec4f(kind, 0.0, 0.0, 0.0));
-    return;
-  }
-
-  let u = d.anchorPos.w;
-  let ang = d.anchorNorm.w;
-  let launchWet = clamp(U.sim.y * (1.0 - 0.65 * smoothstep(u - 0.15, u + 0.38, launchPh * 1.12)), 0.08, 1.0);
-  let nfLaunch = relicDogFur(vec4f(u, ang, launchPh, launchWet));
-  let shedAtLaunch = nfLaunch.w;
-
-  if (shedAtLaunch < 0.03) {
-    dropletStates[idx] = DropletState(vec4f(0.0, -50.0, 0.0, 0.0), vec4f(0.0), vec4f(kind, 0.0, 0.0, 0.0));
-    return;
-  }
-
-  let omegaAtLaunch = spineTwistVel(u, launchPh, energy);
-  let launchPos = deformDogPos(d.anchorPos.xyz, u, launchPh, energy);
-  let launchNorm = deformDogNorm(d.anchorNorm.xyz, d.anchorPos.xyz, u, launchPh, energy);
-
-  let c = spineCenter(u);
-  let radVec = launchPos - c;
-  let radXY = vec2f(radVec.x, radVec.y);
-  let radLen = max(length(radXY), 0.08);
-  let radialOut = normalize(vec3f(radXY / radLen, launchNorm.z * 0.28));
-  let spinTan = normalize(vec3f(-radXY.y / radLen, radXY.x / radLen, 0.0));
-
-  let spinSign = select(-1.0, 1.0, omegaAtLaunch >= 0.0);
-  let speedMag = (2.10 + 2.80 * shedAtLaunch) * d.launchMeta.y * (0.7 + 0.3 * energy);
-  let launchDir = normalize(
-    spinTan * (spinSign * 0.72) +
-    radialOut * 0.68 +
-    vec3f(0.0, 0.24, 0.05) +
-    d.randVec.xyz * select(0.20, 0.42, kind > 0.5)
-  );
-  let v0 = launchDir * speedMag;
-
-  let dt = dtPh * 2.4;
-  let drag = select(1.15, 3.1, kind > 0.5);
-  let grav = select(-3.2, -0.45, kind > 0.5);
-  let expDrag = exp(-drag * dt);
-  let invDrag = (1.0 - expDrag) / drag;
-
-  var pos = launchPos + v0 * invDrag + vec3f(0.0, 0.5 * grav * dt * dt, 0.0);
-  let vel = v0 * expDrag + vec3f(0.0, grav * dt, 0.0);
-
-  let life = dtPh / select(0.52, 0.64, kind > 0.5);
-  let fadeIn = smoothstep(0.0, 0.05, life);
-  let fadeOut = 1.0 - smoothstep(0.52, 1.0, life);
-  let floorKill = smoothstep(-0.63, -0.58, pos.y);
-  let alpha = fadeIn * fadeOut * floorKill * clamp(shedAtLaunch * 2.15, 0.0, 1.0) * select(0.96, 0.40, kind > 0.5);
-
-  let radius = d.launchMeta.z * select(1.0 - 0.25 * life, 1.0 + 3.4 * life, kind > 0.5);
-
-  dropletStates[idx] = DropletState(
-    vec4f(pos, radius),
-    vec4f(vel, alpha),
-    vec4f(kind, 0.88 + 0.85 * shedAtLaunch, life, 0.0)
-  );
-}
-
-// ============================================================================
-// LIGHTING HELPERS (Dramatic Wet-Studio Backlight + Warm Key)
-// ============================================================================
-const KEY_DIR: vec3f = vec3f(0.52, 0.56, 0.64);
-const KEY_COL: vec3f = vec3f(1.26, 1.04, 0.84);
-const RIM_DIR: vec3f = vec3f(-0.56, 0.48, -0.68);
-const RIM_COL: vec3f = vec3f(0.76, 1.16, 1.62);
-const FILL_DIR: vec3f = vec3f(-0.66, 0.08, 0.74);
-const FILL_COL: vec3f = vec3f(0.20, 0.28, 0.40);
-
-fn acesToneMap(x: vec3f) -> vec3f {
-  let a = 2.51;
-  let b = 0.03;
-  let c = 2.43;
-  let d = 0.59;
-  let e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3f(0.0), vec3f(1.0));
-}
-
-fn linearToSrgb(c: vec3f) -> vec3f {
-  return pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.2));
-}
-
-// ============================================================================
-// RENDER PASS 1: Atmospheric Studio Backdrop
-// ============================================================================
-struct BgOut {
-  @builtin(position) pos: vec4f,
-  @location(0) uv: vec2f,
-}
-
-@vertex
-fn vertBg(@builtin(vertex_index) vi: u32) -> BgOut {
-  let pts = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-  let p = pts[vi];
-  var out: BgOut;
-  out.pos = vec4f(p, 0.9999, 1.0);
-  out.uv = p * 0.5 + 0.5;
-  return out;
-}
-
-@fragment
-fn fragBg(in: BgOut) -> @location(0) vec4f {
-  let uv = in.uv;
-  let aspect = U.camRight.w;
-  let centered = (uv - vec2f(0.50, 0.52)) * vec2f(aspect, 1.0);
-  let r = length(centered);
-
-  let topCol = vec3f(0.010, 0.018, 0.028);
-  let midCol = vec3f(0.022, 0.036, 0.052);
-  let botCol = vec3f(0.008, 0.014, 0.018);
-  var col = mix(botCol, midCol, smoothstep(0.0, 0.52, uv.y));
-  col = mix(col, topCol, smoothstep(0.52, 1.0, uv.y));
-
-  // Cool silver-blue backlit halo behind the dog (amplifies during shake burst!)
-  let halo = exp(-r * r * 2.2) * (0.11 + 0.11 * U.sim2.x);
-  col += vec3f(0.16, 0.28, 0.44) * halo;
-
-  // Warm upper-right studio key bloom
-  let keyGlow = exp(-length((uv - vec2f(0.80, 0.80)) * vec2f(aspect, 1.0)) * 2.5) * 0.045;
-  col += vec3f(0.44, 0.30, 0.18) * keyGlow;
-
-  let shaft1 = exp(-pow((uv.x - 0.22 - 0.18 * uv.y) * 5.0, 2.0)) * 0.018;
-  let shaft2 = exp(-pow((uv.x - 0.74 - 0.14 * uv.y) * 4.5, 2.0)) * 0.016;
-  col += vec3f(0.22, 0.36, 0.50) * (shaft1 + shaft2) * (0.55 + 0.45 * U.sim.z);
-
-  col *= 1.0 - 0.44 * smoothstep(0.48, 1.38, r);
-  return vec4f(linearToSrgb(acesToneMap(col)), 1.0);
-}
-
-// ============================================================================
-// RENDER PASS 2: Sculpted Dog Undercoat, Nose, Heterochromia Eyes, Plaid Bandana & Floor
-// ============================================================================
-struct BodyIn {
-  @location(0) pos: vec3f,
-  @location(1) norm: vec3f,
-  @location(2) color: vec4f, // rgb = dry albedo (or bandana UV), a = matId (0=coat, 1=nose, 2=R-eye, 2.5=L-eye, 3=bandana, 4=floor)
-  @location(3) info: vec2f,  // x = spine_u, y = ao
-}
-
-struct BodyOut {
-  @builtin(position) clipPos: vec4f,
-  @location(0) worldPos: vec3f,
-  @location(1) worldNorm: vec3f,
-  @location(2) color: vec4f,
-  @location(3) info: vec2f,
-}
-
-@vertex
-fn vertBody(in: BodyIn) -> BodyOut {
-  let matId = in.color.a;
-  var wp = in.pos;
-  var wn = in.norm;
-
-  // Floor (matId == 4.0) stays static in world space; dog body/eyes/bandana deform with spine twist!
-  if (matId < 3.5) {
-    let u = in.info.x;
-    wp = deformDogPos(in.pos, u, U.sim.x, U.sim2.x);
-    wn = deformDogNorm(in.norm, in.pos, u, U.sim.x, U.sim2.x);
-  }
-
-  var out: BodyOut;
-  out.clipPos = U.viewProj * vec4f(wp, 1.0);
-  out.worldPos = wp;
-  out.worldNorm = wn;
-  out.color = in.color;
-  out.info = in.info;
-  return out;
-}
-
-fn ggxSpec(N: vec3f, V: vec3f, L: vec3f, rough: f32, f0: f32) -> f32 {
-  let H = normalize(V + L);
-  let ndh = max(dot(N, H), 0.0);
-  let ndv = max(dot(N, V), 0.001);
-  let ndl = max(dot(N, L), 0.0);
-  let a = rough * rough;
-  let a2 = a * a;
-  let denom = ndh * ndh * (a2 - 1.0) + 1.0;
-  let D = a2 / (3.14159265 * denom * denom + 1e-5);
-  let F = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
-  return D * F * ndl / (4.0 * ndv * ndl + 0.12);
-}
-
-// Woven bias-cut warm red/rust/navy plaid bandana pattern
-fn plaidBandanaColor(uv: vec2f) -> vec3f {
-  // Rotate 45 deg for bias-cut folded bandana plaid
-  let s = 0.70710678;
-  let p = vec2f(uv.x * s - uv.y * s, uv.x * s + uv.y * s) * 4.2;
-  let fx = fract(p.x);
-  let fy = fract(p.y);
-
-  // Base deep burgundy / rust-red woven cloth
-  var col = vec3f(0.36, 0.065, 0.055);
-
-  // Broad navy-blue plaid bands
-  let navyX = smoothstep(0.02, 0.04, fx) * (1.0 - smoothstep(0.24, 0.26, fx));
-  let navyY = smoothstep(0.02, 0.04, fy) * (1.0 - smoothstep(0.24, 0.26, fy));
-  let navyCol = vec3f(0.055, 0.095, 0.21);
-  col = mix(col, navyCol, clamp((navyX + navyY) * 0.58, 0.0, 0.88));
-
-  // Warm terracotta / rust-orange stripes
-  let rustX = smoothstep(0.46, 0.48, fx) * (1.0 - smoothstep(0.66, 0.68, fx));
-  let rustY = smoothstep(0.46, 0.48, fy) * (1.0 - smoothstep(0.66, 0.68, fy));
-  let rustCol = vec3f(0.68, 0.25, 0.07);
-  col = mix(col, rustCol, clamp((rustX + rustY) * 0.56, 0.0, 0.85));
-
-  // Crisp light sky-blue & warm cream accent threads
-  let blueX = exp(-pow((fx - 0.14) * 32.0, 2.0));
-  let blueY = exp(-pow((fy - 0.14) * 32.0, 2.0));
-  col = mix(col, vec3f(0.34, 0.52, 0.68), clamp((blueX + blueY) * 0.55, 0.0, 0.78));
-
-  let creamX = exp(-pow((fx - 0.56) * 38.0, 2.0)) + exp(-pow((fx - 0.82) * 44.0, 2.0));
-  let creamY = exp(-pow((fy - 0.56) * 38.0, 2.0)) + exp(-pow((fy - 0.82) * 44.0, 2.0));
-  col = mix(col, vec3f(0.84, 0.78, 0.66), clamp((creamX + creamY) * 0.48, 0.0, 0.72));
-
-  // Subtle twill weave micro-texture
-  let weave = 0.94 + 0.06 * sin((p.x + p.y) * 90.0);
-  return col * weave;
-}
-
-fn floorHash(p: vec2f) -> f32 {
-  let h = dot(p, vec2f(127.1, 311.7));
-  return fract(sin(h) * 43758.5453);
-}
-
-fn floorNoise(p: vec2f) -> f32 {
+fn noise3(p: vec3f) -> f32 {
   let i = floor(p);
-  let f = fract(p);
-  let u = f * f * (3.0 - 2.0 * f);
-  let a = floorHash(i);
-  let b = floorHash(i + vec2f(1.0, 0.0));
-  let c = floorHash(i + vec2f(0.0, 1.0));
-  let d = floorHash(i + vec2f(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  var f = p - i;
+  f = f * f * (3.0 - 2.0 * f);
+  let a = mix(mix(hash3(i), hash3(i + vec3f(1, 0, 0)), f.x), mix(hash3(i + vec3f(0, 1, 0)), hash3(i + vec3f(1, 1, 0)), f.x), f.y);
+  let b = mix(mix(hash3(i + vec3f(0, 0, 1)), hash3(i + vec3f(1, 0, 1)), f.x), mix(hash3(i + vec3f(0, 1, 1)), hash3(i + vec3f(1, 1, 1)), f.x), f.y);
+  return mix(a, b, f.z);
 }
 
-@fragment
-fn fragBody(in: BodyOut) -> @location(0) vec4f {
-  let N = normalize(in.worldNorm);
-  let V = normalize(U.camPos.xyz - in.worldPos);
-  let Lkey = normalize(KEY_DIR);
-  let Lrim = normalize(RIM_DIR);
-  let Lfill = normalize(FILL_DIR);
+// ---------------------------------------------------------------- rig
 
-  let u = in.info.x;
-  let ao = in.info.y;
-  let matId = in.color.a;
-  let wet = localCoatWetness(u);
+fn turn(p: vec2f, c: vec2f, a: f32) -> vec2f {
+  let s = sin(a);
+  let k = cos(a);
+  let q = p - c;
+  return c + vec2f(k * q.x - s * q.y, s * q.x + k * q.y);
+}
 
-  // Material 4: Wet slate & mossy grass studio floor with grounded contact shadows
-  if (matId > 3.5) {
-    let fp = in.worldPos.xz;
-    let dist = length(fp);
-    let n1 = floorNoise(fp * 2.8);
-    let n2 = floorNoise(fp * 8.5 + vec2f(4.2, 1.7));
-    let n3 = floorNoise(fp * 24.0);
+fn spine(u: f32, lag: f32) -> f32 {
+  return F.env * sin(TAU * (4.60 * F.shake - 0.82 * u) - lag);
+}
 
-    // Wet dark slate stone base + subtle damp studio grass/moss patches near outer ground
-    let slate = mix(vec3f(0.032, 0.042, 0.052), vec3f(0.068, 0.082, 0.095), n1 * 0.7 + n2 * 0.3);
-    let grassPatch = smoothstep(0.46, 0.74, n1 * 0.6 + n2 * 0.4) * smoothstep(0.32, 1.15, dist);
-    let grassCol = mix(vec3f(0.045, 0.095, 0.038), vec3f(0.095, 0.165, 0.052), n3);
-    var baseCol = mix(slate, grassCol, grassPatch * 0.72);
+fn wetAt(u: f32) -> f32 {
+  return F.wet * smoothstep(-0.16, 0.16, u - F.front);
+}
 
-    // Grounded soft contact shadows under all four paws and barrel torso
-    let pawFL = exp(-dot(fp - vec2f( 0.20,  0.31), fp - vec2f( 0.20,  0.31)) * 28.0);
-    let pawFR = exp(-dot(fp - vec2f(-0.20,  0.31), fp - vec2f(-0.20,  0.31)) * 28.0);
-    let pawBL = exp(-dot(fp - vec2f( 0.195, -0.43), fp - vec2f( 0.195, -0.43)) * 28.0);
-    let pawBR = exp(-dot(fp - vec2f(-0.195, -0.43), fp - vec2f(-0.195, -0.43)) * 28.0);
-    let bellySh = exp(-((fp.x * fp.x) / 0.18 + ((fp.y + 0.06) * (fp.y + 0.06)) / 0.42));
-    let shadow = clamp(1.0 - 0.68 * max(max(max(pawFL, pawFR), max(pawBL, pawBR)), bellySh * 0.62), 0.22, 1.0);
-
-    // Wet puddles catch glossy key + rim reflections (brighter when raining or shaking!)
-    let puddle = smoothstep(0.42, 0.66, n1 * 0.65 + n2 * 0.35) * (1.0 - grassPatch * 0.7);
-    let floorWet = clamp(0.45 + 0.45 * U.sim.z + 0.35 * U.sim2.x, 0.35, 1.0);
-    let rough = mix(0.62, 0.10, puddle * floorWet);
-    let specK = ggxSpec(N, V, Lkey, rough, 0.04) * (0.25 + 0.75 * puddle * floorWet) * shadow;
-    let specR = ggxSpec(N, V, Lrim, rough * 1.15, 0.04) * (0.30 + 0.85 * puddle * floorWet) * shadow;
-
-    let fadeEdge = 1.0 - smoothstep(1.15, 3.65, dist);
-    let bgHorizon = vec3f(0.018, 0.030, 0.044);
-    var col = baseCol * shadow * (KEY_COL * 0.52 + FILL_COL * 0.45 + vec3f(0.02, 0.03, 0.04))
-            + KEY_COL * specK + RIM_COL * specR * 0.75;
-    col = mix(bgHorizon, col, fadeEdge);
-    return vec4f(linearToSrgb(acesToneMap(col)), 1.0);
+fn pose(rest: vec3f, r: Rig) -> vec3f {
+  var p = rest;
+  if (r.ear != 0.0) {
+    let side = sign(r.ear);
+    let e = abs(r.ear);
+    let whip = spine(0.12, 1.15);
+    let fling = F.env * (0.62 + 0.38 * abs(cos(TAU * (4.60 * F.shake - 0.10) - 0.7)));
+    var a = side * (1.18 * fling) + 0.85 * whip + 0.018 * sin(F.time * 1.7 + side) * F.calm;
+    a = side * max(side * a, -0.06);
+    let bend = a * smoothstep(0.0, 0.75, e);
+    let q = turn(p.xy, vec2f(side * EAR_HINGE.x, EAR_HINGE.y), bend);
+    p = vec3f(q, p.z + 0.05 * e * F.env * whip * side);
   }
 
-  // Material 3: Woven red/rust/navy plaid bandana around the collar
-  if (matId > 2.8) {
-    let plaid = plaidBandanaColor(in.color.rg);
-    let albedo = plaid * mix(0.95, 0.48, wet) * ao;
-    let wrapKey = max((dot(N, Lkey) + 0.30) / 1.30, 0.0);
-    let ndlFill = max(dot(N, Lfill), 0.0);
-    let ndlRim = max(dot(N, Lrim), 0.0);
-    let fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    let rough = mix(0.86, 0.42, wet);
-    let spec = ggxSpec(N, V, Lkey, rough, 0.03) * mix(0.08, 0.32, wet);
-    let col = albedo * (KEY_COL * wrapKey * 0.92 + FILL_COL * ndlFill * 0.85 + vec3f(0.035, 0.042, 0.052))
-            + KEY_COL * spec + RIM_COL * fres * (0.12 + 0.25 * ndlRim);
-    return vec4f(linearToSrgb(acesToneMap(col)), 1.0);
+  let roll = 0.74 * spine(0.10, 0.0) + F.calm * 0.13 * sin(F.time * 0.62 + 0.9);
+  var h = p;
+  h = vec3f(turn(h.xy, vec2f(0.0, 0.655), roll), h.z);
+  let yz = turn(h.yz, vec2f(0.600, 0.235), -F.pitch);
+  h = vec3f(h.x, yz);
+  let zx = turn(h.zx, vec2f(0.235, 0.0), F.yaw);
+  h = vec3f(zx.y, h.y, zx.x);
+  let carry = 0.30 * spine(0.38, 0.0);
+  h += vec3f(-0.20 * sin(carry), -0.014 * F.env, 0.0);
+
+  let theta = 0.36 * spine(r.u, 0.0) * r.twist;
+  let breath = 1.0 + 0.011 * sin(F.time * 2.3) * smoothstep(0.30, 0.42, p.y) * (1.0 - smoothstep(0.22, 0.34, abs(p.z + 0.02)));
+  var b = vec3f(p.x * breath, p.y, p.z);
+  b = vec3f(turn(b.xy, vec2f(0.0, 0.435), theta), b.z);
+  b.y -= 0.016 * F.env * r.twist;
+  if (r.tail > 0.0) {
+    let k = smoothstep(0.0, 1.0, r.tail) * 0.75 + 0.25 * r.tail;
+    let wag = 0.30 * F.calm * sin(F.time * 9.0 - 1.3 * r.tail) + 0.92 * spine(1.0, 0.9 * r.tail);
+    let q = turn(b.xy, vec2f(0.0, TAIL_BASE.y), wag * k);
+    b = vec3f(q, b.z - 0.10 * k * abs(wag) - 0.05 * F.wet * smoothstep(0.7, 1.0, F.wet) * k * k);
   }
+  return mix(b, h, r.head);
+}
 
-  // Material 2.0 (right eye, amber-brown) & 2.5 (left eye, pale hazel/gold-green)
-  if (matId > 1.5) {
-    let isLeftEye = matId > 2.25;
-    let forward = normalize(vec3f(select(-0.12, 0.12, isLeftEye), 0.02, 0.99));
-    let gaze = dot(N, forward);
-    let pupil = smoothstep(0.84, 0.90, gaze);
-    let limbal = smoothstep(0.56, 0.68, gaze);
+fn poseDir(rest: vec3f, n: vec3f, r: Rig) -> vec3f {
+  return normalize(pose(rest + n * 0.004, r) - pose(rest, r));
+}
 
-    // Subtle heterochromia matching Clayton's dog:
-    // Right eye (viewer's left): warm rich amber-brown
-    // Left eye (viewer's right): pale hazel / gold-green
-    let irisOuter = select(vec3f(0.22, 0.08, 0.015), vec3f(0.20, 0.22, 0.08), isLeftEye);
-    let irisInner = select(vec3f(0.72, 0.30, 0.055), vec3f(0.62, 0.62, 0.26), isLeftEye);
-    let irisCol = mix(irisOuter, irisInner, smoothstep(0.62, 0.84, gaze));
+// ---------------------------------------------------------------- neural field
 
-    var eyeCol = mix(vec3f(0.025, 0.022, 0.020), irisCol, limbal);
-    eyeCol = mix(eyeCol, vec3f(0.005, 0.005, 0.007), pupil);
-    let spec = ggxSpec(N, V, Lkey, 0.038, 0.075) * 3.2 + ggxSpec(N, V, Lrim, 0.06, 0.06) * 1.2;
-    let col = eyeCol * (0.56 + 0.82 * max(dot(N, Lkey), 0.0)) + KEY_COL * spec;
-    return vec4f(linearToSrgb(acesToneMap(col)), 1.0);
+@compute @workgroup_size(64)
+fn evalField(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= FIELD_U * FIELD_A) { return; }
+  let u = (f32(i % FIELD_U) + 0.5) / f32(FIELD_U);
+  let a = (f32(i / FIELD_U) + 0.5) / f32(FIELD_A);
+  fieldOut[i] = relicDogFur(vec4f(u, a, F.shake, wetAt(u)));
+}
+
+fn furField(u: f32, ang: f32) -> vec4f {
+  let x = clamp(u * f32(FIELD_U) - 0.5, 0.0, f32(FIELD_U) - 1.001);
+  let y = fract(ang) * f32(FIELD_A) - 0.5 + f32(FIELD_A);
+  let i = u32(x);
+  let j = u32(y);
+  let f = vec2f(fract(x), fract(y));
+  let j0 = (j % FIELD_A) * FIELD_U;
+  let j1 = ((j + 1u) % FIELD_A) * FIELD_U;
+  return mix(mix(field[j0 + i], field[j0 + i + 1u], f.x), mix(field[j1 + i], field[j1 + i + 1u], f.x), f.y);
+}
+
+// ---------------------------------------------------------------- coat
+
+@compute @workgroup_size(64)
+fn bendLocks(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= LOCKS) { return; }
+  let L = locks[id.x];
+  let r = Rig(L.u, L.twist, L.head, L.ear, L.tail);
+  let f = furField(L.u, L.ang);
+  let wet = wetAt(L.u);
+  let n = poseDir(L.root, L.normal, r);
+  let root = pose(L.root, r);
+  let hub = mix(vec2f(0.0, 0.44), vec2f(0.0, 0.66), L.head);
+  let arm = root.xy - hub;
+  let tangent = vec3f(-arm.y, arm.x, 0.0) / max(length(arm), 0.03);
+  let lag = (f.y - 0.5) * 2.0;
+  let loft = max(f.z - 0.34 * (1.0 - wet), 0.0) * F.env;
+  let long = smoothstep(0.02, 0.07, L.span);
+
+  var g: Guide;
+  g.p[0] = vec4f(root, 0.0);
+  var at = root;
+  var prev = L.root;
+  let sway = vec3f(sin(F.time * 1.3 + L.root.y * 9.0 + L.root.z * 6.0), 0.0, cos(F.time * 1.1 + L.root.x * 11.0)) * 0.030 * F.calm * long;
+  let down = vec3f(0.0, -1.0, 0.0);
+  let stream = mix(normalize(down - n * dot(down, n) + vec3f(0.0, -0.02, 0.0)), down, max(long * 0.6, smoothstep(0.05, 0.3, L.tail)));
+  for (var k = 0u; k < 7u; k++) {
+    let s = f32(k + 1u) / 7.0;
+    let rest = L.root + L.off[k].xyz;
+    let seg = length(rest - prev);
+    var d = pose(rest, r) - pose(prev, r);
+    d = d / max(length(d), 1e-5);
+    prev = rest;
+    d -= n * dot(d, n) * wet * (0.42 + 0.25 * s);
+    d += stream * wet * (0.30 + 0.45 * s + 0.9 * s * smoothstep(0.02, 0.3, L.tail));
+    d += n * loft * mix(0.30, 0.95, long) * s - tangent * lag * (0.45 + 1.15 * long) * (0.35 + s) + sway * s;
+    at += normalize(d) * seg * (1.0 - 0.10 * wet);
+    at.y = max(at.y, 0.003);
+    g.p[k + 1u] = vec4f(at, 0.0);
   }
-
-  // Material 1: Big glossy wet black dog nose (rhinarium)
-  if (matId > 0.5) {
-    let baseCol = vec3f(0.014, 0.015, 0.018);
-    let rough = mix(0.18, 0.08, wet);
-    let ndl = max(dot(N, Lkey), 0.0);
-    let specK = ggxSpec(N, V, Lkey, rough, 0.055) * 1.9;
-    let specR = ggxSpec(N, V, Lrim, rough * 1.2, 0.055) * 1.1;
-    let fres = pow(1.0 - max(dot(N, V), 0.0), 3.6) * 0.16;
-    let col = baseCol * (0.22 + ndl * KEY_COL) + KEY_COL * specK + RIM_COL * (specR + fres);
-    return vec4f(linearToSrgb(acesToneMap(col)), 1.0);
-  }
-
-  // Material 0: Matte dog undercoat skin/dense inner coat
-  let albedo = in.color.rgb * mix(0.46, 0.16, wet) * ao;
-  let ndlRim = max(dot(N, Lrim), 0.0);
-  let ndlFill = max(dot(N, Lfill), 0.0);
-  let wrapKey = max((dot(N, Lkey) + 0.28) / 1.28, 0.0);
-  let rough = mix(0.92, 0.56, wet);
-  let specK = ggxSpec(N, V, Lkey, rough, 0.02) * mix(0.05, 0.20, wet);
-  let rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * (0.10 + 0.30 * ndlRim);
-
-  let col = albedo * (KEY_COL * wrapKey * 0.68 + FILL_COL * ndlFill + vec3f(0.020, 0.028, 0.040))
-          + KEY_COL * specK + RIM_COL * rim * 0.16;
-
-  return vec4f(linearToSrgb(acesToneMap(col)), 1.0);
-}
-
-// ============================================================================
-// RENDER PASS 3: 26,000 GPU-Instanced Curly/Wavy Doodle Fur Locks
-// ============================================================================
-struct FurOut {
-  @builtin(position) clipPos: vec4f,
-  @location(0) worldPos: vec3f,
-  @location(1) tangent: vec3f,
-  @location(2) bodyNorm: vec3f,
-  @location(3) color: vec3f,
-  @location(4) strandMeta: vec4f, // x = t (0 root..1 tip), y = wet, z = across [-1..1], w = shedFlux
-}
-
-fn evalCubicBezier(p0: vec3f, p1: vec3f, p2: vec3f, p3: vec3f, t: f32) -> vec3f {
-  let it = 1.0 - t;
-  return it*it*it*p0 + 3.0*it*it*t*p1 + 3.0*it*t*t*p2 + t*t*t*p3;
-}
-
-fn evalCubicBezierTan(p0: vec3f, p1: vec3f, p2: vec3f, p3: vec3f, t: f32) -> vec3f {
-  let it = 1.0 - t;
-  return 3.0*it*it*(p1 - p0) + 6.0*it*t*(p2 - p1) + 3.0*t*t*(p3 - p2);
-}
-
-// 5-segment curly doodle fur ribbon = 12 vertices per instance (triangle-strip)
-@vertex
-fn vertFur(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FurOut {
-  let st = strandStatesR[ii];
-  let seg = vi / 2u;                  // 0..5
-  let side = select(-1.0, 1.0, (vi & 1u) == 1u);
-  let t = f32(seg) * 0.2;
-
-  let baseP = evalCubicBezier(st.p0.xyz, st.p1.xyz, st.p2.xyz, st.p3.xyz, t);
-  let tanRaw = evalCubicBezierTan(st.p0.xyz, st.p1.xyz, st.p2.xyz, st.p3.xyz, t);
-  let T0 = normalize(tanRaw + vec3f(0.0, 0.0001, 0.0));
-
-  // Build orthonormal basis (B1, B2) around strand tangent for 3D helical doodle curl
-  let refAxis = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(T0.y) > 0.9);
-  let B1 = normalize(cross(T0, refAxis));
-  let B2 = cross(T0, B1);
-
-  let curlAmp = st.color.w;
-  let packed = st.rootNorm.w;
-  let curlFreq = floor(packed) * 0.1;
-  let curlPhase = fract(packed) * DOG_TWO_PI;
-
-  let env = smoothstep(0.06, 0.45, t) * (1.0 - 0.15 * t);
-  let ang = t * curlFreq + curlPhase;
-  let cs = cos(ang);
-  let sn = sin(ang);
-  let curlOffset = (B1 * cs + B2 * sn) * (curlAmp * env);
-  let curlDeriv = (-B1 * sn + B2 * cs) * (curlAmp * env * curlFreq);
-
-  let p = baseP + curlOffset;
-  let T = normalize(tanRaw + curlDeriv + vec3f(0.0, 0.0001, 0.0));
-
-  let V = normalize(U.camPos.xyz - p);
-  let ribbonRight = normalize(cross(T, V) + vec3f(0.0001, 0.0, 0.0));
-
-  let radius = st.p3.w * pow(max(1.0 - t * 0.88, 0.06), mix(0.65, 1.15, st.p1.w));
-  let wp = p + ribbonRight * (side * radius);
-
-  var out: FurOut;
-  out.clipPos = U.viewProj * vec4f(wp, 1.0);
-  out.worldPos = wp;
-  out.tangent = T;
-  out.bodyNorm = st.rootNorm.xyz;
-  out.color = st.color.rgb;
-  out.strandMeta = vec4f(t, st.p0.w, side, st.p2.w);
-  return out;
-}
-
-fn kajiyaSpec(T: vec3f, V: vec3f, L: vec3f, shift: f32, power: f32) -> f32 {
-  let H = normalize(V + L);
-  let dotTH = clamp(dot(T, H) + shift, -0.999, 0.999);
-  let sinTH = sqrt(max(0.0, 1.0 - dotTH * dotTH));
-  let dirAtten = smoothstep(-0.6, 0.2, dot(T, H));
-  return dirAtten * pow(sinTH, power);
-}
-
-@fragment
-fn fragFur(in: FurOut) -> @location(0) vec4f {
-  let T = normalize(in.tangent);
-  let N = normalize(in.bodyNorm);
-  let V = normalize(U.camPos.xyz - in.worldPos);
-  let Lkey = normalize(KEY_DIR);
-  let Lrim = normalize(RIM_DIR);
-  let Lfill = normalize(FILL_DIR);
-
-  let t = in.strandMeta.x;
-  let wet = in.strandMeta.y;
-  let across = abs(in.strandMeta.z);
-  let shed = in.strandMeta.w;
-
-  let macroKey = clamp(dot(N, Lkey) * 0.62 + 0.38, 0.12, 1.0);
-  let macroRim = clamp(dot(N, Lrim) * 0.6 + 0.4, 0.0, 1.0);
-  let fresnelSilhouette = pow(1.0 - max(dot(N, V), 0.0), 2.5);
-
-  // Root-to-tip shading: rich depth at roots, plush fluffy tips when dry, deep glossy ringlets when soaked
-  let rootAO = mix(0.30, 1.0, smoothstep(0.0, 0.55, t));
-  let dryTip = mix(in.color, min(in.color * 1.08 + vec3f(0.02), vec3f(0.94)), smoothstep(0.58, 1.0, t) * (1.0 - wet));
-  let albedo = dryTip * mix(0.84, 0.23, wet) * rootAO;
-
-  let sinTLKey = sqrt(max(0.0, 1.0 - dot(T, Lkey) * dot(T, Lkey)));
-  let sinTLFill = sqrt(max(0.0, 1.0 - dot(T, Lfill) * dot(T, Lfill)));
-
-  let rPow = mix(42.0, 150.0, wet);
-  let specRKey = kajiyaSpec(T, V, Lkey, -0.07, rPow) * macroKey * mix(0.14, 0.78, wet);
-  let specRRim = kajiyaSpec(T, V, Lrim, -0.05, rPow * 0.9) * fresnelSilhouette * mix(0.20, 0.85, wet);
-
-  // Warm soft internal bounce in dry doodle curls
-  let specTRT = kajiyaSpec(T, V, Lkey, 0.10, 14.0) * macroKey * mix(0.30, 0.06, wet);
-
-  let tipTrans = smoothstep(0.32, 1.0, t);
-  let ttRim = fresnelSilhouette * (0.28 + 0.72 * macroRim) * tipTrans * mix(0.82, 0.40, wet);
-  let beadGlint = smoothstep(0.66, 0.98, t) * (wet * 0.35 + shed * 0.78) * fresnelSilhouette * macroKey;
-
-  let cylShade = mix(1.0, 0.72, across * across);
-
-  var col = albedo * (
-    KEY_COL * sinTLKey * macroKey * 0.82 +
-    FILL_COL * sinTLFill * 0.82 +
-    vec3f(0.032, 0.042, 0.056)
+  let puff = 1.0 - wet;
+  g.normal = vec4f(n, wet);
+  g.tune = vec4f(
+    L.curl * (0.55 + 0.52 * puff + 0.30 * loft) * (1.0 - 0.45 * wet * long),
+    mix(0.42 + 0.22 * smoothstep(0.0, 0.1, L.tail), 0.20 + 0.20 * smoothstep(0.0, 0.1, L.tail), f.x * step(0.001, wet)),
+    mix(1.10, 0.86, wet),
+    lag,
   );
-  col += KEY_COL * specRKey + (KEY_COL * albedo) * specTRT;
-  col += RIM_COL * (specRRim * 0.62 + ttRim * mix(albedo * 0.85 + vec3f(0.12), vec3f(0.64, 0.80, 0.98), 0.48));
-  col += vec3f(0.84, 0.94, 1.0) * beadGlint * 0.55;
-  col *= cylShade;
-
-  return vec4f(linearToSrgb(acesToneMap(col)), 1.0);
+  guidesOut[id.x] = g;
 }
 
-// ============================================================================
-// RENDER PASS 4: Luminous Backlit Centrifugal Water Streaks, Mist & Rain
-// ============================================================================
+@compute @workgroup_size(64)
+fn growStrands(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  let strand = id.x + id.y * groups.x * 64u;
+  if (strand >= LOCKS * u32(F.children)) { return; }
+  let lock = strand % LOCKS;
+  let g = guides[lock];
+  let L = locks[lock];
+  let n = g.normal.xyz;
+  let wet = g.normal.w;
+  let chord = g.p[7].xyz - g.p[0].xyz;
+  var side = cross(n, chord + n * 1e-4);
+  side /= max(length(side), 1e-7);
+
+  let h0 = hashU(strand * 5u);
+  let h1 = hashU(strand * 5u + 1u);
+  let h2 = hashU(strand * 5u + 2u);
+  let h3 = hashU(strand * 5u + 3u);
+  let h4 = hashU(strand * 5u + 4u);
+  let rr = sqrt(h0) * L.radius * g.tune.z;
+  let disc = vec2f(cos(h1 * TAU), sin(h1 * TAU)) * rr;
+  let fly = pow(h2, 7.0) * (1.0 - 0.85 * wet);
+  let tuft = mix(1.0, 0.55 + 0.9 * h1, 0.5 * wet);
+  let reach = mix(mix(0.70, 0.56, wet), 1.07, h3);
+  let phase = L.phase + (h4 + h0 - 1.0) * 1.15 * (1.0 - 0.6 * wet);
+  let turns = TAU * L.span / max(L.wave, 0.008) * mix(1.0, 0.82, wet);
+
+  for (var j = 0u; j < POINTS; j++) {
+    let s = f32(j) / f32(POINTS - 1u);
+    let x = s * reach * 7.0;
+    let i = min(u32(x), 6u);
+    let f = x - f32(i);
+    let b = g.p[i].xyz;
+    let c = g.p[i + 1u].xyz;
+    let a = select(g.p[max(i, 1u) - 1u].xyz, 2.0 * b - c, i == 0u);
+    let d = select(g.p[min(i + 2u, 7u)].xyz, 2.0 * c - b, i == 6u);
+    let p = 0.5 * (2.0 * b + (c - a) * f + (2.0 * a - 5.0 * b + 4.0 * c - d) * f * f + (3.0 * b - a - 3.0 * c + d) * f * f * f);
+    var t = (c - a) + 2.0 * (2.0 * a - 5.0 * b + 4.0 * c - d) * f + 3.0 * (3.0 * b - a - 3.0 * c + d) * f * f;
+    t /= max(length(t), 1e-7);
+    var bi = side - t * dot(t, side);
+    bi /= max(length(bi), 1e-7);
+    let no = cross(t, bi);
+    let spread = 1.0 + (g.tune.y - 1.0) * pow(s, 0.8) + 1.6 * fly * s * s;
+    let amp = g.tune.x * smoothstep(0.0, 0.4, s) * (1.0 - 0.5 * fly) * tuft;
+    let ph = phase + turns * s * reach;
+    let o = disc * spread + amp * vec2f(cos(ph), sin(ph));
+    var q = p + bi * o.x + no * o.y;
+    q.y = max(q.y, 0.0015);
+    let bulge = normalize(n + (bi * o.x + no * o.y) / (L.radius + L.curl) * 0.75);
+    ptsOut[strand * POINTS + j] = vec4f(q, bitcast<f32>(pack4x8snorm(vec4f(bulge, 0.0))));
+  }
+}
+
+fn litDepth(map: texture_depth_2d, m: mat4x4f, p: vec3f, density: f32) -> f32 {
+  let c = m * vec4f(p, 1.0);
+  let uv = vec2f(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * SHADOW_SIZE - 0.5;
+  let i = vec2i(floor(uv));
+  let f = fract(uv);
+  let hi = vec2i(i32(SHADOW_SIZE) - 1);
+  var t: array<f32, 4>;
+  for (var k = 0; k < 4; k++) {
+    let z = textureLoad(map, clamp(i + vec2i(k & 1, k >> 1), vec2i(0), hi), 0);
+    t[k] = exp(-max((c.z - z) * SHADOW_RANGE - 0.0022, 0.0) * density);
+  }
+  return mix(mix(t[0], t[1], f.x), mix(t[2], t[3], f.x), f.y);
+}
+
+fn softLit(map: texture_depth_2d, m: mat4x4f, p: vec3f, density: f32, spread: f32) -> f32 {
+  let s = spread / SHADOW_SPAN * 2.0;
+  var sum = 0.0;
+  for (var k = 0; k < 6; k++) {
+    let a = f32(k) * 2.399963 + p.x * 900.0;
+    let r = sqrt((f32(k) + 0.5) / 6.0) * s;
+    var q = m;
+    q[3] += vec4f(cos(a) * r, sin(a) * r, 0.0, 0.0);
+    sum += litDepth(map, q, p, density);
+  }
+  return sum / 6.0;
+}
+
+@compute @workgroup_size(64)
+fn shadeStrands(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) groups: vec3u) {
+  let strand = id.x + id.y * groups.x * 64u;
+  if (strand >= LOCKS * u32(F.children)) { return; }
+  let lock = strand % LOCKS;
+  let L = locks[lock];
+  let wet = guides[lock].normal.w;
+  let base = strand * POINTS;
+  let vary = mix(0.74, 1.24, hashU(strand + 77u));
+  var albedo = L.color * vary;
+  let luma = dot(albedo, vec3f(0.3, 0.6, 0.1));
+  let soaked = pow(max(albedo, vec3f(0.0)), vec3f(1.28)) * 0.37;
+  albedo = mix(albedo, soaked, wet);
+
+  // One key-shadow lookup per point, jittered per strand, reads as a soft penumbra across the coat.
+  let jitterA = hashU(strand + 191u) * TAU;
+  let jitterR = sqrt(hashU(strand + 389u)) * 0.020 / SHADOW_SPAN * 2.0;
+  var keyProj = F.keyProj;
+  keyProj[3] += vec4f(cos(jitterA) * jitterR, sin(jitterA) * jitterR, 0.0, 0.0);
+  for (var j = 0u; j < POINTS; j++) {
+    let s = f32(j) / f32(POINTS - 1u);
+    let here = ptsOut[base + j];
+    let p = here.xyz;
+    let a = ptsOut[base + max(j, 1u) - 1u].xyz;
+    let b = ptsOut[base + min(j + 1u, POINTS - 1u)].xyz;
+    let T = normalize(b - a + vec3f(0.0, 1e-7, 0.0));
+    let N = normalize(unpack4x8snorm(bitcast<u32>(here.w)).xyz);
+    let V = normalize(F.eye - p);
+    let depthInCoat = mix(0.22, 1.0, pow(s, 0.75));
+    let ao = L.ao * depthInCoat;
+
+    let sun = litDepth(sunMap, F.sunProj, p, 85.0);
+    let key = litDepth(keyMap, keyProj, p, 62.0);
+
+    var c = vec3f(0.0);
+    for (var l = 0; l < 2; l++) {
+      let isSun = l == 0;
+      let D = select(KEY_DIR, SUN_DIR, isSun);
+      let E = select(KEY_RGB * key, SUN_RGB * sun, isSun);
+      let tl = dot(T, D);
+      let sinTL = sqrt(max(1.0 - tl * tl, 0.0));
+      let wrap = clamp((dot(N, D) + 0.42) / 1.42, 0.0, 1.0);
+      let diffuse = albedo * (sinTL * 0.35 + 0.65) * wrap * 0.62;
+      let H = normalize(D + V);
+      let shift = mix(0.075, 0.045, wet);
+      let t1 = normalize(T - N * shift);
+      let t2 = normalize(T + N * shift * 1.6);
+      let h1 = dot(t1, H);
+      let h2 = dot(t2, H);
+      let s1 = pow(sqrt(max(1.0 - h1 * h1, 0.0)), mix(58.0, 190.0, wet));
+      let s2 = pow(sqrt(max(1.0 - h2 * h2, 0.0)), mix(16.0, 42.0, wet));
+      let face = smoothstep(-0.25, 0.45, dot(N, D));
+      let R = (mix(0.050, 0.20, wet) * s1 + albedo * mix(0.26, 0.46, wet) * s2) * face;
+      let through = pow(max(dot(-V, D), 0.0), 5.0);
+      let rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
+      let TT = (sqrt(albedo) * 0.55 + 0.05) * (0.14 + 1.15 * through) * (0.25 + rim) * mix(1.0, 0.55, wet);
+      c += E * (diffuse + R + TT * select(0.10, 1.0, isSun)) * depthInCoat;
+    }
+    let skyW = 0.5 + 0.5 * N.y;
+    c += albedo * mix(BOUNCE_RGB, SKY_RGB, skyW) * ao * 0.92;
+    c += vec3f(0.55, 0.66, 0.80) * wet * 0.060 * ao * pow(1.0 - abs(dot(T, V)), 2.0) * skyW;
+    c *= mix(0.9, 1.12, smoothstep(0.3, 1.0, s) * (1.0 - wet)) * mix(1.0, 0.94, luma);
+    ptsOut[base + j] = vec4f(p, bitcast<f32>(pack4x8unorm(vec4f(sqrt(clamp(c / TONE_RANGE, vec3f(0.0), vec3f(1.0))), 1.0))));
+  }
+}
+
+struct HairOut {
+  @builtin(position) clip: vec4f,
+  @location(0) color: vec3f,
+  @location(1) alpha: f32,
+}
+
+fn ribbon(vi: u32, strand: u32, m: mat4x4f, eye: vec3f, widen: f32, pixel: f32) -> HairOut {
+  let j = vi / 2u;
+  let base = strand * POINTS;
+  let here = pts[base + j];
+  let a = pts[base + max(j, 1u) - 1u].xyz;
+  let b = pts[base + min(j + 1u, POINTS - 1u)].xyz;
+  let s = f32(j) / f32(POINTS - 1u);
+  let view = here.xyz - eye;
+  let dist = length(view);
+  let across = normalize(cross(b - a + vec3f(0.0, 0.0, 1e-7), view));
+  let wet = guides[strand % LOCKS].normal.w;
+  let want = 0.00034 * widen * mix(1.0, 1.25, wet) * (1.0 - 0.80 * s * s);
+  let least = pixel * dist * 0.27;
+  let w = max(want, least);
+  var o: HairOut;
+  o.clip = m * vec4f(here.xyz + across * (f32(vi & 1u) * 2.0 - 1.0) * w, 1.0);
+  let q = unpack4x8unorm(bitcast<u32>(here.w)).rgb;
+  o.color = q * q * TONE_RANGE;
+  o.alpha = 1.0;
+  return o;
+}
+
+@vertex fn hairVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) k: u32) -> HairOut {
+  return ribbon(vi, k, F.viewProj, F.eye, sqrt(CHILDREN / F.children), F.pixel);
+}
+@fragment fn hairFrag(v: HairOut) -> @location(0) vec4f { return vec4f(v.color, v.alpha); }
+
+@vertex fn hairMirrorVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) k: u32) -> HairOut {
+  return ribbon(vi, k, F.mirrorProj, vec3f(F.eye.x, -F.eye.y, F.eye.z), 3.4, F.pixel * 2.0);
+}
+@fragment fn hairMirrorFrag(v: HairOut) -> @location(0) vec4f { return vec4f(v.color, 1.0); }
+
+fn hairShadow(vi: u32, strand: u32, m: mat4x4f, dir: vec3f) -> vec4f {
+  let j = vi / 2u;
+  let base = strand * POINTS;
+  let here = pts[base + j].xyz;
+  let a = pts[base + max(j, 1u) - 1u].xyz;
+  let b = pts[base + min(j + 1u, POINTS - 1u)].xyz;
+  let s = f32(j) / f32(POINTS - 1u);
+  let across = normalize(cross(b - a + vec3f(0.0, 0.0, 1e-7), dir));
+  return m * vec4f(here + across * (f32(vi & 1u) * 2.0 - 1.0) * 0.00105 * (1.0 - 0.6 * s), 1.0);
+}
+@vertex fn hairSunVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) k: u32) -> @builtin(position) vec4f {
+  return hairShadow(vi, k, F.sunProj, SUN_DIR);
+}
+@vertex fn hairKeyVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) k: u32) -> @builtin(position) vec4f {
+  return hairShadow(vi, k, F.keyProj, KEY_DIR);
+}
+
+// ---------------------------------------------------------------- meshes
+
+struct MeshIn {
+  @location(0) q: vec4f,
+  @location(1) n: vec4f,
+  @location(2) uv: vec2f,
+  @location(3) w: vec4f,
+  @location(4) s: vec4f,
+}
+struct MeshOut {
+  @builtin(position) clip: vec4f,
+  @location(0) world: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) rest: vec3f,
+  @location(4) restNormal: vec3f,
+  @location(5) u: f32,
+  @location(6) shell: f32,
+}
+
+fn meshRig(v: MeshIn) -> Rig {
+  let e = v.w.z * 2.0 - 1.0;
+  return Rig(v.s.x, v.w.x, v.w.y, select(e, 0.0, abs(e) < 0.006), v.w.w);
+}
+
+fn meshAt(v: MeshIn, lift: f32) -> MeshOut {
+  let rest = MESH_LO + v.q.xyz * (MESH_HI - MESH_LO) + v.n.xyz * lift;
+  let r = meshRig(v);
+  var o: MeshOut;
+  o.world = pose(rest, r);
+  o.normal = poseDir(rest, v.n.xyz, r);
+  o.uv = v.uv;
+  o.rest = rest;
+  o.restNormal = v.n.xyz;
+  o.u = v.s.x;
+  return o;
+}
+
+@vertex fn meshVert(v: MeshIn) -> MeshOut {
+  var o = meshAt(v, 0.0);
+  o.clip = F.viewProj * vec4f(o.world, 1.0);
+  return o;
+}
+@vertex fn meshMirrorVert(v: MeshIn) -> MeshOut {
+  var o = meshAt(v, 0.0);
+  o.clip = F.mirrorProj * vec4f(o.world, 1.0);
+  return o;
+}
+@vertex fn meshSunVert(v: MeshIn) -> @builtin(position) vec4f { return F.sunProj * vec4f(meshAt(v, 0.0).world, 1.0); }
+@vertex fn meshKeyVert(v: MeshIn) -> @builtin(position) vec4f { return F.keyProj * vec4f(meshAt(v, 0.0).world, 1.0); }
+
+@vertex fn shellVert(v: MeshIn, @builtin(instance_index) k: u32) -> MeshOut {
+  let s = (f32(k) + 1.0) / F.shells;
+  let wet = wetAt(v.s.x);
+  let rest = MESH_LO + v.q.xyz * (MESH_HI - MESH_LO);
+  let eyeGap = min(length(vec3f(abs(rest.x), rest.yz) - EYE_POS) - 0.020, length(rest - NOSE_POS) - 0.030);
+  let depth = mix(0.0100, 0.0036, wet) * smoothstep(0.0, 0.030, eyeGap) * smoothstep(0.0, 0.05, rest.y);
+  var o = meshAt(v, s * depth);
+  o.shell = select(s, 2.0, depth < 0.0008);
+  o.clip = F.viewProj * vec4f(o.world, 1.0);
+  return o;
+}
+
+fn envAt(d: vec3f, lod: f32) -> vec3f {
+  let uv = vec2f(atan2(d.x, d.z) / TAU + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI);
+  let c = textureSampleLevel(garden, tile, uv, lod).rgb;
+  return c * c * c * GARDEN_RANGE;
+}
+
+// Cubic B-spline lookup: the defocused panorama is stored small and lossless.
+fn gardenSmooth(d: vec3f) -> vec3f {
+  let size = vec2f(textureDimensions(garden));
+  let uv = vec2f(atan2(d.x, d.z) / TAU + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI) * size - 0.5;
+  let i = floor(uv);
+  let f = uv - i;
+  let w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+  let w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+  let w3 = f * f * f / 6.0;
+  let w2 = 1.0 - w0 - w1 - w3;
+  let g0 = w0 + w1;
+  let g1 = w2 + w3;
+  let a = (i - 0.5 + w1 / g0) / size;
+  let b = (i + 1.5 + w3 / g1) / size;
+  let c = (textureSampleLevel(garden, tile, a, 0.0).rgb * g0.x + textureSampleLevel(garden, tile, vec2f(b.x, a.y), 0.0).rgb * g1.x) * g0.y
+        + (textureSampleLevel(garden, tile, vec2f(a.x, b.y), 0.0).rgb * g0.x + textureSampleLevel(garden, tile, b, 0.0).rgb * g1.x) * g1.y;
+  return c * c * c * GARDEN_RANGE;
+}
+
+fn gardenView(eye: vec3f, d: vec3f) -> vec3f {
+  let o = eye - vec3f(0.0, 0.62, 0.0);
+  let b = dot(o, d);
+  let t = -b + sqrt(max(b * b - dot(o, o) + 49.0, 0.0));
+  return gardenSmooth(normalize(o + d * t)) * 1.55;
+}
+
+fn undercoat(v: MeshOut, depthShade: f32) -> vec3f {
+  let wet = wetAt(v.u);
+  var a = pow(textureSampleLevel(coat, smooth_, v.uv, 0.0).rgb, vec3f(2.2));
+  a = mix(a, pow(a, vec3f(1.25)) * 0.45, wet);
+  let ao = textureSampleLevel(flowAo, smooth_, v.uv, 0.0).b;
+  let innerEar = (1.0 - smoothstep(0.003, 0.006, abs(v.u - 0.1804))) * smoothstep(0.1, 0.5, -v.restNormal.x * sign(v.rest.x));
+  a *= mix(vec3f(1.0), vec3f(0.20, 0.155, 0.15), innerEar);
+  let n = normalize(v.normal);
+  let sun = litDepth(sunMap, F.sunProj, v.world + n * 0.003, 85.0);
+  let key = litDepth(keyMap, F.keyProj, v.world + n * 0.003, 62.0);
+  let w1 = clamp((dot(n, SUN_DIR) + 0.35) / 1.35, 0.0, 1.0);
+  let w2 = clamp((dot(n, KEY_DIR) + 0.35) / 1.35, 0.0, 1.0);
+  return a * (SUN_RGB * sun * w1 * 0.5 + KEY_RGB * key * w2 * 0.6 + mix(BOUNCE_RGB, SKY_RGB, 0.5 + 0.5 * n.y) * ao) * depthShade;
+}
+
+@fragment fn skinFrag(v: MeshOut) -> @location(0) vec4f {
+  return vec4f(undercoat(v, mix(0.62, 0.42, wetAt(v.u))), 1.0);
+}
+@fragment fn skinMirrorFrag(v: MeshOut) -> @location(0) vec4f {
+  return vec4f(undercoat(v, 0.5), 1.0);
+}
+
+@fragment fn shellFrag(v: MeshOut) -> @location(0) vec4f {
+  let comb = textureSampleLevel(flowAo, smooth_, v.uv, 0.0).rg * 2.0 - 1.0;
+  var dir = vec3f(comb.x, 1.0 - abs(comb.x) - abs(comb.y), comb.y);
+  if (dir.y < 0.0) { dir = vec3f((1.0 - abs(comb.y)) * sign(comb.x), dir.y, (1.0 - abs(comb.x)) * sign(comb.y)); }
+  let q = v.rest - normalize(dir) * v.shell * 0.006;
+  let n = noise3(q * 950.0) * 0.6 + noise3(q * 420.0) * 0.4;
+  let facing = abs(dot(normalize(v.normal), normalize(F.eye - v.world)));
+  let keep = smoothstep(0.0, 0.10, n - v.shell * 0.60 - 0.10 * (1.0 - smoothstep(0.1, 0.5, facing)));
+  if (keep < 0.35 || v.shell > 1.5) { discard; }
+  return vec4f(undercoat(v, mix(0.62, 1.0, v.shell)), 1.0);
+}
+
+fn ggx(nh: f32, rough: f32) -> f32 {
+  let a = rough * rough;
+  let d = nh * nh * (a * a - 1.0) + 1.0;
+  return a * a / (PI * d * d);
+}
+
+fn gloss(n: vec3f, v: vec3f, rough: f32, f0: f32, sun: f32, key: f32, ao: f32) -> vec3f {
+  let nv = max(dot(n, v), 0.02);
+  let fres = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+  var c = envAt(reflect(-v, n), rough * 6.0) * fres * ao * 1.5;
+  let h1 = normalize(v + SUN_DIR);
+  let h2 = normalize(v + KEY_DIR);
+  c += SUN_RGB * sun * max(dot(n, SUN_DIR), 0.0) * ggx(max(dot(n, h1), 0.0), rough) * f0 * 0.8;
+  c += KEY_RGB * key * max(dot(n, KEY_DIR), 0.0) * ggx(max(dot(n, h2), 0.0), max(rough, 0.20)) * f0;
+  return c;
+}
+
+@fragment fn noseFrag(v: MeshOut) -> @location(0) vec4f {
+  let q = (v.rest - NOSE_POS) * 820.0;
+  let i = floor(q);
+  var d1 = 9.0;
+  var toward = vec3f(0.0);
+  for (var a = -1; a <= 1; a++) { for (var b = -1; b <= 1; b++) { for (var c = -1; c <= 1; c++) {
+    let cell = i + vec3f(f32(a), f32(b), f32(c));
+    let o = cell + vec3f(hash3(cell), hash3(cell + 7.3), hash3(cell + 19.1)) - q;
+    let d = dot(o, o);
+    if (d < d1) { d1 = d; toward = o; }
+  } } }
+  let bump = toward * 0.20;
+  let n = normalize(normalize(v.normal) + bump);
+  let view = normalize(F.eye - v.world);
+  let sun = litDepth(sunMap, F.sunProj, v.world + n * 0.004, 60.0);
+  let key = litDepth(keyMap, F.keyProj, v.world + n * 0.004, 60.0);
+  let local = (v.rest - NOSE_POS) / NOSE_SIZE;
+  let hole = length((vec2f(abs(local.x), local.y) - vec2f(0.0098, -0.0020)) / vec2f(0.0048, 0.0052));
+  let slit = length((vec2f(abs(local.x), local.y) - vec2f(0.0160, -0.0052)) / vec2f(0.0052, 0.0022));
+  let inside = (1.0 - smoothstep(0.75, 1.25, min(hole, slit))) * smoothstep(0.016, 0.010, local.z);
+  let groove = exp(-pow(local.x / 0.0011, 2.0)) * smoothstep(0.001, -0.002, local.y);
+  let ao = (1.0 - 0.94 * inside) * (1.0 - 0.6 * groove) * mix(0.55, 1.0, smoothstep(0.0, 0.5, d1)) ;
+  let tint = mix(vec3f(0.014, 0.0115, 0.012), vec3f(0.030, 0.022, 0.021), noise3(q * 0.11));
+  let w2 = clamp((dot(n, KEY_DIR) + 0.2) / 1.2, 0.0, 1.0);
+  var c = tint * (KEY_RGB * key * w2 + SKY_RGB * (0.5 + 0.5 * n.y) + SUN_RGB * sun * max(dot(n, SUN_DIR), 0.0)) * ao;
+  c += gloss(n, view, mix(0.40, 0.27, F.wet), 0.045, sun, key, ao) * ao;
+  return vec4f(c, 1.0);
+}
+
+@fragment fn clothFrag(v: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let wet = wetAt(0.36) * 0.85;
+  let a = (v.uv.x + v.uv.y) * 0.70711;
+  let b = (v.uv.x - v.uv.y) * 0.70711;
+  let twill = 0.5 + 0.5 * sin((a * 1.0 + b * 1.0) * 5200.0);
+  let fade = clamp(1.0 - fwidth(v.uv.y) * 900.0, 0.0, 1.0);
+  let weave = mix(0.5, twill, fade);
+  let c1 = plaidBand(a);
+  let c2 = plaidBand(b);
+  var base = mix(c1, c2, 0.5 + 0.22 * (weave - 0.5)) * mix(0.90, 1.06, weave);
+  let hem = smoothstep(0.0030, 0.0022, abs(v.uv.y - 0.012)) * step(v.uv.y, 0.02);
+  base *= 1.0 - 0.18 * hem;
+  base = mix(base, pow(base, vec3f(1.2)) * 0.5, wet);
+  let fuzz = noise3(v.rest * 1800.0);
+  var n = normalize(v.normal) * select(-1.0, 1.0, front);
+  n = normalize(n + 0.10 * (vec3f(fuzz, noise3(v.rest * 1700.0 + 9.0), noise3(v.rest * 1900.0 + 5.0)) - 0.5));
+  let view = normalize(F.eye - v.world);
+  if (dot(n, view) < 0.0) { n = -n; }
+  let sun = litDepth(sunMap, F.sunProj, v.world + n * 0.003, 90.0);
+  let key = softLit(keyMap, F.keyProj, v.world + n * 0.003, 80.0, 0.016);
+  let w1 = clamp((dot(n, SUN_DIR) + 0.15) / 1.15, 0.0, 1.0);
+  let w2 = clamp((dot(n, KEY_DIR) + 0.15) / 1.15, 0.0, 1.0);
+  let ao = smoothstep(0.50, 0.64, v.rest.y) * -0.45 + 1.0;
+  let sheen = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.16;
+  var c = (base + sheen * (1.0 - wet)) * (SUN_RGB * sun * w1 * 0.5 + KEY_RGB * key * w2 * 0.62 + mix(BOUNCE_RGB, SKY_RGB, 0.5 + 0.5 * n.y) * ao * 0.8);
+  c += gloss(n, view, 0.45, 0.035 * wet, sun, key, ao) * wet;
+  return vec4f(c, 1.0);
+}
+
+fn plaidBand(x: f32) -> vec3f {
+  let t = fract(x / 0.052);
+  let w = max(fwidth(x / 0.052), 0.006);
+  var c = vec3f(0.122, 0.019, 0.027);
+  c = mix(c, vec3f(0.45, 0.098, 0.036), bandMask(t, 0.30, 0.56, w));
+  c = mix(c, vec3f(0.78, 0.60, 0.34), bandMask(t, 0.56, 0.66, w));
+  c = mix(c, vec3f(0.034, 0.076, 0.215), bandMask(t, 0.70, 0.82, w));
+  c = mix(c, vec3f(0.78, 0.60, 0.34), bandMask(t, 0.90, 0.925, w));
+  c = mix(c, vec3f(0.034, 0.076, 0.215), bandMask(t, 0.14, 0.165, w));
+  return c;
+}
+fn bandMask(t: f32, a: f32, b: f32, w: f32) -> f32 {
+  return smoothstep(a - w, a + w, t) * (1.0 - smoothstep(b - w, b + w, t));
+}
+
+@fragment fn eyeFrag(v: MeshOut) -> @location(0) vec4f {
+  let side = sign(v.rest.x);
+  let fwd = normalize(vec3f(EYE_FWD.x * side, EYE_FWD.yz));
+  let n = normalize(v.normal);
+  let view = normalize(F.eye - v.world);
+  let r = Rig(0.10, 1.0, 1.0, 0.0, 0.0);
+  let center = vec3f(EYE_POS.x * side, EYE_POS.yz);
+  let axis = poseDir(center, fwd, r);
+  let bent = refract(-view, n, 1.0 / 1.336);
+  let rel = n * EYE_SIZE;
+  let plane = EYE_SIZE * 0.80;
+  let t = (plane - dot(rel, axis)) / min(dot(bent, axis), -0.15);
+  let hit = rel + bent * clamp(t, 0.0, EYE_SIZE) ;
+  let flat_ = hit - axis * dot(hit, axis);
+  let rad = length(flat_) / EYE_SIZE;
+  let upAxis = poseDir(center, vec3f(0.0, 1.0, 0.0), r);
+  let az = atan2(dot(flat_, upAxis), dot(flat_, cross(upAxis, axis)));
+  let fiber = noise3(vec3f(cos(az) * 11.0, sin(az) * 11.0, rad * 5.0)) * 0.6 + noise3(vec3f(cos(az) * 27.0, sin(az) * 27.0, rad * 7.0)) * 0.4;
+  let amber = mix(vec3f(0.050, 0.016, 0.006), vec3f(0.215, 0.078, 0.024), fiber);
+  let hazel = mix(vec3f(0.060, 0.050, 0.026), vec3f(0.225, 0.196, 0.112), fiber);
+  var iris = select(amber, hazel, side > 0.0);
+  let pupil = 0.40;
+  let edge = 0.80;
+  iris *= mix(1.35, 0.75, smoothstep(pupil, edge, rad));
+  iris *= 1.0 - 0.86 * smoothstep(edge - 0.15, edge, rad);
+  iris *= smoothstep(pupil - 0.02, pupil + 0.03, rad);
+  let sclera = vec3f(0.24, 0.17, 0.145);
+  let base = mix(iris, sclera, smoothstep(edge, edge + 0.05, rad));
+  let lid = clamp(dot(n, upAxis), -1.0, 1.0);
+  let shade = 1.0 - 0.72 * smoothstep(0.10, 0.52, lid) - 0.3 * smoothstep(0.35, 0.65, -lid);
+  let key = litDepth(keyMap, F.keyProj, v.world + axis * 0.012, 40.0);
+  var c = base * (KEY_RGB * (0.30 + 0.70 * key) * max(dot(axis, KEY_DIR) * 0.6 + 0.4, 0.0) + SKY_RGB * 0.9) * shade;
+  let refl = reflect(-view, n);
+  let fres = 0.03 + 0.97 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
+  c += envAt(refl, 2.0) * min(fres, 0.4) * 1.3 * shade;
+  let pane = smoothstep(0.945, 0.965, dot(refl, KEY_DIR));
+  c += vec3f(1.0, 0.99, 0.97) * pane * 2.6 * max(key, 0.45);
+  return vec4f(c, 1.0);
+}
+
+@vertex fn lidVert(v: MeshIn, @builtin(instance_index) k: u32) -> MeshOut {
+  let rest = MESH_LO + v.q.xyz * (MESH_HI - MESH_LO);
+  let side = sign(rest.x);
+  let c = vec3f(EYE_POS.x * side, EYE_POS.yz);
+  let fwd = normalize(vec3f(EYE_FWD.x * side, EYE_FWD.yz));
+  let hinge = normalize(cross(vec3f(0.0, 1.0, 0.0), fwd));
+  let upper = k == 0u;
+  let open = select(3.80, -0.53, upper);
+  let shut = select(3.50, 0.20, upper);
+  let a = mix(open, shut, F.blink);
+  let q = rest - c;
+  let s = sin(a);
+  let w = cos(a);
+  let m = q * w + cross(hinge, q) * s + hinge * dot(hinge, q) * (1.0 - w);
+  let n = normalize(m);
+  let r = Rig(0.10, 1.0, 1.0, 0.0, 0.0);
+  var o: MeshOut;
+  o.world = pose(c + m, r);
+  o.normal = poseDir(c + m, n, r);
+  o.rest = c + m;
+  o.uv = v.uv;
+  o.clip = F.viewProj * vec4f(o.world, 1.0);
+  return o;
+}
+@fragment fn lidFrag(v: MeshOut) -> @location(0) vec4f {
+  let n = normalize(v.normal);
+  let view = normalize(F.eye - v.world);
+  let wrinkle = 0.75 + 0.5 * noise3(v.rest * vec3f(500.0, 2600.0, 500.0));
+  let w2 = clamp((dot(n, KEY_DIR) + 0.3) / 1.3, 0.0, 1.0);
+  var c = vec3f(0.0085, 0.0070, 0.0070) * wrinkle * (KEY_RGB * w2 * 0.8 + SKY_RGB);
+  c += KEY_RGB * ggx(max(dot(n, normalize(view + KEY_DIR)), 0.0), 0.45) * 0.006;
+  return vec4f(c, 1.0);
+}
+
+// ---------------------------------------------------------------- terrace
+
+struct ScreenOut { @builtin(position) clip: vec4f, @location(0) ndc: vec2f }
+@vertex fn screenVert(@builtin(vertex_index) i: u32) -> ScreenOut {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  return ScreenOut(vec4f(p, 1.0, 1.0), p);
+}
+
+fn slateAt(p: vec2f, lod: f32) -> vec3f {
+  return textureSampleLevel(slate, tile, p / 1.8, lod).rgb;
+}
+
+fn ripples(p: vec2f) -> vec2f {
+  var g = vec2f(0.0);
+  for (var o = 0; o < 3; o++) {
+    let size = 0.16 + 0.05 * f32(o);
+    let q = p / size + f32(o) * 7.7;
+    let id = floor(q);
+    let seed = hash3(vec3f(id, f32(o)));
+    let age = fract(F.time * 1.15 + seed * 13.0);
+    let c = vec2f(hash3(vec3f(id, 3.0)), hash3(vec3f(id, 9.0))) * 0.5 + 0.25;
+    let d = fract(q) - c;
+    let r = length(d);
+    let ring = (r - age * 0.30) * 34.0;
+    g += d / max(r, 0.01) * sin(ring) * exp(-ring * ring * 0.16) * (1.0 - age) * step(hash3(vec3f(id, 21.0)), 0.75);
+  }
+  return g;
+}
+
+fn paw(p: vec2f, c: vec2f, r: f32) -> f32 {
+  let d = (p - c) / vec2f(0.8, 1.15);
+  return exp(-dot(d, d) / (r * r));
+}
+
+fn terrace(p: vec3f, view: vec3f, dist: f32, screen: vec2f) -> vec3f {
+  let xz = turn(p.xz, vec2f(0.0), 0.34);
+  let lod = clamp(log2(dist * F.pixel * 1024.0 / 1.8 / max(view.y, 0.06)), 0.0, 6.0);
+  let t = slateAt(xz, lod);
+  let e = 0.0022 * exp2(lod * 0.7);
+  let hx = slateAt(xz + vec2f(e, 0.0), lod).g - slateAt(xz - vec2f(e, 0.0), lod).g;
+  let hz = slateAt(xz + vec2f(0.0, e), lod).g - slateAt(xz - vec2f(0.0, e), lod).g;
+  let broad = noise3(vec3f(xz * 2.1, 4.0)) * 0.6 + noise3(vec3f(xz * 5.3, 1.0)) * 0.4;
+  let pool = smoothstep(0.02, -0.16, t.g - 0.62 + (broad - 0.50) * -0.85);
+  let film = mix(0.55, 1.0, pool);
+  let slope = turn(vec2f(hx, hz), vec2f(0.0), -0.34) * 0.0060 / e * (1.0 - 0.93 * pool);
+  let rip = ripples(p.xz) * F.rain * 0.085 * (0.25 + pool) * smoothstep(6.0, 2.0, dist);
+  let n = normalize(vec3f(-slope.x + rip.x, 1.0, -slope.y + rip.y));
+
+  let tone = mix(vec3f(0.026, 0.029, 0.034), vec3f(0.118, 0.120, 0.124), t.r);
+  let warm = mix(vec3f(1.0), vec3f(1.13, 1.0, 0.86), noise3(vec3f(floor(xz * 2.2), 2.0)));
+  let albedo = tone * warm * mix(0.80, 0.42, film);
+
+  var ao = 1.0;
+  for (var s = -1.0; s < 2.0; s += 2.0) {
+    ao *= 1.0 - 0.80 * paw(p.xz, vec2f(s * FRONT_PAW.x, FRONT_PAW.y), 0.062);
+    ao *= 1.0 - 0.80 * paw(p.xz, vec2f(s * HIND_PAW.x, HIND_PAW.y), 0.062);
+  }
+  let body = p.xz / vec2f(0.26, 0.52);
+  ao *= 1.0 - 0.50 * exp(-dot(body, body) * 1.1);
+
+  let sun = softLit(sunMap, F.sunProj, p + vec3f(0.0, 0.004, 0.0), 42.0, 0.022);
+  let key = softLit(keyMap, F.keyProj, p + vec3f(0.0, 0.004, 0.0), 16.0, 0.090);
+  var c = albedo * (SUN_RGB * sun * max(dot(n, SUN_DIR), 0.0) * 0.55 + KEY_RGB * key * max(dot(n, KEY_DIR), 0.0) * 0.55 + SKY_RGB * ao * 0.8);
+
+  let nv = max(dot(n, view), 0.03);
+  let fres = (0.028 + 0.972 * pow(1.0 - nv, 5.0)) * mix(0.62, 1.0, pool);
+  let rough = mix(0.34, 0.07, pool);
+  let refl = reflect(-view, n);
+  let env = envAt(normalize(vec3f(refl.x, abs(refl.y) + 0.01, refl.z)), 0.5 + rough * 8.0);
+  let wobble = n.xz * vec2f(0.20, 0.34);
+  var m = vec4f(0.0);
+  let blur = mix(0.016, 0.0035, pool);
+  for (var k = 0; k < 5; k++) {
+    let a = f32(k) * 2.399963 + hash3(vec3f(screen * 971.0, 1.0)) * TAU;
+    let o = vec2f(cos(a), sin(a) * 1.8) * sqrt((f32(k) + 0.5) / 5.0) * blur;
+    m += textureSampleLevel(mirror, smooth_, clamp(screen + wobble * vec2f(1.0, -1.0) * 0.35 + o, vec2f(0.0), vec2f(1.0)), 0.0);
+  }
+  m /= 5.0;
+  c += mix(env * ao, m.rgb, clamp(m.a, 0.0, 1.0)) * fres * 1.25;
+  let h = normalize(view + SUN_DIR);
+  c += SUN_RGB * sun * min(ggx(max(dot(n, h), 0.0), max(rough, 0.13)), 22.0) * fres * 0.20;
+  return c;
+}
+
+@fragment fn terraceFrag(v: ScreenOut) -> @location(0) vec4f {
+  let d = normalize(F.forward + F.right * v.ndc.x * F.tanHalf * F.aspect + F.up * v.ndc.y * F.tanHalf);
+  let far = gardenView(F.eye, d);
+  if (d.y > -0.004) { return vec4f(far, 1.0); }
+  let dist = -F.eye.y / d.y;
+  let p = F.eye + d * dist;
+  let r = length(p.xz);
+  let fade = smoothstep(1.7, 5.2, r);
+  if (fade >= 1.0) { return vec4f(far, 1.0); }
+  let screen = vec2f(v.ndc.x * 0.5 + 0.5, 0.5 - v.ndc.y * 0.5);
+  return vec4f(mix(terrace(p, -d, dist, screen), far, fade), 1.0);
+}
+
+// ---------------------------------------------------------------- water
+
+// drops[2k] = world position, radius;  drops[2k + 1] = screen-space smear in world units, opacity (negative = mist)
+@compute @workgroup_size(64)
+fn flingWater(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= DROPS) { return; }
+  let h0 = hashU(i * 9u + 3u);
+  let h1 = hashU(i * 9u + 4u);
+  let h2 = hashU(i * 9u + 5u);
+  let h3 = hashU(i * 9u + 6u);
+  let h4 = hashU(i * 9u + 7u);
+  let h5 = hashU(i * 9u + 8u);
+  var at = vec4f(0.0, -9.0, 0.0, 0.0);
+  var go = vec4f(0.0);
+  if (i < RAIN_DROPS) {
+    let fall = 5.4 + h3 * 1.2;
+    let top = 2.1;
+    let y = top - fract(h1 + F.time * fall / (top * 1.0)) * top;
+    let p = vec3f((h0 - 0.5) * 3.4, y, (h2 - 0.5) * 3.4);
+    let near = length(p.xz);
+    at = vec4f(p, 0.00042 + 0.0004 * h4);
+    go = vec4f(vec3f(0.07, -1.0, 0.03) * (0.030 + 0.016 * h3), F.rain * 0.30 * smoothstep(0.24, 0.40, near) * step(h5, F.rain));
+  } else {
+    let L = locks[u32(h0 * f32(LOCKS - 1u))];
+    let mist = i >= DROPS - MIST_DROPS;
+    let even = 0.06 + 0.76 * h1;
+    let born = even + 0.030 * sin(TAU * 9.2 * even + 1.0);
+    let age = F.cycle - (F.shakeStart + born * F.shakeSpan);
+    let life = select(0.10 + 0.30 * h2 * h2 + 0.16 * h2, 1.0 + 0.9 * h2, mist);
+    if (age > 0.0 && age < life) {
+      let wave = TAU * (4.60 * born - 0.82 * L.u);
+      let wetThen = smoothstep(-0.16, 0.16, L.u + 0.35 - 1.70 * born);
+      let shed = relicDogFur(vec4f(L.u, L.ang, born, wetThen)).w;
+      let fringe = max(abs(L.ear), L.tail);
+      let envThen = smoothstep(0.0, 0.12, born) * (1.0 - smoothstep(0.62, 1.0, born));
+      let amp = mix(0.36, 0.74, L.head) * envThen;
+      let hub = mix(vec2f(0.0, 0.44), vec2f(0.0, 0.66), L.head);
+      let start = vec3f(turn(L.root.xy, hub, amp * sin(wave)), L.root.z) + L.off[6].xyz * (0.5 + 0.5 * h5);
+      let arm = start.xy - hub;
+      let spin = amp * cos(wave) * TAU * 4.60 / F.shakeSpan;
+      let out = normalize(vec3f(arm, (h3 - 0.5) * 0.16 + L.normal.z * 0.12));
+      var v = vec3f(-arm.y, arm.x, 0.0) * spin * (1.7 + 1.5 * h4 + 1.1 * fringe);
+      v += out * (0.9 + 2.6 * h3) * envThen + vec3f(h4 - 0.5, h5 * 0.7, h2 - 0.5) * 0.55;
+      let drag = select(1.5, 3.2, mist);
+      let travel = (1.0 - exp(-drag * age)) / drag;
+      let p = start + v * travel + vec3f(0.0, select(-4.6, 0.10, mist) * age * age, 0.0);
+      let vel = v * exp(-drag * age) + vec3f(0.0, -9.2 * age, 0.0);
+      let fade = smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.62, 1.0, age / life));
+      let strength = smoothstep(0.06, 0.42, shed + 0.15 * fringe) * fade;
+      if (mist) {
+        at = vec4f(p, 0.040 + 0.11 * h4 + 0.22 * age);
+        go = vec4f(0.0, 0.0, 0.0, -strength * 0.062);
+      } else if (p.y > 0.004) {
+        let big = pow(h4, 9.0);
+        at = vec4f(p, 0.00060 + 0.0008 * h5 * h5 + 0.0028 * big);
+        go = vec4f(vel * 0.0030, strength * (0.50 + 1.1 * h3 * h3));
+      }
+    }
+  }
+  dropsOut[i * 2u] = at;
+  dropsOut[i * 2u + 1u] = go;
+}
+
 struct DropOut {
-  @builtin(position) clipPos: vec4f,
-  @location(0) uv: vec2f,
-  @location(1) info: vec4f,     // x = kind, y = alpha, z = brightness, w = speed
+  @builtin(position) clip: vec4f,
+  @location(0) q: vec2f,
+  @location(1) half_: f32,
+  @location(2) tint: vec4f,
+  @location(3) kind: f32,
+  @location(4) world: vec3f,
 }
 
-@vertex
-fn vertDroplet(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> DropOut {
-  let d = dropletStatesR[ii];
-  var out: DropOut;
-
-  let alpha = d.vel.w;
-  if (alpha <= 0.004 || d.pos.w <= 0.0001) {
-    out.clipPos = vec4f(2.0, 2.0, 2.0, 1.0);
-    out.uv = vec2f(0.0);
-    out.info = vec4f(0.0);
-    return out;
+@vertex fn dropVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) k: u32) -> DropOut {
+  let a = drops[k * 2u];
+  let b = drops[k * 2u + 1u];
+  let corner = vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
+  var o: DropOut;
+  if (abs(b.w) < 0.002) { o.clip = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  let view = a.xyz - F.eye;
+  let dist = dot(view, F.forward);
+  let mist = b.w < 0.0;
+  let blurPx = abs(dist - length(F.eye - vec3f(0.0, 0.43, 0.15))) * 4.5;
+  let least = F.pixel * dist * (0.85 + blurPx);
+  let r = max(a.w, 0.0) + select(least * 0.5, 0.0, mist);
+  let smear = vec2f(dot(b.xyz, F.right), dot(b.xyz, F.up));
+  let len = length(smear);
+  let ax = select(vec2f(0.0, 1.0), smear / max(len, 1e-6), len > 1e-6);
+  let ay = vec2f(-ax.y, ax.x);
+  let pad = r * 2.0;
+  let local = vec2f(corner.x * (len * 0.5 + pad), corner.y * pad);
+  let s = ax * local.x + ay * local.y;
+  let world = a.xyz + F.right * s.x + F.up * s.y;
+  o.clip = F.viewProj * vec4f(world, 1.0);
+  o.q = local / r;
+  o.half_ = len * 0.5 / r;
+  let conserve = smoothstep(0.55, 1.35, dist) * clamp(pow(a.w / r, 1.3) * 1.5, 0.06, 1.0);
+  let through = pow(max(dot(normalize(view), SUN_DIR), 0.0), 5.0);
+  let sun = mix(vec3f(1.0), SUN_RGB, 0.25 + 0.75 * through);
+  if (mist) {
+    o.tint = vec4f(SUN_RGB * (0.10 + 0.85 * through) + SKY_RGB * 0.55, -b.w);
+    o.kind = 1.0 + hash1(f32(k));
+  } else {
+    o.tint = vec4f(WATER * (sun * 0.42 + SKY_RGB * 0.62), b.w * conserve);
+    o.kind = 0.0;
   }
-
-  let corners = array<vec2f, 6>(
-    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
-    vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0)
-  );
-  let c = corners[vi];
-  let kind = d.info.x;
-  let radius = d.pos.w;
-  let vel = d.vel.xyz;
-  let speed = length(vel);
-
-  let camR = U.camRight.xyz;
-  let camU = U.camUp.xyz;
-  let v2 = vec2f(dot(vel, camR), dot(vel, camU));
-  let v2Len = length(v2);
-
-  var axisMajor = camU;
-  var axisMinor = camR;
-  var lenMajor = radius;
-  var lenMinor = radius;
-
-  if (kind > 1.5) {
-    let dir2 = select(vec2f(0.10, -0.99), v2 / max(v2Len, 1e-4), v2Len > 0.01);
-    axisMajor = normalize(camR * dir2.x + camU * dir2.y);
-    axisMinor = normalize(camR * (-dir2.y) + camU * dir2.x);
-    lenMajor = radius * 18.0;
-    lenMinor = radius * 0.45;
-  } else if (kind < 0.5 && v2Len > 0.18) {
-    let dir2 = v2 / v2Len;
-    axisMajor = normalize(camR * dir2.x + camU * dir2.y);
-    axisMinor = normalize(camR * (-dir2.y) + camU * dir2.x);
-    lenMajor = radius * (1.4 + min(v2Len * 2.1, 7.5));
-    lenMinor = radius * 0.85;
-  }
-
-  let wp = d.pos.xyz + axisMajor * (c.y * lenMajor) + axisMinor * (c.x * lenMinor);
-  out.clipPos = U.viewProj * vec4f(wp, 1.0);
-  out.uv = c;
-  out.info = vec4f(kind, alpha, d.info.y, speed);
-  return out;
+  o.world = world;
+  return o;
 }
 
-@fragment
-fn fragDroplet(in: DropOut) -> @location(0) vec4f {
-  let uv = in.uv;
-  let r2 = dot(uv, uv);
-  if (r2 > 1.0) { discard; }
-
-  let kind = in.info.x;
-  let alpha = in.info.y;
-  let bright = in.info.z;
-
-  if (kind > 1.5) {
-    let core = exp(-uv.x * uv.x * 5.0) * (1.0 - uv.y * uv.y);
-    let col = vec3f(0.68, 0.84, 1.0) * core * 1.1;
-    return vec4f(col * alpha, alpha * core * 0.65);
+@fragment fn dropFrag(v: DropOut) -> @location(0) vec4f {
+  if (v.kind > 0.5) {
+    let d = length(v.q) * 0.5;
+    let n = noise3(vec3f(v.q * 1.7 + v.kind * 31.0, F.cycle * 0.9)) * 0.65 + noise3(vec3f(v.q * 4.1 + v.kind * 17.0, F.cycle)) * 0.35;
+    let a = exp(-d * d * 5.5) * smoothstep(1.0, 0.65, d) * smoothstep(0.15, 0.85, n) * v.tint.a;
+    return vec4f(v.tint.rgb * a, a * 0.6);
   }
-
-  if (kind > 0.5) {
-    let soft = pow(1.0 - r2, 2.0);
-    let col = mix(vec3f(0.58, 0.78, 0.98), vec3f(0.92, 0.97, 1.0), soft) * bright * 0.95;
-    let a = soft * alpha;
-    return vec4f(col * a, a * 0.55);
-  }
-
-  let r = sqrt(r2);
-  let sphereZ = sqrt(max(0.0, 1.0 - r2));
-  let rim = pow(1.0 - sphereZ, 1.6);
-  let spec = pow(max(dot(normalize(vec3f(uv.x, uv.y, sphereZ)), normalize(vec3f(0.45, 0.55, 0.70))), 0.0), 18.0);
-  let coreAlpha = smoothstep(1.0, 0.18, r);
-  let col = vec3f(0.76, 0.90, 1.0) * (0.65 + 1.25 * rim) * bright + vec3f(1.0, 0.99, 0.96) * spec * 1.8;
-  let a = coreAlpha * alpha;
-  return vec4f(col * a, a * 0.75);
+  let x = v.q.x / (1.0 + v.half_);
+  let d2 = x * x + v.q.y * v.q.y;
+  let soft = exp(-d2 * 2.0);
+  let glint = exp(-(x * x + pow(v.q.y - 0.3, 2.0)) * 5.5);
+  let a = soft * v.tint.a;
+  return vec4f(v.tint.rgb * (a * 0.72 + glint * v.tint.a * 1.1), a * 0.55);
 }
