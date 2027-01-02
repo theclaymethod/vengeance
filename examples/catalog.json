@@ -68,8 +68,8 @@
       "id": "dune-collapse",
       "title": "Dune Collapse",
       "tier": "showcase",
-      "summary": "One footstep brings down the ridge—a 2.4 KB neural granular-MPM field drives the sand avalanche and backlit grain spray.",
-      "alt": "A golden desert dune crest collapses into a cascading sand avalanche under low raking sunlight.",
+      "summary": "Collapse a dune ridge into 49,000 live sand grains, then fly up and trigger a seismic earthquake that sculpts the desert into Chladni standing-wave patterns.",
+      "alt": "An aerial golden desert sculpted by seismic standing waves into luminous Chladni plate nodal dunes.",
       "thumb": "./examples/thumbs/dune-collapse.webp",
       "embed": "./examples/dune-collapse/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/dune-collapse"
