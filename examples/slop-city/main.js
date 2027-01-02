@@ -292,7 +292,9 @@ async function run() {
   }
   const fields = [day, night, neon, noir]
   const pack = replan(grid)
-  const { draw, carData, nextBody } = await renderer($('canvas'), device, pack, shader, materials, signs, fields)
+  const { draw, carData, nextBody, demolish, stepCollapse, resetCollapse, collapseSim, collapseMeta } = await renderer($('canvas'), device, pack, shader, materials, signs, fields)
+  const autoCollapse = options.has('collapse')
+  let collapseQueued = false
   const swingModule = await WebAssembly.compile(motion)
   const walls = facades(pack)
   let s,
@@ -340,6 +342,9 @@ async function run() {
     if (modes[mode]?.disabled) mode = modes.findIndex(b => !b.disabled)
     s = new Drive(carData, mode, auto)
     swingMode(swinging)
+    resetCollapse()
+    collapseQueued = autoCollapse
+    $('#demolish').setAttribute('aria-pressed', 'false')
     keys.clear()
     debt = last = 0
     modes.forEach((b, i) => b.setAttribute('aria-pressed', i === mode))
@@ -381,6 +386,22 @@ async function run() {
     show()
     $('#swing').blur()
   }
+  function triggerDemolish() {
+    const camZ = s.swing ? s.swing.p[2] : s.z
+    demolish(camZ, playerSeed)
+    collapseQueued = false
+    $('#demolish').setAttribute('aria-pressed', 'true')
+  }
+  $('#demolish').onclick = () => {
+    if (collapseSim.active && collapseSim.uniforms[7] > 4.5) {
+      resetCollapse()
+      $('#demolish').setAttribute('aria-pressed', 'false')
+    } else {
+      triggerDemolish()
+    }
+    show()
+    $('#demolish').blur()
+  }
   $('#car').onclick = () => {
     const model = nextBody()
     playerSeed = (Math.imul(playerSeed, 1664525) + 1013904223) >>> 0
@@ -404,6 +425,7 @@ async function run() {
     if (e.target.closest?.('details') && ($('#camera').open || e.code === 'Space')) return
     if (e.metaKey || e.ctrlKey || e.altKey) return
     if (e.code === 'KeyR') reset(s.weather)
+    if (e.code === 'KeyX') triggerDemolish()
     if (e.code === 'Space' && e.target.tagName === 'BUTTON') return
     if (e.code === 'Space') {
       e.preventDefault()
@@ -464,6 +486,10 @@ async function run() {
     window.drive = {
       reset,
       show,
+      demolish: triggerDemolish,
+      stepCollapse,
+      collapseSim,
+      collapseMeta,
       get state() {
         return s
       },
@@ -487,6 +513,8 @@ async function run() {
     const interval = s.swing ? dt / 2 : dt
     while (debt >= interval) {
       s.step()
+      if (collapseQueued && s.time >= 0.25) triggerDemolish()
+      stepCollapse(interval)
       debt -= interval
     }
     const mix = s.finished ? 1 : debt / interval
