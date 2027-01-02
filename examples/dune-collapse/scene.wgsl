@@ -15,7 +15,7 @@ struct Params {
   quake_fx:     vec4f, // x = shock_radius, y = shock_amp, z = mode_shock, w = sim_reset
   scale_fx:     vec4f, // x = fly (0..1), y = cam_alt (m), z = regional_scale (m), w = mode_blend (0..1)
   chladni_prev: vec4f, // x = prev_m, y = prev_n, z = prev_sign, w = regional_shock_radius (m)
-  geo_fx:       vec4f, // x = geo_rate (0.055..1.0), y = geo_phase (integrated s), z = swell_phase, w = reserved
+  geo_fx:       vec4f, // x = geo_rate (0.022..1.0), y = geo_phase (integrated s), z = swell_phase, w = shadow_steps (6..10)
 }
 
 struct Grain {
@@ -34,7 +34,6 @@ struct Grain {
 
 const H_FLOOR: f32 = -4.2;
 const PLATE_HALF: f32 = 24.5;
-const GRAIN_COUNT: u32 = 49152u;
 const PI: f32 = 3.14159265;
 
 // ---------------------------------------------------------------------------
@@ -232,8 +231,6 @@ fn update_field(@builtin(global_invocation_id) gid: vec3u) {
     if (str <= 0.01 || tau <= 0.0 || heal <= 0.01) { continue; }
 
     let v = (xz.y - z_c) / 6.0;
-    let f = eval_dune_field(u, v, min(tau, 1.0), str);
-
     let half_w = 0.24 + 0.44 * pow(clamp(u, 0.0, 1.0), 0.72);
     let lobe_env = exp(-pow(v / half_w, 2.0) * 1.45) * (1.0 - smoothstep(0.72, 0.96, u));
 
@@ -244,10 +241,15 @@ fn update_field(@builtin(global_invocation_id) gid: vec3u) {
     let boot_rim = 0.11 * str * exp(-pow(sqrt(boot_r2) - 1.15, 2.0) * 3.8) * smoothstep(0.0, 0.03, tau);
 
     let flow_fade = smoothstep(1.0, 0.72, tau) * heal;
-    dh_total += (f.dh_bed * 1.95 * lobe_env + boot_indent + boot_rim) * heal;
-    hf_total += f.h_flow * 2.45 * lobe_env * flow_fade;
-    vf_total = max(vf_total, f.v_flow * lobe_env * flow_fade);
-    sp_total += f.spray * lobe_env * flow_fade;
+    if (lobe_env > 0.002 && u > -0.15 && u < 0.97) {
+      let f = eval_dune_field(u, v, min(tau, 1.0), str);
+      dh_total += (f.dh_bed * 1.95 * lobe_env + boot_indent + boot_rim) * heal;
+      hf_total += f.h_flow * 2.45 * lobe_env * flow_fade;
+      vf_total = max(vf_total, f.v_flow * lobe_env * flow_fade);
+      sp_total += f.spray * lobe_env * flow_fade;
+    } else if (boot_r2 < 8.0) {
+      dh_total += (boot_indent + boot_rim) * heal;
+    }
   }
 
   textureStore(field_tex_out, vec2i(gid.xy), vec4f(dh_total, hf_total, vf_total, sp_total));
@@ -355,7 +357,12 @@ fn sahara_sea_height(xz: vec2f) -> f32 {
   let w2 = sin(p.x * 4.3 - p.y * 2.6 + cos(p.x * 1.9) * 0.7);
   let r1 = 1.0 - sqrt(w1 * w1 + 0.04);
   let r2 = 1.0 - sqrt(w2 * w2 + 0.06);
-  let undul = (fbm2(p * 1.6 + vec2f(3.1, 7.4)) - 0.5) * 28.0;
+  var undul = 0.0;
+  if (P.geo_fx.w < 8.0) {
+    undul = sin(p.x * 1.9 + 3.1) * cos(p.y * 1.7 + 7.4) * 12.0;
+  } else {
+    undul = (fbm2(p * 1.6 + vec2f(3.1, 7.4)) - 0.5) * 28.0;
+  }
   return r1 * 42.0 + r2 * 18.0 + undul - 16.0;
 }
 
@@ -441,9 +448,13 @@ fn total_height_fast(xz: vec2f) -> f32 {
   if (meso_w > 0.001) {
     let h_base = base_dune_height(xz);
     let uv = world_to_field_uv(xz);
-    let ch = textureSampleLevel(chladni_in, field_smp, clamp(uv, vec2f(0.002), vec2f(0.998)), 0.0);
     let edge_fade = 1.0 - smoothstep(19.0, 27.5, r);
-    h_meso = mix(h_base, H_FLOOR + ch.x, edge_fade);
+    if (P.chladni.w > 0.015) {
+      let ch = textureSampleLevel(chladni_in, field_smp, clamp(uv, vec2f(0.002), vec2f(0.998)), 0.0);
+      h_meso = mix(h_base, H_FLOOR + ch.x, edge_fade);
+    } else {
+      h_meso = h_base;
+    }
 
     let aval_weight = (1.0 - smoothstep(0.15, 0.55, P.chladni.w)) * edge_fade;
     if (aval_weight > 0.001) {
@@ -474,12 +485,14 @@ fn total_height_at(xz: vec2f) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Compute Pass 3: 49,152 Individual GPU-Simulated Desert Sand Grains
+// Compute Pass 3: Individual GPU-Simulated Desert Sand Grains (49,152 desktop / 12,288 mobile)
 // ---------------------------------------------------------------------------
 @compute @workgroup_size(64, 1, 1)
 fn step_grains(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.x;
-  if (idx >= GRAIN_COUNT) { return; }
+  let grain_count = arrayLength(&grains);
+  if (idx >= grain_count) { return; }
+  let hero_count = (grain_count * 5u) / 12u;
 
   let fi = f32(idx);
   let r1 = hash21(vec2f(fi * 0.173, 1.37));
@@ -489,13 +502,13 @@ fn step_grains(@builtin(global_invocation_id) gid: vec3u) {
 
   if (P.quake_fx.w > 0.5) {
     var xz = vec2f(0.0);
-    if (idx < 20480u) {
+    if (idx < hero_count) {
       let z0 = (r1 * 2.0 - 1.0) * 11.5;
       let d0 = mix(-6.5, 11.5, r2 * r2 * 0.45 + r2 * 0.55);
       xz = vec2f(ridge_x(z0) + d0, z0);
     } else {
-      let j = f32(idx - 20480u);
-      let side = 170.0;
+      let j = f32(idx - hero_count);
+      let side = max(floor(sqrt(f32(grain_count - hero_count))), 1.0);
       let gx = (floor(j / side) + r1) / side;
       let gz = (fract(j / side) * side + r2) / side;
       xz = (vec2f(gx, gz) * 2.0 - 1.0) * (PLATE_HALF * 1.02);
@@ -515,6 +528,9 @@ fn step_grains(@builtin(global_invocation_id) gid: vec3u) {
   let dt = clamp(P.extents.w, 0.001, 0.033) * scale_slow;
   let t = P.geo_fx.y;
   let quake = P.chladni.w;
+  if (P.geo_fx.w < 8.0 && quake < 0.02 && P.scale_fx.x < 0.15 && idx >= hero_count) {
+    return;
+  }
 
   let h_surf = total_height_fast(pos.xz);
   let uv = clamp(world_to_field_uv(pos.xz), vec2f(0.0), vec2f(1.0));
@@ -616,13 +632,22 @@ fn step_grains(@builtin(global_invocation_id) gid: vec3u) {
 // Aeolian Sand Ripples & Quartz Micro-Glints
 // ---------------------------------------------------------------------------
 fn ripple_height(p: vec2f, wind_phase: f32) -> f32 {
-  let warp = fbm2(p * vec2f(0.42, 0.22)) * 3.6 + 0.55 * sin(p.y * 0.48 + p.x * 0.15);
+  let is_mobile = P.geo_fx.w < 8.0;
+  var warp = 0.0;
+  if (is_mobile) {
+    warp = vnoise(p * vec2f(0.42, 0.22)) * 3.2 + 0.55 * sin(p.y * 0.48 + p.x * 0.15);
+  } else {
+    warp = fbm2(p * vec2f(0.42, 0.22)) * 3.6 + 0.55 * sin(p.y * 0.48 + p.x * 0.15);
+  }
   let phase = p.x * 11.2 + p.y * 1.35 + warp + wind_phase * 0.10;
   let s1 = sin(phase);
   let s2 = sin(2.0 * phase - 0.58) * 0.26;
   let s3 = sin(3.0 * phase - 1.15) * 0.08;
   let primary = 0.5 + 0.40 * (s1 + s2 + s3);
 
+  if (is_mobile) {
+    return clamp(primary, 0.0, 1.0);
+  }
   let patch_m = 0.72 + 0.28 * vnoise(p * 0.35);
   let fine = vnoise(p * 32.0 + vec2f(wind_phase * 0.25, 0.0)) * 0.05;
   return clamp(0.5 + (primary - 0.5) * patch_m + fine, 0.0, 1.0);
@@ -713,13 +738,15 @@ fn dune_vs(@location(0) grid_uv: vec2f) -> DuneVertOut {
   return o;
 }
 
-// Multi-scale heightfield raymarch self-shadow (10 steps, adapts from 12m close-up to 680m megadunes)
+// Multi-scale heightfield raymarch self-shadow (10 steps desktop / 6 steps mobile, adapts from 12m close-up to 680m megadunes)
 fn dune_shadow(wp: vec3f, sun: vec3f, dist: f32) -> f32 {
   let cam_alt = P.scale_fx.y;
   let scale_m = mix(1.0, 38.0, smoothstep(24.0, 320.0, max(cam_alt, dist * 0.25)));
+  let steps = i32(clamp(P.geo_fx.w, 4.0, 10.0));
+  let stride = 10.0 / f32(steps);
   var t = 0.14 * scale_m;
   var vis = 1.0;
-  for (var i = 0; i < 10; i++) {
+  for (var i = 0; i < steps; i++) {
     let sp = wp + sun * t;
     let h = total_height_fast(sp.xz);
     let diff = sp.y - h;
@@ -727,7 +754,8 @@ fn dune_shadow(wp: vec3f, sun: vec3f, dist: f32) -> f32 {
       return 0.0;
     }
     vis = min(vis, clamp(diff / (0.11 * t + 0.03 * scale_m), 0.0, 1.0));
-    t += (0.26 + 0.34 * f32(i)) * scale_m;
+    let fi = f32(i) * stride;
+    t += (0.26 + 0.34 * fi) * scale_m * stride;
   }
   return smoothstep(0.0, 1.0, vis);
 }
@@ -755,9 +783,11 @@ fn quartz_glints(wp: vec3f, n: vec3f, v: vec3f, l: vec3f) -> f32 {
   let m1 = normalize(n + t1 * ((r1.x - 0.5) * 0.55) + t2 * ((r1.y - 0.5) * 0.55));
 
   let g0 = pow(max(dot(m0, h_vec), 0.0), 140.0) * step(0.76, hash21(floor(p0) + 17.3));
-  let g1 = pow(max(dot(m1, h_vec), 0.0), 140.0) * step(0.76, hash21(floor(p1) + 31.7));
-
   let dist_fade = 1.0 - smoothstep(26.0, 75.0, length(P.cam_pos.xyz - wp));
+  if (P.geo_fx.w < 8.0) {
+    return g0 * dist_fade;
+  }
+  let g1 = pow(max(dot(m1, h_vec), 0.0), 140.0) * step(0.76, hash21(floor(p1) + 31.7));
   return mix(g0, g1, blend) * dist_fade;
 }
 
@@ -809,13 +839,25 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
   }
   let nodal_total = max(ch_nodal, reg_nodal);
 
-  // Footprint-matched macro surface normal via central differences (zero aliasing from 10m to 16km)
+  // Footprint-matched macro surface normal (central differences on desktop, 2-tap forward diff on mobile)
+  let is_mobile = P.geo_fx.w < 8.0;
   let eps = clamp(dist * 0.0028, 0.06, 6.5);
-  let hx1 = total_height_fast(wp.xz + vec2f(eps, 0.0));
-  let hx0 = total_height_fast(wp.xz - vec2f(eps, 0.0));
-  let hz1 = total_height_fast(wp.xz + vec2f(0.0, eps));
-  let hz0 = total_height_fast(wp.xz - vec2f(0.0, eps));
-  let macro_n = normalize(vec3f(hx0 - hx1, 2.0 * eps, hz0 - hz1));
+  var macro_n = vec3f(0.0, 1.0, 0.0);
+  var slope_x = 0.0;
+  if (is_mobile) {
+    let h0 = total_height_fast(wp.xz);
+    let hx1 = total_height_fast(wp.xz + vec2f(eps, 0.0));
+    let hz1 = total_height_fast(wp.xz + vec2f(0.0, eps));
+    macro_n = normalize(vec3f(h0 - hx1, eps, h0 - hz1));
+    slope_x = (hx1 - h0) / eps;
+  } else {
+    let hx1 = total_height_fast(wp.xz + vec2f(eps, 0.0));
+    let hx0 = total_height_fast(wp.xz - vec2f(eps, 0.0));
+    let hz1 = total_height_fast(wp.xz + vec2f(0.0, eps));
+    let hz0 = total_height_fast(wp.xz - vec2f(0.0, eps));
+    macro_n = normalize(vec3f(hx0 - hx1, 2.0 * eps, hz0 - hz1));
+    slope_x = (hx1 - hx0) / (2.0 * eps);
+  }
 
   let lc = dune_local_coords(wp.xz);
   let d = lc.x;
@@ -826,16 +868,16 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
   let flow_mask = clamp(h_flow * 7.5 + abs(dh_bed) * 4.5 + ch_flux * 0.35, 0.0, 1.0);
   let ripple_amp = (0.056 * windward_mask + 0.005 * (1.0 - windward_mask)) * (1.0 - 0.85 * flow_mask) * ripple_dist_fade;
 
-  let T = normalize(vec3f(1.0, (hx1 - hx0) / (2.0 * eps), 0.0));
+  let T = normalize(vec3f(1.0, slope_x, 0.0));
   let B = normalize(cross(macro_n, T));
 
-  // 12-step Parallax Occlusion Mapping (POM) for silky wind-carved sand ripples up close
+  // Parallax Occlusion Mapping (POM) for silky wind-carved sand ripples up close (12 desktop / analytical normal on mobile)
   let v_ts = vec3f(dot(V, T), dot(V, B), max(dot(V, macro_n), 0.26));
   let pom_fade = (1.0 - smoothstep(10.0, 28.0, dist)) * (1.0 - reg_alt);
   let pom_scale = ripple_amp * 1.25 * pom_fade;
   var p_uv = wp.xz;
   var h_cur = 1.0;
-  if (pom_scale > 0.001) {
+  if (!is_mobile && pom_scale > 0.001) {
     let step_uv = (v_ts.xy / v_ts.z) * (pom_scale / 12.0);
     var prev_diff = 1.0;
     for (var s = 0; s < 12; s++) {
@@ -855,11 +897,19 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
   var r0 = 0.5;
   var r_grad = vec2f(0.0);
   if (ripple_amp > 0.0005) {
-    let r_eps = 0.014;
-    r0 = ripple_height(p_uv, P.sun_dir.w);
-    let rx = ripple_height(p_uv + vec2f(r_eps, 0.0), P.sun_dir.w);
-    let rz = ripple_height(p_uv + vec2f(0.0, r_eps), P.sun_dir.w);
-    r_grad = vec2f(rx - r0, rz - r0) / r_eps;
+    if (is_mobile) {
+      let warp = vnoise(p_uv * vec2f(0.42, 0.22)) * 3.2 + 0.55 * sin(p_uv.y * 0.48 + p_uv.x * 0.15);
+      let ph = p_uv.x * 11.2 + p_uv.y * 1.35 + warp + P.sun_dir.w * 0.10;
+      r0 = clamp(0.5 + 0.40 * (sin(ph) + 0.26 * sin(2.0 * ph - 0.58) + 0.08 * sin(3.0 * ph - 1.15)), 0.0, 1.0);
+      let dr_dph = 0.40 * (cos(ph) + 0.52 * cos(2.0 * ph - 0.58) + 0.24 * cos(3.0 * ph - 1.15));
+      r_grad = vec2f(11.2, 1.35) * dr_dph;
+    } else {
+      let r_eps = 0.014;
+      r0 = ripple_height(p_uv, P.sun_dir.w);
+      let rx = ripple_height(p_uv + vec2f(r_eps, 0.0), P.sun_dir.w);
+      let rz = ripple_height(p_uv + vec2f(0.0, r_eps), P.sun_dir.w);
+      r_grad = vec2f(rx - r0, rz - r0) / r_eps;
+    }
   }
 
   // Flowing avalanche grain striations (close-up only)
@@ -902,7 +952,7 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
   );
 
   var pom_shadow = 1.0;
-  if (pom_scale > 0.0015) {
+  if (!is_mobile && pom_scale > 0.0015) {
     let l_ts = vec3f(dot(sun, T), dot(sun, B), max(dot(sun, macro_n), 0.12));
     let l_step = (l_ts.xy / l_ts.z) * (pom_scale * 0.42);
     let h_s1 = ripple_height(p_uv + l_step * 0.5, P.sun_dir.w);
@@ -911,12 +961,16 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
     pom_shadow = clamp(1.0 - occ * 1.95, 0.48, 1.0);
   }
 
-  // Exact multi-scale heightfield self-shadow
+  // Exact multi-scale heightfield self-shadow (skip far horizon haze pixels on mobile)
   let ndl_macro = dot(macro_n, sun);
   var shadow = 0.0;
   if (ndl_macro > -0.02) {
-    let bias = mix(0.025, 0.85, reg_w);
-    shadow = dune_shadow(wp + macro_n * bias, sun, dist) * pom_shadow;
+    if (is_mobile && dist > 3800.0) {
+      shadow = smoothstep(-0.02, 0.22, ndl_macro);
+    } else {
+      let bias = mix(0.025, 0.85, reg_w);
+      shadow = dune_shadow(wp + macro_n * bias, sun, dist) * pom_shadow;
+    }
   }
 
   // Sahara/Namib iron-oxide quartz sand albedo
@@ -1040,6 +1094,18 @@ fn grains_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
 
   let cam_vec = P.cam_pos.xyz - wp;
   let dist = length(cam_vec);
+  let near_vis = (1.0 - smoothstep(68.0, 125.0, dist)) * (1.0 - smoothstep(0.32, 0.65, P.scale_fx.x));
+  let quake = P.chladni.w;
+  let hero_count = (arrayLength(&grains_ro) * 5u) / 12u;
+  let role_vis = select(smoothstep(0.02, 0.35, quake) + smoothstep(18.0, 32.0, dist), 1.0, iid < hero_count);
+  let vis_mask = clamp(role_vis, 0.0, 1.0) * near_vis;
+  if (vis_mask <= 0.01) {
+    o.clip_pos = vec4f(2.0, 2.0, 2.0, 1.0);
+    o.alpha = 0.0;
+    o.color = vec3f(0.0);
+    return o;
+  }
+
   let V = cam_vec / max(dist, 0.001);
   let sun = normalize(P.sun_dir.xyz);
 
@@ -1053,10 +1119,13 @@ fn grains_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
 
   // Physical sun exposure: grains on shadowed slip-face stay naturally shaded; sunlit/airborne grains glint!
   let h_sun1 = total_height_fast(wp.xz + sun.xz * 0.45);
-  let h_sun2 = total_height_fast(wp.xz + sun.xz * 1.60);
   let lit1 = smoothstep(-0.22, 0.08, (wp.y + 0.08) - h_sun1);
-  let lit2 = smoothstep(-0.38, 0.12, (wp.y + 0.36) - h_sun2);
-  let lit = lit1 * lit2;
+  var lit = lit1;
+  if (P.geo_fx.w >= 8.0) {
+    let h_sun2 = total_height_fast(wp.xz + sun.xz * 1.60);
+    let lit2 = smoothstep(-0.38, 0.12, (wp.y + 0.36) - h_sun2);
+    lit = lit1 * lit2;
+  }
 
   let sparkle_h = hash21(vec2f(f32(iid) * 0.23, floor(P.geo_fx.y * 10.0 + seed * 10.0) * 0.17));
   let glint = step(0.89, sparkle_h) * (0.55 + 1.55 * airborne) * lit;
@@ -1067,11 +1136,7 @@ fn grains_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
   let back_glow = vec3f(1.05, 0.58, 0.22) * airborne * pow(max(dot(V, -sun), 0.0), 1.6) * (0.25 + 0.55 * lit);
 
   o.color = mix(shadow_tint, ochre * 1.12, lit) + glint_col + back_glow;
-
-  let near_vis = (1.0 - smoothstep(68.0, 125.0, dist)) * (1.0 - smoothstep(0.32, 0.65, P.scale_fx.x));
-  let quake = P.chladni.w;
-  let role_vis = select(smoothstep(0.02, 0.35, quake) + smoothstep(18.0, 32.0, dist), 1.0, iid < 20480u);
-  o.alpha = clamp(role_vis, 0.0, 1.0) * near_vis * mix(0.58, 0.88, airborne);
+  o.alpha = vis_mask * mix(0.58, 0.88, airborne);
 
   let world_corner = wp + vec3f(0.0, radius * 0.5, 0.0)
                    + P.cam_right.xyz * (corner.x * radius)
