@@ -1,0 +1,489 @@
+{
+  "schema": "relic-bank-v1",
+  "provenance_schema": "relic-provenance-v1",
+  "format": "rbnk-v1",
+  "scene": "examples/pillars-evolution",
+  "teacher": {
+    "library": "astro-sim",
+    "repo": "https://github.com/bcjordan/astro-sim",
+    "version": "0.5.0",
+    "license": "MIT",
+    "native_cpu_numpy_kernels": [
+      "astro_sim.solvers.hllc.HLLCSolver (3D second-order MUSCL-Hancock compressible Euler hydrodynamics)",
+      "astro_sim.transport.array_rqmc.adding_doubling_slab (deterministic S_64 Adding-Doubling infinite-slab radiative transfer)",
+      "astro_sim.optics.spectral (CIE 1931 2-deg observer, emission_line_bt2020, blackbody_bt2020, calibrate_bt2020 OKLab gamut projection)"
+    ],
+    "unavailable_native_cpp_cuda_kernels_on_apple_silicon": [
+      "astro_sim.recipes.ism_turbulence.ISMTurbulenceRecipe (LBMCumulantSolver C++17 OpenMP build failed: Apple clang++ unsupported option '-fopenmp')",
+      "astro_sim.recipes.nova_blast.NovaBlastRecipe (gas_hllc.cu C++17 OpenMP build failed: Apple clang++ unsupported option '-fopenmp')",
+      "astro_sim.transport.array_rqmc.load_rqmc_cpu_lib / load_rqmc_cuda_lib (OpenMP / CUDA unavailable on Apple Silicon)"
+    ],
+    "apple_silicon_adaptations": [
+      "Ported ISMTurbulenceRecipe solenoidal Kolmogorov k^(-5/6) velocity initialization directly into native astro_sim.solvers.hllc.HLLCSolver 48^3 3D runs.",
+      "Implemented 5-pillar photoevaporation ablation and Sedov-Taylor supernova blast injection natively on astro_sim.solvers.hllc.HLLCSolver 48^3 grids.",
+      "Coupled HLLC density/temperature states with native adding_doubling_slab S_64 optical-depth radiative transfer for [O III]/H-alpha/[S II] ionization stratification."
+    ],
+    "adding_doubling_oracle": {
+      "kernel": "astro_sim.transport.array_rqmc.adding_doubling_slab",
+      "albedo": 0.62,
+      "hg_g": 0.65,
+      "n_mu": 32,
+      "lmax": 64,
+      "tau_min": 0.02,
+      "tau_max": 24,
+      "T_at_tau1": 0.6070194620378004,
+      "R_at_tau1": 0.03496825796133375,
+      "T_at_tau5": 0.055587902584585736,
+      "R_at_tau5": 0.04935215727619626
+    }
+  },
+  "tmu3d": {
+    "file": "pillars_tmu3d.bin",
+    "dimensions": [
+      48,
+      48,
+      48
+    ],
+    "layout": "zyx_rgba_contiguous",
+    "format": "rgba8snorm",
+    "bytes": 442368,
+    "sha256": "f13d2e38509cd858c7a3df784584090f0d255c0fbcbdf2b91e363fd16992e374",
+    "channels": {
+      "r": "epoch0_molecular_collapse_base_density_snorm",
+      "g": "epoch1_five_pillars_base_density_snorm",
+      "b": "epoch2_supernova_shred_base_density_snorm",
+      "a": "epoch3_galactic_recycling_base_density_snorm"
+    }
+  },
+  "bank": {
+    "file": "pillars_epochs_4x840.int8.bin",
+    "num_experts": 4,
+    "width": 20,
+    "groups": 5,
+    "vec4_per_expert": 210,
+    "bytes_per_expert": 840,
+    "total_bytes": 3360,
+    "quantization": "uint8_offset128_div160",
+    "zero_switch_indexed": true,
+    "input_layout": [
+      "pos.x",
+      "pos.y",
+      "pos.z",
+      "tmu_feat.x",
+      "tmu_feat.y",
+      "tmu_feat.z",
+      "tmu_feat.w",
+      "uv_flux*2-1",
+      "turbulence*2-1",
+      "shock_strength*2-1",
+      "sin(2*pos.y)",
+      "cos(2*pos.y)",
+      "1.0",
+      "length(pos.xz)*2-1",
+      "pos.y*(uv_flux*2-1)",
+      "pos.x*(shock_strength*2-1)"
+    ],
+    "output_layout": [
+      "delta_rho_dust[-0.5,0.5]",
+      "ion_Halpha[0,1]",
+      "ion_OIII[0,1]",
+      "ion_SII[0,1]"
+    ],
+    "sha256": "5cde48d4619f3c6b77633765861b2bf4a7bdcdfa3ae282d43555afc692961245"
+  },
+  "epochs": [
+    {
+      "id": 0,
+      "slug": "molecular-collapse",
+      "name": "Molecular Cloud Collapse",
+      "log10_t_yr_range": [
+        5,
+        6
+      ],
+      "age_label": "0.1-1 Myr",
+      "physics_summary": "Solenoidal Kolmogorov ISM turbulence + Jeans gravitational filament fragmentation via astro_sim HLLCSolver.",
+      "heldout_samples": 32000,
+      "heldout_psnr_db": 40.427,
+      "heldout_rmse": 0.009521,
+      "heldout_f16_psnr_db": 40.426,
+      "f16_vs_f32_max_abs_err": 0.001578,
+      "f16_vs_f32_rmse": 0.000106,
+      "int8_vs_fp32_psnr_db": 54.837,
+      "per_channel_psnr_db": {
+        "delta_rho_dust": 45.204,
+        "ion_Halpha": 38.754,
+        "ion_OIII": 46.39,
+        "ion_SII": 37.54
+      },
+      "gpu_cpu_f32_max_abs_err": 5.9605e-8,
+      "gpu_cpu_f16_max_abs_err": 0.00061035
+    },
+    {
+      "id": 1,
+      "slug": "five-pillars-photoevaporation",
+      "name": "Five Pillars Photoevaporation",
+      "log10_t_yr_range": [
+        6,
+        6.7
+      ],
+      "age_label": "1-5 Myr",
+      "physics_summary": "OB-star UV radiative ablation sculpting 5 elephant-trunk dust columns with [O III]/H-alpha/[S II] ionization rims and embedded IR protostars via HLLCSolver + adding_doubling_slab.",
+      "heldout_samples": 32000,
+      "heldout_psnr_db": 34.99,
+      "heldout_rmse": 0.017804,
+      "heldout_f16_psnr_db": 34.991,
+      "f16_vs_f32_max_abs_err": 0.003092,
+      "f16_vs_f32_rmse": 0.000251,
+      "int8_vs_fp32_psnr_db": 47.049,
+      "per_channel_psnr_db": {
+        "delta_rho_dust": 48.667,
+        "ion_Halpha": 34.729,
+        "ion_OIII": 32.443,
+        "ion_SII": 34.585
+      },
+      "gpu_cpu_f32_max_abs_err": 2.6077e-7,
+      "gpu_cpu_f16_max_abs_err": 0.0014648
+    },
+    {
+      "id": 2,
+      "slug": "supernova-blast-shredding",
+      "name": "Supernova Blast & Shell Shredding",
+      "log10_t_yr_range": [
+        6.7,
+        7.5
+      ],
+      "age_label": "5-30 Myr",
+      "physics_summary": "Sedov-Taylor supernova blast wave ripping the five pillars into luminous bow-shocks and swept filamentary shells via astro_sim HLLCSolver.",
+      "heldout_samples": 32000,
+      "heldout_psnr_db": 38.701,
+      "heldout_rmse": 0.011613,
+      "heldout_f16_psnr_db": 38.698,
+      "f16_vs_f32_max_abs_err": 0.007433,
+      "f16_vs_f32_rmse": 0.000209,
+      "int8_vs_fp32_psnr_db": 51.136,
+      "per_channel_psnr_db": {
+        "delta_rho_dust": 47.347,
+        "ion_Halpha": 35.983,
+        "ion_OIII": 39.58,
+        "ion_SII": 37.996
+      },
+      "gpu_cpu_f32_max_abs_err": 4.1723e-7,
+      "gpu_cpu_f16_max_abs_err": 0.0013865
+    },
+    {
+      "id": 3,
+      "slug": "galactic-recycling",
+      "name": "Billion-Year Galactic Recycling",
+      "log10_t_yr_range": [
+        7.5,
+        9.48
+      ],
+      "age_label": "30 Myr - 3 Gyr",
+      "physics_summary": "Radiative cooling, differential galactic spiral-arm shear, and re-condensation into fresh filamentary nebula nurseries via HLLCSolver.",
+      "heldout_samples": 32000,
+      "heldout_psnr_db": 34.813,
+      "heldout_rmse": 0.018169,
+      "heldout_f16_psnr_db": 34.813,
+      "f16_vs_f32_max_abs_err": 0.002849,
+      "f16_vs_f32_rmse": 0.000248,
+      "int8_vs_fp32_psnr_db": 49.462,
+      "per_channel_psnr_db": {
+        "delta_rho_dust": 44.413,
+        "ion_Halpha": 34.16,
+        "ion_OIII": 33.525,
+        "ion_SII": 33.407
+      },
+      "gpu_cpu_f32_max_abs_err": 1.4901e-7,
+      "gpu_cpu_f16_max_abs_err": 0.0015869
+    }
+  ],
+  "spectral_tables": {
+    "observer": "CIE 1931 2-degree (astro_sim.optics.spectral)",
+    "bt2020_to_rec709": [
+      [
+        1.660491,
+        -0.587641,
+        -0.07285
+      ],
+      [
+        -0.12455,
+        1.1329,
+        -0.008349
+      ],
+      [
+        -0.018151,
+        -0.100579,
+        1.11873
+      ]
+    ],
+    "bt2020_to_p3": [
+      [
+        1.343578,
+        -0.28218,
+        -0.061399
+      ],
+      [
+        -0.065297,
+        1.075788,
+        -0.01049
+      ],
+      [
+        0.002822,
+        -0.019598,
+        1.016777
+      ]
+    ],
+    "emission_lines": {
+      "Ha": {
+        "wavelength_nm": 656.3,
+        "linear_bt2020_unit": [
+          0.322788,
+          -0.013252,
+          0.000351
+        ],
+        "linear_bt2020_peak_norm": [
+          1,
+          -0.041056,
+          0.001086
+        ],
+        "display_rec709_oklab": [
+          0.410892,
+          0.169553,
+          0.164487
+        ],
+        "display_p3_oklab": [
+          0.368045,
+          0.177564,
+          0.169063
+        ]
+      },
+      "OIII": {
+        "wavelength_nm": 500.7,
+        "linear_bt2020_unit": [
+          -0.178232,
+          0.540952,
+          0.233355
+        ],
+        "linear_bt2020_peak_norm": [
+          -0.329477,
+          1,
+          0.431378
+        ],
+        "display_rec709_oklab": [
+          0.133444,
+          0.395669,
+          0.313419
+        ],
+        "display_p3_oklab": [
+          0.179999,
+          0.386965,
+          0.316299
+        ]
+      },
+      "SII": {
+        "wavelength_nm": 671.6,
+        "linear_bt2020_unit": [
+          0.125091,
+          -0.005959,
+          0.000158
+        ],
+        "linear_bt2020_peak_norm": [
+          1,
+          -0.047634,
+          0.00126
+        ],
+        "display_rec709_oklab": [
+          0.407101,
+          0.167372,
+          0.163661
+        ],
+        "display_p3_oklab": [
+          0.36454,
+          0.17533,
+          0.168088
+        ]
+      }
+    },
+    "blackbodies": {
+      "warm_dust_1200K": {
+        "temperature_K": 1200,
+        "linear_bt2020": [
+          1,
+          0.188653,
+          0.002535
+        ],
+        "display_rec709_oklab": [
+          0.514802,
+          0.243398,
+          0.177741
+        ],
+        "display_p3_oklab": [
+          0.466618,
+          0.252407,
+          0.188253
+        ]
+      },
+      "protostar_2800K": {
+        "temperature_K": 2800,
+        "linear_bt2020": [
+          1,
+          0.60756,
+          0.20495
+        ],
+        "display_rec709_oklab": [
+          0.598049,
+          0.371478,
+          0.213574
+        ],
+        "display_p3_oklab": [
+          0.557824,
+          0.378999,
+          0.231574
+        ]
+      },
+      "solar_5800K": {
+        "temperature_K": 5800,
+        "linear_bt2020": [
+          1,
+          0.930961,
+          0.875828
+        ],
+        "display_rec709_oklab": [
+          0.537639,
+          0.473435,
+          0.445673
+        ],
+        "display_p3_oklab": [
+          0.52624,
+          0.475567,
+          0.449254
+        ]
+      },
+      "ob_star_35000K": {
+        "temperature_K": 35000,
+        "linear_bt2020": [
+          0.44872,
+          0.512437,
+          1
+        ],
+        "display_rec709_oklab": [
+          0.273671,
+          0.342948,
+          0.568704
+        ],
+        "display_p3_oklab": [
+          0.28597,
+          0.340648,
+          0.54732
+        ]
+      }
+    },
+    "palettes": {
+      "Hubble_SHO": {
+        "description": "Hubble Space Telescope narrowband SHO mapping: [S II] -> Red, H-alpha -> Green, [O III] -> Blue, calibrated with astro-sim OKLab chroma shoulder.",
+        "SII_rgb": [
+          0.96,
+          0.24,
+          0.06
+        ],
+        "Ha_rgb": [
+          0.22,
+          0.86,
+          0.28
+        ],
+        "OIII_rgb": [
+          0.08,
+          0.62,
+          0.98
+        ],
+        "dust_rim_rgb": [
+          0.85,
+          0.56,
+          0.24
+        ],
+        "protostar_rgb": [
+          1,
+          0.92,
+          0.78
+        ]
+      },
+      "Natural_Visible": {
+        "description": "True CIE 1931 2-deg observer narrowband emission (astro_sim.optics.spectral.emission_line_bt2020 -> OKLab Rec.709).",
+        "SII_rgb": [
+          0.407101,
+          0.167372,
+          0.163661
+        ],
+        "Ha_rgb": [
+          0.410892,
+          0.169553,
+          0.164487
+        ],
+        "OIII_rgb": [
+          0.133444,
+          0.395669,
+          0.313419
+        ],
+        "dust_rim_rgb": [
+          0.58,
+          0.44,
+          0.34
+        ],
+        "protostar_rgb": [
+          0.273671,
+          0.342948,
+          0.568704
+        ]
+      },
+      "JWST_Infrared": {
+        "description": "JWST NIRCam + MIRI false-color infrared: optically thin dust reveals embedded newborn protostars and warm PAH/molecular filaments.",
+        "SII_rgb": [
+          0.98,
+          0.38,
+          0.08
+        ],
+        "Ha_rgb": [
+          0.95,
+          0.68,
+          0.22
+        ],
+        "OIII_rgb": [
+          0.18,
+          0.48,
+          0.92
+        ],
+        "dust_rim_rgb": [
+          0.76,
+          0.32,
+          0.14
+        ],
+        "protostar_rgb": [
+          1,
+          0.52,
+          0.18
+        ],
+        "dust_opacity_scale": 0.22
+      }
+    }
+  },
+  "webgpu_verification": {
+    "status": "passed",
+    "browser": "Google Chrome headless (--enable-unsafe-webgpu --use-angle=metal)",
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3",
+      "device": ""
+    },
+    "shader_f16_supported": true,
+    "webgl_contexts": 0,
+    "wgsl_compile_errors": 0,
+    "zero_switch_verified": true,
+    "f32_cpu_gpu_max_abs_err": 4.1723e-7,
+    "f32_cpu_gpu_rmse": 3.0157e-8,
+    "f16_cpu_gpu_max_abs_err": 0.0015869,
+    "f16_cpu_gpu_rmse": 0.00022586,
+    "gpu_f16_vs_f32_max_abs_err": 0.0013402,
+    "blend_f32_finite": true,
+    "blend_f16_finite": true
+  }
+}
