@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#030405">
+<title>Low Orbit</title>
+<link rel="icon" href="data:,">
+<script type="importmap">{"imports":{"three":"./vendor/three.quick.js"}}</script>
+<script>
+// Pick the source before requesting any pixels. The wider plate has room
+// to match a wide saved lens even on a conventional 16:9 display.
+const openingFrame=new Image()
+{
+  const query=new URLSearchParams(location.search)
+  const clean=query.has('bot')||query.has('film')||query.has('cinema')
+  if (clean) document.documentElement.className='clean'
+  let lens=70
+  if (!clean&&!query.has('scene')) try {
+    const stored=JSON.parse(localStorage.getItem('low-orbit.settings'))?.fov
+    if (Number.isFinite(stored)) lens=Math.round(Math.min(84,Math.max(60,stored)))
+  } catch {}
+  const wide=lens>70||!matchMedia('(min-aspect-ratio:177/100) and (max-aspect-ratio:178/100)').matches
+  openingFrame.id='poster'
+  openingFrame.alt=''
+  openingFrame.setAttribute('elementtiming','poster')
+  openingFrame.fetchPriority='high'
+  openingFrame.fitLens=fov=>{
+    const zoom=Math.tan(35*Math.PI/180)/Math.tan(fov*Math.PI/360)
+    openingFrame.style.setProperty('--zoom',zoom*(wide?4/3:1))
+  }
+  openingFrame.fitLens(lens)
+  if (!clean) openingFrame.src=wide?'./assets/wings.webp':'./assets/grid.webp'
+}
+</script>
+<link rel="stylesheet" href="./css/card.css">
+<link rel="modulepreload" href="./js/ui.js">
+<link rel="modulepreload" href="./js/gesture.js">
+<link rel="modulepreload" href="./js/input.js">
+</head>
+<body>
+<canvas id="gl" aria-label="Orbit race"></canvas>
+<script>document.body.append(openingFrame)</script>
+<div id="ui">
+  <div id="shade" hidden></div>
+  <main id="book" aria-label="Flight checklist" hidden>
+    <div id="board"></div>
+    <div class="leaf"></div>
+    <div class="leaf"></div>
+    <div id="page">
+      <section id="home" class="first" hidden>
+        <header class="mast">
+          <h1>
+            <svg class="wordmark" viewBox="0 0 244 35" fill="currentColor" fill-rule="evenodd" role="img" aria-label="LOW ORBIT">
+              <title>Low Orbit</title>
+              <path d="M0 0h8v28h15v7H0zM33 0h11c6 0 9 3 9 9v17c0 6-3 9-9 9H33c-6 0-9-3-9-9V9c0-6 3-9 9-9Zm2 7q-3 0-3 3v15q0 3 3 3h7q3 0 3-3V10q0-3-3-3z"/>
+              <path d="M55 0h8l4 23 5-23h8l5 23 4-23h8l-7 35h-9L76 13l-5 22h-9zM120 0h11c6 0 9 3 9 9v17c0 6-3 9-9 9h-11c-6 0-9-3-9-9V9c0-6 3-9 9-9Zm2 7q-3 0-3 3v15q0 3 3 3h7q3 0 3-3V10q0-3-3-3z"/>
+              <path d="M144 0h18q9 0 9 9v5q0 6-6 8l7 13h-9l-6-12h-5v12h-8zm8 7v9h8q3 0 3-3v-3q0-3-3-3zM175 0h18q8 0 8 8v3q0 5-4 6 5 1 5 7v3q0 8-8 8h-19zm8 7v7h7q3 0 3-3v-1q0-3-3-3zm0 14v7h8q3 0 3-3v-1q0-3-3-3zM206 0h8v35h-8zM217 0h27v7h-9.5v28h-8V7H217z"/>
+            </svg>
+            <small><span>ORBITAL KART</span><span>MIT · anstap</span></small>
+          </h1>
+          <svg class="patch" viewBox="0 0 256 256" aria-hidden="true">
+            <circle cx="128" cy="128" r="127" fill="#19252c"/>
+            <circle cx="128" cy="128" r="115" fill="none" stroke="#e6b355" stroke-width="8"/>
+            <path d="M41 172Q128 108 215 172" fill="none" stroke="#f9f8ec" stroke-width="9"/>
+            <path d="M54 199 197 61" stroke="#f26536" stroke-width="14"/>
+            <circle cx="156" cy="75" r="12" fill="#fffdeb"/>
+          </svg>
+        </header>
+        <button class="command" id="start" data-do="start">START</button>
+        <button class="minor" data-do="settings">SETTINGS</button>
+        <div class="keys" id="keyboard">
+          <div><kbd>W</kbd><kbd>S</kbd><span>Gas / Brake</span></div>
+          <div><kbd>A</kbd><kbd>D</kbd><span>Steer</span></div>
+          <div><kbd>Space</kbd><span>Hop · Hold to drift</span></div>
+          <div><kbd>Shift</kbd><span>Boost</span></div>
+          <div><kbd>Q</kbd><kbd>E</kbd><span>Side jets</span><kbd>R</kbd>Reset</div>
+        </div>
+        <div class="keys screenKeys" id="screenKeys" hidden>
+          <div><kbd>AUTO</kbd><span>Throttle</span></div>
+          <div><kbd>◀ ▶</kbd><span>Steer</span></div>
+          <div><kbd>DRIFT</kbd><span>Tap to hop</span></div>
+          <div><kbd>DRIFT</kbd><span>Hold in a turn</span></div>
+          <div><kbd>BOOST</kbd><span>Use charge</span></div>
+        </div>
+      </section>
+      <section id="settings" hidden>
+        <h2 class="head">SETTINGS</h2>
+        <div class="config">
+          <label>Quality<select name="quality"><option value="auto">Auto</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="lowest">Lowest</option></select></label>
+          <label>Field of view<input type="range" name="fov" min="60" max="84"><output></output></label>
+          <label>Mouse sensitivity<input type="range" name="sens" min="0.25" max="2.5" step="0.05"><output></output></label>
+          <label>Invert Y<input type="checkbox" name="invertY"></label>
+          <label>Camera shake<input type="checkbox" name="shake"></label>
+          <label>Music<input type="range" name="music" min="0" max="1" step=".01"><output></output></label>
+          <label>Sounds<input type="range" name="sounds" min="0" max="1" step=".01"><output></output></label>
+        </div>
+        <button class="muted back" data-do="back">BACK</button>
+      </section>
+      <section id="checklist" hidden>
+        <h2 class="head">BEFORE LAUNCH <small id="count" role="status">0 / 4</small></h2>
+        <div class="check">ENGINE<span class="box" data-system="engine" role="checkbox" aria-label="Engine loaded" aria-checked="false"></span></div>
+        <div class="check">PHYSICS<span class="box" data-system="physics" role="checkbox" aria-label="Physics loaded" aria-checked="false"></span></div>
+        <div class="check">TRACK &amp; CREW<span class="box" data-system="world" role="checkbox" aria-label="Track and crew loaded" aria-checked="false"></span></div>
+        <div class="check">LAUNCH READY<span class="box" data-system="ready" role="checkbox" aria-label="Ready to race" aria-checked="false"></span></div>
+        <div id="pending"><span id="activity">Loading flight systems</span><span id="received"></span></div>
+        <button class="muted" data-do="cancel">CANCEL</button>
+      </section>
+      <section id="pause" class="held" hidden>
+        <h2 class="head">PAUSED <small>LOW ORBIT</small></h2>
+        <button class="command" data-do="pause">RESUME</button>
+        <button class="minor" data-do="start">RESTART</button>
+        <button class="minor" data-do="settings">SETTINGS</button>
+        <button class="minor" data-do="quit">QUIT</button>
+      </section>
+      <section id="result" hidden>
+        <h2 class="head">FINISH <small>LOW ORBIT</small></h2>
+        <div class="place">
+          <strong><span id="rank"></span><sup id="ordinal"></sup></strong>
+          <span id="stamp">NEW BEST</span>
+        </div>
+        <div class="score">Race time<strong id="time"></strong></div>
+        <div class="score">Personal best<strong id="best"></strong></div>
+        <button class="command" data-do="start">Race again</button>
+        <button class="muted" data-do="save" id="save">Save photo</button>
+      </section>
+      <section id="error" role="alert" hidden>
+        <h2 class="head">LAUNCH ON HOLD</h2>
+        <p>The race could not load. Check your connection and make sure WebGPU is available.</p>
+        <button class="muted" data-do="retry">RETRY</button>
+      </section>
+    </div>
+    <div id="spine" aria-hidden="true">
+      <svg viewBox="0 0 54 32">
+        <circle cx="42" cy="16" r="10.5" fill="#b7b2a7"/>
+        <circle cx="42" cy="17" r="9.1" fill="#fffcf1"/>
+        <circle cx="42" cy="16" r="8.8" fill="#14181a"/>
+        <path d="M22 19L43 24Q51 21 49 16L22 10" fill="#190f005f"/>
+        <path d="M8 20Q12 27 20 22" stroke="#151919" stroke-width="8" fill="none"/>
+        <path d="M9 21Q13 25 20 21" stroke="#8f9693" stroke-width="2.6" fill="none"/>
+        <g fill="none" stroke-linecap="round">
+          <path d="M11 22C0 20 1 8 9 8C20 7 42 6 42 17" stroke="#161c1f" stroke-width="10"/>
+          <path d="M10 22C0 18 3 8 10 8C23 7 42 7 42 16" stroke="#787a76" stroke-width="6"/>
+          <path d="M5 17C2 6 11 8 21 7L28 7" stroke="#fff9e7" stroke-width="2.6"/>
+          <path d="M33 8Q41 9 42 15" stroke="#d8d9ce" stroke-width="2.6"/>
+          <path d="M14 10L27 10" stroke="#b1b4b3" stroke-width="1.6"/>
+        </g>
+      </svg>
+    </div>
+  </main>
+  <div id="hint" role="status" hidden></div>
+  <div id="touch" hidden>
+    <button id="hold" data-do="pause" aria-label="Pause"><svg viewBox="0 0 32 32"><path fill="currentColor" d="M7 4h6v24H7zm12 0h6v24h-6z"/></svg></button>
+    <button data-key="KeyA" aria-label="Steer left"><svg viewBox="0 0 32 32"><path fill="currentColor" d="M5 16 24 3v26z"/></svg></button>
+    <button data-key="KeyD" aria-label="Steer right"><svg viewBox="0 0 32 32"><path fill="currentColor" d="M27 16 8 3v26z"/></svg></button>
+    <button data-key="Space">DRIFT</button>
+    <button data-key="ShiftLeft">BOOST</button>
+  </div>
+  <div id="rotate" role="status" hidden>
+    <div>
+      <svg viewBox="0 0 48 48" stroke="currentColor" stroke-width="3" fill="none">
+        <rect x="5" y="22" width="38" height="21" rx="4"/>
+        <path d="M37 30v5M9 17Q9 5 22 5h6q10 0 10 11l-6-6m6 6 6-6"/>
+      </svg>
+      Rotate your phone
+    </div>
+  </div>
+</div>
+<script type="module" src="../../web/nav.js"></script>
+<script type="module" id="entry">
+import './js/gesture.js'
+import './js/ui.js'
+const {install,stats}=await import('./gl2gpu.js')
+try { await install() } catch (e) { document.body.textContent='WebGPU required'; throw e }
+window.gpuStats=stats
+window.shim=await import('./gl2gpu.js')
+// Reserve the first transfer for the actual menu frame. In a film or
+// a bot run there is no presentation layer and no need to wait for paint.
+if (!document.documentElement.classList.contains('clean')) {
+  const poster=document.getElementById('poster')
+  await poster.decode().catch(()=>{})
+  if (poster.naturalWidth && !document.hidden) {
+    if (window.PerformanceObserver?.supportedEntryTypes?.includes('element')) {
+      await new Promise(resolve=>{
+        // Decoding does not guarantee the compositor has presented the frame.
+        const observer=new PerformanceObserver(list=>{
+          if (list.getEntries().some(e=>e.identifier==='poster')) done()
+        })
+        const limit=setTimeout(done,600)
+        function done(){
+          observer.disconnect()
+          clearTimeout(limit)
+          resolve()
+        }
+        observer.observe({type:'element',buffered:true})
+      })
+    } else await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+  }
+}
+import('./js/roadGlass.js').catch(()=>{})
+import('./js/racer.js').catch(()=>{})
+import('three').catch(()=>{})
+import('./js/main.js').catch(e=>{
+  window.FAILED=e.stack||String(e)
+  console.error(e)
+  window.flightCard.error()
+})
+</script>
+<script>
+// A static module fetch can fail before any of the code above runs.
+document.getElementById('entry').addEventListener('error',()=>{
+  window.FAILED='Could not load the flight card.'
+  if (window.flightCard) return window.flightCard.error()
+  document.getElementById('book').hidden=false
+  document.getElementById('error').hidden=false
+  document.querySelector('[data-do=retry]').onclick=()=>location.reload()
+})
+</script>
+</body></html>
