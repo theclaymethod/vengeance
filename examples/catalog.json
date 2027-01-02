@@ -76,10 +76,10 @@
     },
     {
       "id": "kerr-aurora",
-      "title": "Kerr Aurora",
+      "title": "Planetary Aurora & Kerr Photon Ring",
       "tier": "showcase",
-      "summary": "Orbit a spinning Kerr black hole as emerald and crimson aurora curtains bend around its Doppler-beamed photon ring.",
-      "alt": "A spinning black hole with an asymmetric golden photon ring framed by gravitationally lensed green and crimson aurora ribbons.",
+      "summary": "Switch between Earth’s polar aurora curtains from low orbit and a pure spinning Kerr black hole photon ring, both accelerated by a 3.8 KB neural field.",
+      "alt": "Emerald and crimson polar aurora curtains shimmer above Earth's curved blue atmospheric limb and glowing nightside city lights.",
       "thumb": "./examples/thumbs/kerr-aurora.webp",
       "embed": "./examples/kerr-aurora/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/kerr-aurora",

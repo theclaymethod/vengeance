@@ -80,7 +80,7 @@ Every offline teacher communicates via an immutable, SHA-256-verified **`rsp-v1`
 | **Anisotropic BRDF / Normals** | Single-scatter Charlie/GGX or analytic height | **3–5** `[3..6]` | `2088–3848 B` (0.16–0.31 ms) | `residual-guided` → `r2` |
 | **Micro-relief / Caustics / Portals** | Low-freq albedo/Snell/Schwarzschild + `exact_mask` | **5–6** `[4..7]` | `4920 B` (0.42 ms) + 1–4 exact cells | `qmc-boundary` / `residual` → `r2` |
 
-- **Stacking & adapters:** Sum parallel residuals `base(p) + ΔA(p) + ΔB(p)` in FP32; fuse stacked `@compute` passes `<= 2.5 ms` total (`--emit tally,pulse`); train downstream B on INT8-decoded `A_q(p)`; test shared-trunk adapters (`--shared-trunk --rooms ...`) with shuffled-adapter negative control (`<= 0.02` regression). Single-property edit: `node teachers/edit-fit.mjs --from ... --set wetness=0.96 --out dist/clay-02` → `./relic verify --out dist/clay-02`.
+- **Stacking, adapters & MoE expert banks:** Sum parallel residuals `base(p) + ΔA(p) + ΔB(p)` in FP32; fuse stacked `@compute` passes `<= 2.5 ms` total (`--emit tally,pulse`); train downstream B on INT8-decoded `A_q(p)`; test shared-trunk adapters (`--shared-trunk --rooms ...`) with shuffled-adapter negative control (`<= 0.02` regression). For multi-regime / multi-scale scenes, prefer homogeneous `K × 840 B` or `K × 1,104 B` (`<= 27 KB` FP32 uniform) expert banks via `bank.mjs` + `web/expert-bank.{js,wgsl}` indexed strictly as `BANK[expId * STRIDE]` (**NEVER** `switch`, which hits a `77.6×` divergence cliff vs `+0.6%`; see [docs/expert-banks.md](../../docs/expert-banks.md)). Single-property edit: `node teachers/edit-fit.mjs --from ... --set wetness=0.96 --out dist/clay-02` → `./relic verify --out dist/clay-02`.
 
 ## 5. Private Eval Hygiene & Visual Proof
 
