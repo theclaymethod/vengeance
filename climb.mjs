@@ -9,6 +9,7 @@ import {createHash} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import {crc32} from 'node:zlib'
 import {budgets,digest,tree,parity} from './eval.mjs'
+import {detectGpuState,withGpuReservation} from './scripts/gpu-queue.mjs'
 
 const root=dirname(fileURLToPath(import.meta.url))
 const sha256=buf=>createHash('sha256').update(buf).digest('hex')
@@ -47,14 +48,7 @@ export async function reference(file) {
 }
 
 function competitors() {
-  const rows=text('ps',['-axo','pid=,ppid=,command=']).trim().split('\n')
-    .map(l=>l.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
-  const parents=new Map(rows.map(([,pid,ppid])=>[pid,ppid])), ours=String(process.pid)
-  const related=(pid,t)=>{ while(pid && pid!=='0'){if(pid===t)return true;pid=parents.get(pid)} return false }
-  return rows.filter(([,pid,,cmd])=>!related(pid,ours) && !related(ours,pid) &&
-    (/^(?:\S*\/)?(?:relic|fit_ladder|ladder|pulse|pulsecapture|bloodshot|blender)(?: |$)/i.test(cmd) ||
-    (/^.*\.app\/Contents\/MacOS\/(Google Chrome|Chromium) /.test(cmd) &&
-     / --(?:headless|enable-automation|remote-debugging-pipe|enable-unsafe-webgpu)\b/.test(cmd) && !cmd.startsWith('/bin/')))).map(([,pid])=>Number(pid))
+  return detectGpuState().active.map(p => p.pid)
 }
 function utilization(){
   const readings=[...text('ioreg',['-r','-d','1','-c','IOAccelerator']).matchAll(/"Device Utilization %"=(\d+)/g)]
@@ -62,24 +56,26 @@ function utilization(){
   return Number(readings[0][1])
 }
 export async function isolated(work) {
-  const server=createServer(s=>s.destroy())
-  server.listen(47839,'127.0.0.1')
-  try { await once(server,'listening') } catch (e) { throw Error('GPU reservation unavailable: '+e.code) }
-  const samples=[]
-  let failure, timer
-  const observe=()=>{ const pids=competitors(); samples.push({ms:Date.now(),pids}); check(!pids.length,'Concurrent GPU worker PID '+pids.join(', ')) }
-  try {
-    const idle=[]
-    for(let i=0;i<3;i++){ observe(); idle.push(utilization()); check(idle[i]<25,'GPU busy before timing: '+idle[i]+'%'); await delay(250) }
-    const start=Date.now()
-    timer=setInterval(()=>{try{observe()}catch(e){failure=e}},250)
-    const result=await work()
-    observe()
-    if(failure) throw failure
-    const isolation={start,end:samples.at(-1).ms,idle,samples}
-    verifyIsolation(isolation)
-    return {result,isolation}
-  } finally { clearInterval(timer); server.close() }
+  return withGpuReservation({label:'relic-climb'}, async lease => {
+    const server=createServer(s=>s.destroy())
+    server.listen(47839,'127.0.0.1')
+    try { await once(server,'listening') } catch (e) { throw Error('GPU reservation unavailable: '+e.code) }
+    const samples=[]
+    let failure, timer
+    const observe=()=>{ const pids=competitors(); samples.push({ms:Date.now(),pids}); check(!pids.length,'Concurrent GPU worker PID '+pids.join(', ')) }
+    try {
+      const idle=[]
+      for(let i=0;i<3;i++){ observe(); idle.push(utilization()); check(idle[i]<25,'GPU busy before timing: '+idle[i]+'%'); await delay(250) }
+      const start=Date.now()
+      timer=setInterval(()=>{try{observe()}catch(e){failure=e}},250)
+      const result=await work()
+      observe()
+      if(failure) throw failure
+      const isolation={start,end:samples.at(-1).ms,idle,samples,gpu_reservation:{ticket_id:lease.ticket_id,wait_ms:lease.wait_ms,idle_helpers_passed:lease.idle_helpers_passed}}
+      verifyIsolation(isolation)
+      return {result,isolation}
+    } finally { clearInterval(timer); server.close() }
+  })
 }
 export function verifyIsolation({start,end,idle,samples}={}) {
   check(Number.isSafeInteger(start) && Number.isSafeInteger(end) && end>start &&

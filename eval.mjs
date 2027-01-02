@@ -433,11 +433,154 @@ async function zoomSweep(rawArgs) {
   }
 }
 
+const round3 = n => Number(n.toFixed(3))
+
+export function computeBaselineVariance(runs) {
+  if (!Array.isArray(runs) || runs.length < 2) {
+    throw Error('Repeated unchanged baseline requires at least 2 runs before candidates')
+  }
+  const p50s = runs.map(r => r?.gpu_ms?.p50)
+  const p95s = runs.map(r => r?.gpu_ms?.p95)
+  if (!p50s.every(v => Number.isFinite(v) && v >= 0) || !p95s.every(v => Number.isFinite(v) && v >= 0)) {
+    throw Error('All repeated baseline runs must have finite non-negative gpu_ms.p50 and gpu_ms.p95')
+  }
+  const mean = arr => arr.reduce((a, b) => a + b, 0) / arr.length
+  const stddev = (arr, m) => {
+    if (arr.length < 2) return 0
+    const variance = arr.reduce((acc, x) => acc + (x - m) ** 2, 0) / (arr.length - 1)
+    return Math.sqrt(variance)
+  }
+  const p50Mean = mean(p50s)
+  const p50Min = Math.min(...p50s)
+  const p50Max = Math.max(...p50s)
+  const p50Spread = p50Max - p50Min
+  const p50Stddev = stddev(p50s, p50Mean)
+  const varianceFloor = Math.max(p50Spread, p50Stddev)
+
+  const p95Mean = mean(p95s)
+  const p95Spread = Math.max(...p95s) - Math.min(...p95s)
+  const p95Stddev = stddev(p95s, p95Mean)
+
+  return {
+    run_count: runs.length,
+    p50_runs_ms: p50s.map(round3),
+    p50_mean_ms: round3(p50Mean),
+    p50_min_ms: round3(p50Min),
+    p50_max_ms: round3(p50Max),
+    run_to_run_p50_spread_ms: round3(p50Spread),
+    run_to_run_p50_stddev_ms: round3(p50Stddev),
+    run_to_run_p50_rel_pct: p50Mean > 0 ? round3((p50Spread / p50Mean) * 100) : 0,
+    variance_floor_ms: round3(varianceFloor),
+    p95_runs_ms: p95s.map(round3),
+    p95_mean_ms: round3(p95Mean),
+    run_to_run_p95_spread_ms: round3(p95Spread),
+    run_to_run_p95_stddev_ms: round3(p95Stddev),
+  }
+}
+
+export function classifyCandidate(baselineVariance, candidateRun) {
+  const cP50 = candidateRun?.gpu_ms?.p50
+  if (!Number.isFinite(cP50) || cP50 < 0) {
+    return {
+      verdict: 'INVALID',
+      gain_ms: null,
+      gain_pct: null,
+      variance_floor_ms: baselineVariance.variance_floor_ms,
+      exceeds_variance: false,
+      reason: 'candidate missing valid gpu_ms.p50',
+    }
+  }
+  const gainMs = baselineVariance.p50_mean_ms - cP50
+  const gainPct = baselineVariance.p50_mean_ms > 0
+    ? (gainMs / baselineVariance.p50_mean_ms) * 100
+    : 0
+  const floor = baselineVariance.variance_floor_ms
+  const absDelta = Math.abs(gainMs)
+
+  if (absDelta <= floor) {
+    return {
+      verdict: 'INCONCLUSIVE',
+      gain_ms: round3(gainMs),
+      gain_pct: round3(gainPct),
+      variance_floor_ms: floor,
+      exceeds_variance: false,
+      reason: `|delta| (${round3(absDelta)}ms) <= baseline run-to-run variance (${floor}ms)`,
+    }
+  }
+  if (gainMs > floor) {
+    return {
+      verdict: 'IMPROVED',
+      gain_ms: round3(gainMs),
+      gain_pct: round3(gainPct),
+      variance_floor_ms: floor,
+      exceeds_variance: true,
+      reason: `gain (${round3(gainMs)}ms) > baseline run-to-run variance (${floor}ms)`,
+    }
+  }
+  return {
+    verdict: 'REGRESSED',
+    gain_ms: round3(gainMs),
+    gain_pct: round3(gainPct),
+    variance_floor_ms: floor,
+    exceeds_variance: true,
+    reason: `regression (${round3(-gainMs)}ms) > baseline run-to-run variance (${floor}ms)`,
+  }
+}
+
+export function auditBenchmarkReport(report) {
+  const errors = []
+  const entries = []
+  const results = Array.isArray(report?.results) ? report.results : []
+  if (!results.length) errors.push('benchmark report contains no showcase results')
+
+  for (const r of results) {
+    if (r.status === 'skipped') continue
+    const baseRuns = r.baseline_runs
+    const cands = r.candidates || []
+    if (!Array.isArray(baseRuns) || baseRuns.length < 2) {
+      errors.push(`${r.id}: requires >= 2 repeated unchanged baseline runs before candidates (got ${baseRuns?.length ?? 0})`)
+      continue
+    }
+    const baseUrls = new Set(baseRuns.map(b => b.target_key || b.url || ''))
+    if (baseUrls.size !== 1) {
+      errors.push(`${r.id}: repeated baseline runs were not unchanged (${baseUrls.size} distinct targets)`)
+    }
+    let variance
+    try {
+      variance = computeBaselineVariance(baseRuns)
+    } catch (err) {
+      errors.push(`${r.id}: ${err.message}`)
+      continue
+    }
+    const lastBaselineEnd = Math.max(...baseRuns.map(b => Date.parse(b.finished_at || 0)))
+    const candidateAudits = []
+    for (const c of cands) {
+      const candStart = Date.parse(c.started_at || 0)
+      if (!Number.isFinite(lastBaselineEnd) || !Number.isFinite(candStart) || candStart < lastBaselineEnd) {
+        errors.push(`${r.id}/${c.label}: candidate started before repeated unchanged baseline finished`)
+      }
+      const expected = classifyCandidate(variance, c)
+      if (c.comparison?.verdict !== expected.verdict) {
+        errors.push(`${r.id}/${c.label}: recorded verdict ${c.comparison?.verdict} disagrees with variance gate ${expected.verdict}`)
+      }
+      candidateAudits.push({ label: c.label, ...expected })
+    }
+    entries.push({ id: r.id, baseline_runs: baseRuns.length, variance, candidates: candidateAudits })
+  }
+
+  return { pass: errors.length === 0, errors, entries }
+}
+
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const [arg,source,copy,...extra]=process.argv.slice(2)
   try {
     if (arg==='--zoom-sweep') {
       await zoomSweep(process.argv.slice(3))
+    } else if (arg==='--benchmark-gate' && source && !copy) {
+      const report = JSON.parse(await readFile(source, 'utf8'))
+      const res = auditBenchmarkReport(report)
+      console.log(JSON.stringify(res, null, 2))
+      if (!res.pass) process.exitCode = 1
     } else if (arg==='--parity' && source && copy && !extra.length) {
       const m=await depths(source,copy); console.log(JSON.stringify(m)); if (!m.pass) process.exitCode=1
     } else if (arg==='--lock' && source && copy && !extra.length) {
@@ -446,6 +589,6 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       if (s1!==s2) throw Error('Source and reference copy differ')
       console.log(JSON.stringify({source:resolve(source),copy:resolve(copy),sha256:s1}))
     } else if (arg && !source && !arg.startsWith('--')) await audit(arg)
-    else throw Error('Usage: relic eval RESULTS.json | relic eval --lock SOURCE COPY | relic eval --parity ORIGINAL.f32 PORT.f32 | relic verify --zoom-sweep URL')
+    else throw Error('Usage: relic eval RESULTS.json | relic eval --lock SOURCE COPY | relic eval --parity ORIGINAL.f32 PORT.f32 | relic eval --benchmark-gate REPORT.json | relic verify --zoom-sweep URL')
   } catch (e) { console.error(e.message); process.exitCode=1 }
 }

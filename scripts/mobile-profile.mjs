@@ -12,6 +12,12 @@ import { access, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cpus } from 'node:os'
+import { withGpuReservation } from './gpu-queue.mjs'
+import {
+  auditBenchmarkReport,
+  classifyCandidate,
+  computeBaselineVariance,
+} from '../eval.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -67,6 +73,15 @@ async function loadPlaywright() {
   )
 }
 
+function parseCandidateSpec(spec) {
+  const eq = spec.indexOf('=')
+  if (eq === -1) return { label: spec, query: spec }
+  const label = spec.slice(0, eq).trim()
+  const query = spec.slice(eq + 1).trim()
+  if (!label) throw new Error(`Invalid --candidate spec (empty label): ${spec}`)
+  return { label, query }
+}
+
 function parseArgs(argv) {
   const opts = {
     all: false,
@@ -79,6 +94,10 @@ function parseArgs(argv) {
     height: 844,
     dpr: 3,
     query: '',
+    baselineRuns: 2,
+    candidates: [],
+    useGpuQueue: true,
+    gpuQueueDir: null,
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -91,7 +110,19 @@ function parseArgs(argv) {
     else if (a === '--height') opts.height = Number(argv[++i]) || 844
     else if (a === '--dpr') opts.dpr = Number(argv[++i]) || 3
     else if (a === '--query') opts.query = argv[++i] || ''
+    else if (a === '--baseline-runs') opts.baselineRuns = Number(argv[++i])
+    else if (a === '--candidate') opts.candidates.push(parseCandidateSpec(argv[++i] || ''))
+    else if (a === '--no-gpu-queue') opts.useGpuQueue = false
+    else if (a === '--gpu-queue-dir') opts.gpuQueueDir = resolve(argv[++i])
     else if (!a.startsWith('-')) opts.ids.push(a)
+  }
+  if (!Number.isInteger(opts.baselineRuns) || opts.baselineRuns < 1) {
+    throw new Error('--baseline-runs must be an integer >= 1')
+  }
+  if (opts.candidates.length > 0 && opts.baselineRuns < 2) {
+    throw new Error(
+      `Repeated unchanged baseline (--baseline-runs >= 2) is required before evaluating candidates (got --baseline-runs ${opts.baselineRuns})`,
+    )
   }
   if (!opts.all && opts.ids.length === 0) {
     opts.all = true
@@ -214,7 +245,8 @@ const PROFILER_INIT_SCRIPT = () => {
   }
 }
 
-async function profileShowcase(context, origin, piece, opts) {
+async function profileShowcaseOnce(context, origin, piece, opts, queryOverride = null) {
+  const startedAt = new Date().toISOString()
   const embed = piece.embed || `./examples/${piece.id}/`
   if (/^https?:\/\//i.test(embed)) {
     return {
@@ -222,6 +254,9 @@ async function profileShowcase(context, origin, piece, opts) {
       title: piece.title || piece.id,
       status: 'skipped',
       reason: 'external embed URL',
+      target_key: embed,
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
       canvas: null,
       gpu_ms: null,
       webgl_contexts: 0,
@@ -237,6 +272,9 @@ async function profileShowcase(context, origin, piece, opts) {
         title: piece.title || piece.id,
         status: 'skipped',
         reason: `missing required asset ${piece.requires}`,
+        target_key: embed,
+        started_at: startedAt,
+        finished_at: new Date().toISOString(),
         canvas: null,
         gpu_ms: null,
         webgl_contexts: 0,
@@ -246,8 +284,10 @@ async function profileShowcase(context, origin, piece, opts) {
   }
 
   const relUrl = embed.replace(/^\.\//, '/')
-  const qs = opts.query ? (opts.query.startsWith('?') ? opts.query : `?${opts.query}`) : ''
-  const url = `${origin}${relUrl}${qs}`
+  const rawQuery = queryOverride !== null ? queryOverride : opts.query
+  const qs = rawQuery ? (rawQuery.startsWith('?') ? rawQuery : `?${rawQuery}`) : ''
+  const targetKey = `${relUrl}${qs}`
+  const url = `${origin}${targetKey}`
 
   const page = await context.newPage()
   const errors = []
@@ -375,6 +415,10 @@ async function profileShowcase(context, origin, piece, opts) {
       title: piece.title || piece.id,
       status: measurement.devices > 0 ? 'ok' : 'error',
       reason: measurement.devices > 0 ? null : 'no WebGPU device created',
+      target_key: targetKey,
+      query: rawQuery,
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
       canvas: measurement.canvas,
       gpu_ms: gpuStats,
       raf_ms: rafStats,
@@ -390,6 +434,10 @@ async function profileShowcase(context, origin, piece, opts) {
       title: piece.title || piece.id,
       status: 'error',
       reason: err.message || String(err),
+      target_key: targetKey,
+      query: rawQuery,
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
       canvas: null,
       gpu_ms: null,
       raf_ms: null,
@@ -402,15 +450,79 @@ async function profileShowcase(context, origin, piece, opts) {
   }
 }
 
+async function profileShowcase(context, origin, piece, opts) {
+  // Always execute repeated unchanged baseline runs BEFORE any candidate runs.
+  const baselineRuns = []
+  for (let runIdx = 0; runIdx < opts.baselineRuns; runIdx++) {
+    const run = await profileShowcaseOnce(context, origin, piece, opts, opts.query)
+    if (run.status === 'skipped') return run
+    baselineRuns.push({ run_index: runIdx + 1, ...run })
+  }
+
+  const allBaselineOk = baselineRuns.every(r => r.status === 'ok' && r.gpu_ms?.p50 != null)
+  const baselineVariance =
+    allBaselineOk && baselineRuns.length >= 2
+      ? computeBaselineVariance(baselineRuns)
+      : null
+
+  const candidateResults = []
+  for (const cand of opts.candidates) {
+    const candRun = await profileShowcaseOnce(context, origin, piece, opts, cand.query)
+    const comparison =
+      baselineVariance && candRun.status === 'ok'
+        ? classifyCandidate(baselineVariance, candRun)
+        : {
+            verdict: 'INVALID',
+            gain_ms: null,
+            gain_pct: null,
+            variance_floor_ms: baselineVariance?.variance_floor_ms ?? null,
+            exceeds_variance: false,
+            reason: baselineVariance
+              ? `candidate run status=${candRun.status}`
+              : 'baseline variance unavailable',
+          }
+    candidateResults.push({
+      label: cand.label,
+      ...candRun,
+      comparison,
+    })
+  }
+
+  const primary = baselineRuns[0]
+  return {
+    id: piece.id,
+    title: piece.title || piece.id,
+    status: allBaselineOk ? 'ok' : primary.status,
+    reason: allBaselineOk ? null : baselineRuns.find(r => r.reason)?.reason || null,
+    canvas: primary.canvas,
+    gpu_ms: baselineVariance
+      ? {
+          ...primary.gpu_ms,
+          p50: baselineVariance.p50_mean_ms,
+          p95: baselineVariance.p95_mean_ms,
+        }
+      : primary.gpu_ms,
+    raf_ms: primary.raf_ms,
+    on_demand: primary.on_demand,
+    total_submits: primary.total_submits,
+    webgl_contexts: baselineRuns.reduce((sum, r) => sum + (r.webgl_contexts || 0), 0),
+    webgpu_contexts: primary.webgpu_contexts,
+    errors: baselineRuns.flatMap(r => r.errors || []),
+    baseline_runs: baselineRuns,
+    baseline_variance: baselineVariance,
+    candidates: candidateResults,
+  }
+}
+
 function formatMarkdownTable(report) {
   const lines = [
-    `### Relic Mobile GPU Profile (\`${report.viewport.width}x${report.viewport.height} @ dpr=${report.viewport.dpr}\`, ${report.frames} frames after ${report.warmup} warmup)`,
+    `### Relic Mobile GPU Profile (\`${report.viewport.width}x${report.viewport.height} @ dpr=${report.viewport.dpr}\`, ${report.frames} frames after ${report.warmup} warmup, ${report.baseline_runs}× unchanged baseline)`,
     '',
     `- **Host:** ${report.host}`,
     `- **Timestamp:** ${report.timestamp}`,
     '',
-    '| Showcase | Status | Canvas (px) | Pixels | Eff. DPR | GPU p50 (ms) | GPU p95 (ms) | WebGL | Errors |',
-    '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| Showcase | Status | Canvas (px) | Pixels | Eff. DPR | Base p50 (ms) | Run Spread (ms) | Base p95 (ms) | WebGL | Errors |',
+    '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
   ]
 
   for (const r of report.results) {
@@ -418,11 +530,42 @@ function formatMarkdownTable(report) {
     const px = r.canvas ? r.canvas.pixels.toLocaleString('en-US') : '—'
     const effDpr = r.canvas?.effectiveDpr != null ? `${r.canvas.effectiveDpr}×` : '—'
     const p50 = r.gpu_ms?.p50 != null ? r.gpu_ms.p50.toFixed(3) : '—'
+    const spread =
+      r.baseline_variance?.variance_floor_ms != null
+        ? `±${r.baseline_variance.variance_floor_ms.toFixed(3)}`
+        : '—'
     const p95 = r.gpu_ms?.p95 != null ? r.gpu_ms.p95.toFixed(3) : '—'
     const status = r.status === 'skipped' ? `skipped (${r.reason})` : r.status
     lines.push(
-      `| \`${r.id}\` | ${status} | ${dim} | ${px} | ${effDpr} | ${p50} | ${p95} | ${r.webgl_contexts ?? 0} | ${(r.errors || []).length} |`,
+      `| \`${r.id}\` | ${status} | ${dim} | ${px} | ${effDpr} | ${p50} | ${spread} | ${p95} | ${r.webgl_contexts ?? 0} | ${(r.errors || []).length} |`,
     )
+  }
+
+  const candRows = report.results.flatMap(r =>
+    (r.candidates || []).map(c => ({ id: r.id, base: r.baseline_variance, cand: c })),
+  )
+  if (candRows.length) {
+    lines.push(
+      '',
+      '#### Candidate Comparisons (vs Repeated Unchanged Baseline Variance)',
+      '',
+      '| Showcase | Candidate | Cand p50 (ms) | Gain (ms) | Variance Floor (ms) | Verdict | Reason |',
+      '| --- | --- | ---: | ---: | ---: | --- | --- |',
+    )
+    for (const { id, cand } of candRows) {
+      const cp50 = cand.gpu_ms?.p50 != null ? cand.gpu_ms.p50.toFixed(3) : '—'
+      const gain =
+        cand.comparison?.gain_ms != null
+          ? `${cand.comparison.gain_ms >= 0 ? '+' : ''}${cand.comparison.gain_ms.toFixed(3)}`
+          : '—'
+      const floor =
+        cand.comparison?.variance_floor_ms != null
+          ? cand.comparison.variance_floor_ms.toFixed(3)
+          : '—'
+      lines.push(
+        `| \`${id}\` | \`${cand.label}\` | ${cp50} | ${gain} | ${floor} | **${cand.comparison?.verdict || 'INVALID'}** | ${cand.comparison?.reason || ''} |`,
+      )
+    }
   }
   lines.push('')
   return lines.join('\n')
@@ -447,70 +590,99 @@ async function main() {
     }
   }
 
-  const { chromium } = await loadPlaywright()
-  const { server, origin } = await startStaticServer(ROOT)
+  const runProfile = async lease => {
+    const { chromium } = await loadPlaywright()
+    const { server, origin } = await startStaticServer(ROOT)
 
-  const chromePath =
-    process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  const launchOpts = {
-    headless: true,
-    args: [
-      '--enable-unsafe-webgpu',
-      '--use-angle=metal',
-      '--ignore-gpu-blocklist',
-      '--disable-gpu-sandbox',
-    ],
+    const chromePath =
+      process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    const launchOpts = {
+      headless: true,
+      args: [
+        '--enable-unsafe-webgpu',
+        '--use-angle=metal',
+        '--ignore-gpu-blocklist',
+        '--disable-gpu-sandbox',
+      ],
+    }
+    if (await exists(chromePath)) {
+      launchOpts.executablePath = chromePath
+    }
+
+    let browser
+    try {
+      browser = await chromium.launch(launchOpts)
+      const context = await browser.newContext({
+        viewport: { width: opts.width, height: opts.height },
+        deviceScaleFactor: opts.dpr,
+        hasTouch: true,
+        isMobile: true,
+      })
+
+      const results = []
+      for (const piece of targets) {
+        process.stderr.write(`Profiling ${piece.id} (${opts.baselineRuns}× baseline${opts.candidates.length ? ` + ${opts.candidates.length} candidate(s)` : ''})... `)
+        const res = await profileShowcase(context, origin, piece, opts)
+        const candText = (res.candidates || [])
+          .map(c => `${c.label}:${c.comparison?.verdict}`)
+          .join(',')
+        const summary =
+          res.status === 'ok'
+            ? `${res.canvas?.width || 0}x${res.canvas?.height || 0} | base_p50=${res.gpu_ms?.p50 ?? '—'}ms (spread=${res.baseline_variance?.variance_floor_ms ?? '—'}ms) | webgl=${res.webgl_contexts} err=${res.errors.length}${candText ? ` | ${candText}` : ''}`
+            : `${res.status}: ${res.reason || res.errors[0] || ''}`
+        process.stderr.write(`${summary}\n`)
+        results.push(res)
+      }
+
+      await context.close()
+
+      const report = {
+        timestamp: new Date().toISOString(),
+        host: cpus()[0]?.model || 'unknown',
+        viewport: { width: opts.width, height: opts.height, dpr: opts.dpr },
+        warmup: opts.warmup,
+        frames: opts.frames,
+        baseline_runs: opts.baselineRuns,
+        gpu_reservation: lease
+          ? {
+              ticket_id: lease.ticket_id,
+              wait_ms: lease.wait_ms,
+              idle_helpers_passed: lease.idle_helpers_passed ?? null,
+              lock_paths: lease.lock_paths,
+            }
+          : null,
+        results,
+      }
+      if (opts.baselineRuns >= 2) {
+        report.benchmark_gate = auditBenchmarkReport(report)
+      }
+
+      const md = formatMarkdownTable(report)
+      if (opts.out) {
+        const outAbs = resolve(ROOT, opts.out)
+        await mkdir(dirname(outAbs), { recursive: true })
+        await writeFile(outAbs, JSON.stringify(report, null, 2) + '\n')
+        const mdPath = outAbs.endsWith('.json') ? outAbs.replace(/\.json$/, '.md') : `${outAbs}.md`
+        await writeFile(mdPath, md)
+        process.stderr.write(`Wrote ${outAbs} and ${mdPath}\n`)
+      }
+      process.stdout.write(md)
+    } finally {
+      if (browser) await browser.close().catch(() => {})
+      server.close()
+    }
   }
-  if (await exists(chromePath)) {
-    launchOpts.executablePath = chromePath
-  }
 
-  let browser
-  try {
-    browser = await chromium.launch(launchOpts)
-    const context = await browser.newContext({
-      viewport: { width: opts.width, height: opts.height },
-      deviceScaleFactor: opts.dpr,
-      hasTouch: true,
-      isMobile: true,
-    })
-
-    const results = []
-    for (const piece of targets) {
-      process.stderr.write(`Profiling ${piece.id}... `)
-      const res = await profileShowcase(context, origin, piece, opts)
-      const summary =
-        res.status === 'ok'
-          ? `${res.canvas?.width || 0}x${res.canvas?.height || 0} | p50=${res.gpu_ms?.p50 ?? '—'}ms p95=${res.gpu_ms?.p95 ?? '—'}ms | webgl=${res.webgl_contexts} err=${res.errors.length}`
-          : `${res.status}: ${res.reason || res.errors[0] || ''}`
-      process.stderr.write(`${summary}\n`)
-      results.push(res)
-    }
-
-    await context.close()
-
-    const report = {
-      timestamp: new Date().toISOString(),
-      host: cpus()[0]?.model || 'unknown',
-      viewport: { width: opts.width, height: opts.height, dpr: opts.dpr },
-      warmup: opts.warmup,
-      frames: opts.frames,
-      results,
-    }
-
-    const md = formatMarkdownTable(report)
-    if (opts.out) {
-      const outAbs = resolve(ROOT, opts.out)
-      await mkdir(dirname(outAbs), { recursive: true })
-      await writeFile(outAbs, JSON.stringify(report, null, 2) + '\n')
-      const mdPath = outAbs.endsWith('.json') ? outAbs.replace(/\.json$/, '.md') : `${outAbs}.md`
-      await writeFile(mdPath, md)
-      process.stderr.write(`Wrote ${outAbs} and ${mdPath}\n`)
-    }
-    process.stdout.write(md)
-  } finally {
-    if (browser) await browser.close().catch(() => {})
-    server.close()
+  if (opts.useGpuQueue) {
+    await withGpuReservation(
+      {
+        label: 'relic-mobile-profile',
+        ...(opts.gpuQueueDir ? { queueDir: opts.gpuQueueDir } : {}),
+      },
+      runProfile,
+    )
+  } else {
+    await runProfile(null)
   }
 }
 
