@@ -120,6 +120,21 @@ Every `rsp-v1` manifest MUST include:
 | **`vgpu-prism` / `r3v`** | via `wgsl` / `bloodshot` pack | Spectral dispersion, prism caustics, and Metal/WebGPU cross-validated reference renders | Reference pipeline (`pack`) | **Smarty (M5 Pro)** | Internal / MIT | Export linear spectral-integrated RGB `.rgba` + analytic Snell/Fresnel base into `rsp-v1`. |
 | **JONSWAP FFT** | via `wgsl` / `physika` pack | Ocean gravity-capillary wave spectrum, directional spreading, foam/whitewater Jacobian crests | Reference pipeline (`pack`) | Local Metal / **Smarty (M5 Pro)** | Public domain / MIT | Keep JONSWAP FFT displacement + analytic normal as `base.f32`; distill only breaking/foam/subsurface residual. |
 
+### Verified Smarty M5 Pro Teacher Capability Matrix (`2027-01-01`)
+
+Verified live on **Smarty** (`Mac17,8`, Apple M5 Pro, 18 CPU cores, 20 GPU cores, **Metal 4**, 64 GB unified memory, macOS 27.3.1):
+
+| Teacher | Status | Smarty Path / Venv | Backend | Live Smoke Test |
+| --- | --- | --- | --- | --- |
+| `bloodshot` | `RUNNABLE` | `/Users/clayton/dev/bloodshot/scripts/bloodshot` | **MetalRT** | `307/307` GPU tests passed (`0 failed`). |
+| `physika` | `RUNNABLE` | `/Users/clayton/dev/teachers/.venv/bin/python` (`physika==0.5.0`) | **Metal** (`libphysika_cloth.dylib`) / 18-thread CPU | 10-frame `.vsim` bake in **0.279 s** (92.9 KB, `ok: true`). |
+| `cycles` | `RUNNABLE` | `/Applications/Blender.app/Contents/MacOS/Blender` (`5.3.0`) | **Metal** (M5 Pro 20-core GPU) | Headless 64×64 4-SPP Metal render in **0.64 s**. |
+| `taichi` | `RUNNABLE` | `/Users/clayton/dev/teachers/.venv/bin/python` (`taichi==1.7.4`) | **Metal** | `ti.init(arch=ti.metal)` kernel in **0.068 s**. |
+| `genesis` | `RUNNABLE` | `/Users/clayton/dev/teachers/.venv/bin/python` (`genesis-world==1.8.0`) | **Metal** | `gs.init(backend=gs.metal)` 5-step scene in **26.9 s** (run in separate process from `taichi` to avoid LLVM option collision). |
+| `warp` | `RUNNABLE` | `/Users/clayton/dev/teachers/.venv/bin/python` (`warp-lang==1.20.1`) | **CPU** (`arm`; no macOS GPU backend) | `@wp.kernel` CPU smoke in **0.751 s**. |
+| `diff-bpy` / `MatDuet` | `RUNNABLE` (`diff-bpy`) / `SANDBOX-ONLY` (`MatDuet`) | `/Users/clayton/dev/teachers/.venv-diffbpy/bin/python` (`Python 3.13`, `bpy==5.2.0`, `torch==2.16.0`) | **Metal (PyTorch MPS)** | 50-step differentiable shader Adam fit in **2.441 s** (`final_loss=0.003786`); outer MatDuet agent loop intentionally disabled outside credential-free sandbox. |
+| `wgsl` / `relic` | `RUNNABLE` | `/Users/clayton/dev/vengeance/relic` (Blood `0.0.30`) | **Metal 4 / Chrome 159 WebGPU** | `./build.sh` clean, `.relic/runtime.wasm` 4,554 B zero imports. |
+
 ### Smarty Dispatch Protocol
 
 Never run `ssh smarty` directly. Use `relic teacher dispatch <spec.json> --host smarty` to emit a structured T3 dispatch manifest targeting Smarty (`environmentId: "78eeee5d-d941-4f0d-9d1c-8c43f8fef4e3"`), syncing commits via Git (`Dummy <-> GitHub <-> Smarty`) before running `relic teacher bake` and `relic teacher verify` on Smarty.
@@ -143,3 +158,4 @@ Never run `ssh smarty` directly. Use `relic teacher dispatch <spec.json> --host 
 | `corsavento.com` | Corsa Vento — automotive WebGPU showcase | Clearcoat dual-lobe BRDF, grazing Fresnel reflection sharpness, wheel-arch ambient occlusion, and clean silhouette anti-aliasing. |
 | `ravine.diffusion-0070.chatgpt.site` | Ravine — procedural canyon & atmospheric study | Stratified cliff displacement, aerial perspective depth cueing, and sun-shaft scattering decoupled from terrain albedo. |
 | `alpine-viper.pages.dev` | Alpine Viper — high-speed flight & cloud WebGPU study | Tilted smoothstepped 3D cloud sampling, HUD readability over bright HDR sky, Mach/buffet camera cues, and 60 FPS frame pacing. |
+| `highpass.alexmichael.net` | High Pass — automotive WebGPU reflection & driving study | Time-sliced double-buffered `256²` `rgba16float` live car cubemap probe + coarse-mip local bounce (`mix(ambient, probe*PI, 0.65)`), dual-lobe clearcoat (`0.045` over `0.42–0.74` metallic base) + specular AA, mip-locked (`fwidth`) `0.6 mm` metallic flakes + angle-dependent paint flop + premultiplied car glass + rain beads, analytical overhead streetlamp ribbon, two-regime damp/puddle normal flattening (97%), and 4-term chase camera. Also wrapped as reusable Relic teacher `teachers/pilots/07-highpass-automotive.wgsl` (Techniques #1 & #5). |
