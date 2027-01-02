@@ -10,8 +10,8 @@ Relic separates **offline truth generation** (path tracers, differentiable physi
 
 ```sh
 relic teacher list [--json]
-relic teacher bake <spec.json> --out <pack_dir>
-relic teacher pack <native_artifact> --adapter <name> --out <pack_dir> [--base <base.f32|wgsl>]
+relic teacher bake [<spec.json>] [--teacher <name>] [--shader <path>] [--recipe <name>] --out <pack_dir>
+relic teacher pack <native_artifact> --adapter <name> --out <pack_dir> [--base <base.f32|wgsl>] [--recipe <name>]
 relic teacher inspect <pack_dir> [--json]
 relic teacher verify <pack_dir> [--json]
 relic teacher dispatch <spec.json> --host smarty [--out <pack_dir>]
@@ -19,11 +19,11 @@ relic teacher dispatch <spec.json> --host smarty [--out <pack_dir>]
 
 | Subcommand | Purpose |
 | --- | --- |
-| `list` | Probes host capabilities (Apple Silicon Metal, CPU/RAM) and all adapters (`wgsl`, `physika`, `bloodshot`, `cycles`, `warp`, `taichi`, `genesis`, `matduet`). Prints a table or `--json`. |
-| `bake` | Runs the adapter named in `<spec.json>` and writes an immutable `rsp-v1` sample pack plus frozen `ref_hi/` plates. |
-| `pack` | Ingests an existing native artifact (`.vsim`, `.exr`/`.rgba`, `.npy`/`.f32`, `.wgsl`, or Blender `.py`) into `rsp-v1`, pairing it with an optional `--base` analytic baseline. |
-| `inspect` | Zero-load inspection of `manifest.json` headers, split counts, file sizes, and expected SHA-256 digests. |
-| `verify` | Enforces every `rsp-v1` invariant (schema, digests, byte lengths, finite floats, non-negative importance, disjoint split keys, frozen `ref_hi/` hashes). Exits nonzero on any violation. |
+| `list` | Probes host capabilities (Apple Silicon Metal, CPU/RAM) and all adapters (`wgsl`, `self-distill`, `physika`, `bloodshot`, `cycles`, `astro-sim`, `warp`, `taichi`, `genesis`, `matduet`). Prints a table or `--json`. |
+| `bake` | Runs the adapter named in `<spec.json>` (or `--teacher`) and writes an immutable `rsp-v1` sample pack, frozen `ref_hi/` plates, and a canonical `relic-provenance-v1` honesty receipt. |
+| `pack` | Ingests an existing native artifact (`.vsim`, `.exr`/`.rgba`, `.npy`/`.f32`, `.json`, `.wgsl`, or Blender `.py`) into `rsp-v1`, pairing it with an optional `--base` analytic baseline. |
+| `inspect` | Zero-load inspection of `manifest.json` headers, `relic-provenance-v1` receipt, split counts, file sizes, and expected SHA-256 digests. |
+| `verify` | Enforces every `rsp-v1` invariant (schema, digests, byte lengths, finite floats, non-negative importance, disjoint split keys, frozen `ref_hi/` hashes, and `relic-provenance-v1` receipt). Exits nonzero on any violation. |
 | `dispatch` | Emits a T3 Smarty dispatch manifest (`environmentId: "78eeee5d-d941-4f0d-9d1c-8c43f8fef4e3"`) with git branch sync steps, without attempting `ssh smarty`. |
 
 ### Example WGSL bake & verify
@@ -69,7 +69,7 @@ An `rsp-v1` pack is a self-contained, immutable directory:
 Every `rsp-v1` manifest MUST include:
 
 - `schema`: `"rsp-v1"`
-- `teacher`: adapter identifier (`wgsl`, `physika`, `bloodshot`, `cycles`, `warp`, `taichi`, `genesis`, `matduet`)
+- `teacher`: adapter identifier (`wgsl`, `self-distill`, `physika`, `bloodshot`, `cycles`, `astro-sim`, `warp`, `taichi`, `genesis`, `matduet`)
 - `version`: semantic or container version string
 - `seed`: integer RNG/sampling seed
 - `units`: non-empty string or object declaring physical units (e.g. `{"length":"m","angle":"rad","radiance":"linear_rgb","time":"s"}`)
@@ -83,6 +83,24 @@ Every `rsp-v1` manifest MUST include:
 - `splits`: `{ "codes": {...}, "counts": {...}, "keys": { "<split>": [...] } }`
 - `ref_hi`: `{ "dir": "ref_hi", "plates": { "<filename>": "<sha256>" } }`
 - `digests`: SHA-256 map for all five binary files (`features.f32`, `base.f32`, `target.f32`, `importance.f32`, `splits.bin`)
+- `provenance`: canonical `relic-provenance-v1` honesty receipt (modeled on `astro-sim`'s `frame.provenance.to_json()`):
+  ```json
+  {
+    "schema": "relic-provenance-v1",
+    "teacher": "self-distill",
+    "teacher_version": "1.0.0",
+    "recipe": "light.wgsl",
+    "seed": 42,
+    "host": "Dummy.local",
+    "backend": "metal",
+    "sample_count": 4096,
+    "input_dim": 4,
+    "output_dim": 3,
+    "sample_sha256": "<64-char hex binding all 5 binary sample files>",
+    "source_sha256": "<64-char hex of teacher shader/artifact>",
+    "generated_at": "2027-01-01T00:00:00.000Z"
+  }
+  ```
 
 ### Split Codes (`splits.bin`)
 
@@ -104,6 +122,7 @@ Every `rsp-v1` manifest MUST include:
 4. All `importance.f32` entries are `>= 0`.
 5. Every byte in `splits.bin` is in `{0, 1, 2, 3, 4}`, `train` is non-empty, at least one `heldout_*` split is non-empty, observed counts match `manifest.splits.counts`, and `manifest.splits.keys` has **zero overlap** between any two splits.
 6. `ref_hi/` exists and every plate listed in `manifest.ref_hi.plates` exists on disk with a matching SHA-256 hash.
+7. `manifest.provenance` is a valid `relic-provenance-v1` receipt: `teacher`, `seed`, `sample_count`, `input_dim`, and `output_dim` match the manifest, `source_sha256` is a 64-char hex SHA-256, `generated_at` is a valid ISO-8601 timestamp, and `sample_sha256` matches the canonical SHA-256 computed across all five binary sample files.
 
 ---
 
@@ -112,6 +131,8 @@ Every `rsp-v1` manifest MUST include:
 | Teacher | Adapter | Capabilities | Adapter Status | Primary Host | License | Operational & Sandbox Constraints |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Relic WGSL** (`teachers/*.wgsl`) | `wgsl` | Metal compute evaluation of `base`/`residualBase`/`teacher`, Sobol/Halton sampling, `ref_hi` PPM plates | **Ready** (end-to-end local Metal) | Local Apple Silicon (`Metal`) | MIT | Supports Relic WGSL subset (`fn` at col 0, `// --- residual ---`, `// --- teacher ---`). |
+| **Relic Self-Distillation** | `self-distill` | Heavy/high-SPP or multi-band WGSL/Metal reference shaders (high-step raymarchers, high-SPP path tracers, wide reference MLPs) → deterministic `rsp-v1` packs for tighter downstream `840–4,920 B` INT8 budgets | **Ready** (local Metal on Dummy & Smarty via `wgsl.mjs`) | Local Apple Silicon (`Metal`) / **Smarty (M5 Pro)** | MIT | Reuses `teachers/adapters/wgsl.mjs` out of the box; also packs pre-evaluated `.npy`/`.f32` teacher dumps. |
+| **`bcjordan/astro-sim`** | `astro-sim` | 6 astrophysics & optical recipes (`EarthOrbitRecipe`, `KerrWavefrontTracer`, `HLLCSolver`, `ISMTurbulenceRecipe` / `adding_doubling_slab`, `blackbody_bt2020`, `FourierPSFPass`), GPU/CPU backends (`cuda`, `metal`, `webgpu`, `cpu`), and `frame.provenance.to_json()` honesty receipt | **Pack ready** (`.npy`/`.f32`/`.rgba`/`.json`); bake when `astro_sim` installed | **Smarty (M5 Pro)** / Linux CUDA | MIT | Probes `ASTRO_SIM_PYTHON`, `/Users/clayton/dev/teachers/.venv/bin/python`, `python3`; returns structured `pack-only` diagnostic with Smarty dispatch instructions when not installed locally. |
 | **`voyager-so/physika`** | `physika` | Fluid/cloth/MPM/XPBD physics bake, `--json` inspect/bake/`export-vdb`, `.vsim` binary/JSON column reader | **Pack ready** (pure-Node `.vsim`); CLI bake on Smarty | **Smarty (M5 Pro)** | MIT / Apache-2.0 (upstream) | Dispatch heavy fluid/whitewater rollouts to Smarty via `relic teacher dispatch --host smarty`. |
 | **`iamNCJ/MatDuet` + `diff-bpy`** | `matduet` | Procedural Blender node-graph material synthesis & differentiable BRDF/SVBRDF maps | **Pack ready**; sandbox-gated bake | **Sandboxed Linux / Docker** | Research / Apache-2.0 (upstream) | **SECURITY CRITICAL:** MatDuet executes **untrusted agent-generated Python (`bpy`)**. Never run on Dummy or Smarty with host credentials. Adapter refuses `bake` unless `RELIC_MATDUET_SANDBOX=1` inside a credential-free, network-restricted container. |
 | **Bloodshot (MetalRT)** | `bloodshot` | Hardware MetalRT path tracing, linear HDR `.rgba`/`.exr` plates, multi-bounce GI/caustics | **Ready** (when `bloodshot` installed) | **Smarty (M5 Pro)** | Internal / Proprietary | Preferred offline 3D path tracer on Apple Silicon; export linear float32 `.rgba` or EXR AOVs. |
