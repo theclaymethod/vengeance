@@ -25,6 +25,7 @@ priv const HELP:str = """
     relic watch [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     relic teacher <list|bake|pack|inspect|verify|dispatch> [options]
     relic h2h arch (--list [--json] | --model hashgrid|atrous|convgru|curl|tilemoe|film|threert --out DIR [--gpu --gpu-cleared])
+    relic h2h arch --pareto [--reports DIR] [--timings FILE] [--budget-ms N] [--pick auto|smallest|desktop-max|ID] [--out DIR]
     relic techniques [--class CLASS | --preset NAME | --list-presets | --archs | --arch ID | QUERY] [--json]
     relic verify [--out dist | --all | --zoom-sweep <url>]
     Run relic init in an empty directory, then relic bake and relic verify.

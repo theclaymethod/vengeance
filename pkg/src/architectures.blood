@@ -31,10 +31,14 @@ priv const HARNESS: str = "research/architectures/run.mjs"
 priv const ARCH_HELP: str = """
     relic h2h arch --list [--json]
     relic h2h arch --model ID --out DIR [--gpu --gpu-cleared]
+    relic h2h arch --pareto [--reports DIR] [--timings FILE] [--budget-ms N] [--pick auto|smallest|desktop-max|ID] [--dataset SHA256] [--out DIR]
     Run one architecture ablation through the external harness research/architectures/run.mjs.
     The harness lives on a separate branch. Without it the command stops with an error.
     Without --gpu the run is CPU only. --gpu needs --gpu-cleared so GPU work never starts unapproved.
-    Relic reports no metrics. Read what the harness wrote in DIR.
+    Relic reports no metrics for a run. Read what the harness wrote in DIR.
+    --pareto reads finished CPU reports (default results/architectures/cpu) and optional measured timings,
+    prints PARETO_OPTIMAL or DOMINATED per architecture in separate proof tiers and writes DIR/pareto.json.
+    It never starts a run or a GPU. Missing timing stays missing, so the verified mobile pick can be null.
     IDs: hashgrid, atrous, convgru, curl, tilemoe, film, threert
 
     Examples:
@@ -149,6 +153,38 @@ pub fn architectures_report(name: str, as_json: bool) -> u8 needs { std.sys.Stdi
     0
 }
 
+/// `relic h2h arch --pareto ...` forwards every other argument to the Node analyzer and keeps its exit code.
+priv fn arch_pareto(root: str, args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError }
+{
+    let script = "$root/pareto.mjs"
+    if !std.sys.Fs.exists(script)? {
+        std.sys.Stdio.eprintln("relic h2h arch --pareto: analyzer missing at $script. Nothing was computed.")
+        return 1
+    }
+    let proc = std.sys.command("node")
+    proc.args = [script.clone()]
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] != "--pareto" { proc.args.push(args[i].clone()) }
+        i += 1
+    }
+    proc.stdout = .Inherit
+    proc.stderr = .Inherit
+    proc.timeout_ns = 600000000000
+    let _ = std.sys.Process.run(proc) catch {
+        std.sys.Nonzero { output } => {
+            let .Code { code } = output.status else { return 1 }
+            return code
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("relic h2h arch --pareto: could not start node for $script. Install Node 22 and retry. Nothing was computed.")
+            return 1
+        }
+    }
+    0
+}
+
 priv fn arch_fail(message: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("relic h2h arch: $message")
     2
@@ -158,6 +194,7 @@ priv fn arch_fail(message: str) -> u8 needs { std.sys.Stdio } {
 pub fn h2h_arch_cli(root: str, args: Vec<str>) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.json.Bad }
 {
+    if args.contains("--pareto") { return arch_pareto(root, args)? }
     let list = false
     let as_json = false
     let gpu = false

@@ -392,7 +392,9 @@
     "run_command": "./relic h2h arch --model <id> --out <dir> [--gpu --gpu-cleared]",
     "harness": "research/architectures/run.mjs",
     "harness_location": "separate branch; not part of this checkout",
-    "measurements": "none recorded here",
+    "measurements": "CPU still-image reports in results/architectures/cpu; no GPU timings recorded",
+    "pareto_command": "./relic h2h arch --pareto [--reports DIR] [--timings FILE] [--budget-ms N] [--pick auto|smallest|desktop-max|<id>] [--out DIR]",
+    "pareto_analyzer": "pareto.mjs",
     "ids": ["hashgrid", "atrous", "convgru", "curl", "tilemoe", "film", "threert"]
   }
 }

@@ -1,0 +1,1093 @@
+{
+  "schema": "relic-arch-pareto-v1",
+  "inputs": {
+    "registry": [
+      "hashgrid",
+      "atrous",
+      "convgru",
+      "curl",
+      "tilemoe",
+      "film",
+      "threert"
+    ],
+    "reports": "results/architectures/cpu",
+    "dataset": "4ff4af7989643dbecfbac9c851eb84a9f9514f389c82305373d4270db1a04a25",
+    "heldOutScenes": 8,
+    "timings": null,
+    "timingsSha256": null,
+    "budgetMs": 16.67,
+    "pick": "auto",
+    "comparison": "exact IEEE-754 on serialized values, no tolerance",
+    "qualityOrder": [
+      "psnr desc",
+      "ssim desc",
+      "lpips asc",
+      "bytes asc",
+      "mobileP95 asc (unknown last)",
+      "desktopP95 asc (unknown last)",
+      "id asc"
+    ]
+  },
+  "complete": true,
+  "candidates": [
+    {
+      "id": "hashgrid",
+      "state": "valid",
+      "problems": [],
+      "report": "results/architectures/cpu/hashgrid.json",
+      "reportSha256": "2e5c18297866224a7a91ba0b6f39a8a7f83f4ef924594e7a1431f1bf520e08d7",
+      "raw": {
+        "seed": 527,
+        "width": 32,
+        "height": 32,
+        "dataset": "4ff4af7989643dbecfbac9c851eb84a9f9514f389c82305373d4270db1a04a25",
+        "frames": [
+          {
+            "id": 3450571571,
+            "psnr": 30.62051693843019,
+            "ssim": 0.9421432018280029,
+            "lpips": 0.010610941797494888
+          },
+          {
+            "id": 1810040036,
+            "psnr": 30.649791036248807,
+            "ssim": 0.9488951563835144,
+            "lpips": 0.011120077222585678
+          },
+          {
+            "id": 169508501,
+            "psnr": 30.287358527405345,
+            "ssim": 0.9416074156761169,
+            "lpips": 0.014883558265864849
+          },
+          {
+            "id": 2823944262,
+            "psnr": 29.945284909435507,
+            "ssim": 0.9289402961730957,
+            "lpips": 0.020534828305244446
+          },
+          {
+            "id": 1183412727,
+            "psnr": 29.648251462999955,
+            "ssim": 0.9266406893730164,
+            "lpips": 0.015427392907440662
+          },
+          {
+            "id": 3837848488,
+            "psnr": 29.520016126911326,
+            "ssim": 0.9299147725105286,
+            "lpips": 0.02031659707427025
+          },
+          {
+            "id": 2197316953,
+            "psnr": 29.16184428352688,
+            "ssim": 0.9169504642486572,
+            "lpips": 0.03288017213344574
+          },
+          {
+            "id": 556785418,
+            "psnr": 29.075020991807715,
+            "ssim": 0.9145646691322327,
+            "lpips": 0.012453785166144371
+          }
+        ],
+        "mean": {
+          "psnr": 29.863510534595715,
+          "ssim": 0.9312070831656456,
+          "lpips": 0.01727841910906136
+        },
+        "weightBytes": 21160,
+        "weightsSha256": "3960f85a44cded84622b2350275264e2786e45746c4b2bdb2c430a4c2c8cead6",
+        "shaderSha256": "25c8159068de0ecb17303b10347a2584646a64f6c8f015924c3fd6e20130c710",
+        "method": "INT8 XYT grid + FP16 16→16→RGB residual MLP, time zero on independent scenes"
+      },
+      "metrics": {
+        "psnr": 29.863510534595715,
+        "ssim": 0.9312070831656456,
+        "lpips": 0.01727841910906136,
+        "bytes": 21160,
+        "mobileP95": null,
+        "desktopP95": null
+      },
+      "timing": {
+        "mobile": null,
+        "desktop": null
+      },
+      "ignoredGpuBlock": false,
+      "tiers": {
+        "quality-size": {
+          "status": "PARETO_OPTIMAL"
+        },
+        "mobile": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile p95"
+        },
+        "desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified desktop p95"
+        },
+        "mobile+desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile or desktop p95"
+        }
+      }
+    },
+    {
+      "id": "atrous",
+      "state": "valid",
+      "problems": [],
+      "report": "results/architectures/cpu/atrous.json",
+      "reportSha256": "7f22e89d225b9f96858ef643bd2d969e95932a847fe20288b96bfe71db8dfa54",
+      "raw": {
+        "seed": 527,
+        "width": 32,
+        "height": 32,
+        "dataset": "4ff4af7989643dbecfbac9c851eb84a9f9514f389c82305373d4270db1a04a25",
+        "frames": [
+          {
+            "id": 3450571571,
+            "psnr": 28.034639398356482,
+            "ssim": 0.9026081562042236,
+            "lpips": 0.018702253699302673
+          },
+          {
+            "id": 1810040036,
+            "psnr": 27.882846453914624,
+            "ssim": 0.8908860683441162,
+            "lpips": 0.009868452325463295
+          },
+          {
+            "id": 169508501,
+            "psnr": 27.938568565337377,
+            "ssim": 0.8901870846748352,
+            "lpips": 0.022925298660993576
+          },
+          {
+            "id": 2823944262,
+            "psnr": 28.0003077367946,
+            "ssim": 0.8874812126159668,
+            "lpips": 0.03587072342634201
+          },
+          {
+            "id": 1183412727,
+            "psnr": 27.610600765823925,
+            "ssim": 0.8703579306602478,
+            "lpips": 0.053215548396110535
+          },
+          {
+            "id": 3837848488,
+            "psnr": 27.892971793875773,
+            "ssim": 0.8770187497138977,
+            "lpips": 0.024460874497890472
+          },
+          {
+            "id": 2197316953,
+            "psnr": 27.58383803066172,
+            "ssim": 0.8719467520713806,
+            "lpips": 0.029317108914256096
+          },
+          {
+            "id": 556785418,
+            "psnr": 27.247027008079833,
+            "ssim": 0.8575442433357239,
+            "lpips": 0.01961393654346466
+          }
+        ],
+        "mean": {
+          "psnr": 27.77384996910554,
+          "ssim": 0.881003774702549,
+          "lpips": 0.026746774557977915
+        },
+        "weightBytes": 440768,
+        "weightsSha256": "89e2d4680b22743430a9e2b05998ba3b48a4de4feb5f309ae3d4ea47542b6882",
+        "shaderSha256": "dc2fd6032ec4d5955b25ad69ff7c51f47d528b5607fe046d01976186c59c6f99",
+        "method": {
+          "name": "atrous",
+          "steps": 450,
+          "cpuMaxAbs": 0.0002624988555908203,
+          "fieldPixels": 840
+        }
+      },
+      "metrics": {
+        "psnr": 27.77384996910554,
+        "ssim": 0.881003774702549,
+        "lpips": 0.026746774557977915,
+        "bytes": 440768,
+        "mobileP95": null,
+        "desktopP95": null
+      },
+      "timing": {
+        "mobile": null,
+        "desktop": null
+      },
+      "ignoredGpuBlock": false,
+      "tiers": {
+        "quality-size": {
+          "status": "DOMINATED",
+          "witness": "hashgrid",
+          "dominatedBy": [
+            "hashgrid",
+            "tilemoe",
+            "curl",
+            "convgru"
+          ]
+        },
+        "mobile": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile p95"
+        },
+        "desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified desktop p95"
+        },
+        "mobile+desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile or desktop p95"
+        }
+      }
+    },
+    {
+      "id": "convgru",
+      "state": "valid",
+      "problems": [],
+      "report": "results/architectures/cpu/convgru.json",
+      "reportSha256": "f780379d08d4ee3ed4f2cfa6e21b7df2f9ecf9b733b619c62132536aa9fbd197",
+      "raw": {
+        "seed": 527,
+        "width": 32,
+        "height": 32,
+        "dataset": "4ff4af7989643dbecfbac9c851eb84a9f9514f389c82305373d4270db1a04a25",
+        "frames": [
+          {
+            "id": 3450571571,
+            "psnr": 27.864907910798642,
+            "ssim": 0.8941143155097961,
+            "lpips": 0.015567084774374962
+          },
+          {
+            "id": 1810040036,
+            "psnr": 28.07275317734711,
+            "ssim": 0.912741482257843,
+            "lpips": 0.00915707927197218
+          },
+          {
+            "id": 169508501,
+            "psnr": 27.847803051278888,
+            "ssim": 0.9005950093269348,
+            "lpips": 0.013449830934405327
+          },
+          {
+            "id": 2823944262,
+            "psnr": 27.883334238742542,
+            "ssim": 0.8944838643074036,
+            "lpips": 0.02631046250462532
+          },
+          {
+            "id": 1183412727,
+            "psnr": 27.628309872441875,
+            "ssim": 0.8885145783424377,
+            "lpips": 0.011892995797097683
+          },
+          {
+            "id": 3837848488,
+            "psnr": 28.039173242017288,
+            "ssim": 0.8978872299194336,
+            "lpips": 0.016235895454883575
+          },
+          {
+            "id": 2197316953,
+            "psnr": 27.93548236765178,
+            "ssim": 0.8807122707366943,
+            "lpips": 0.026453623548150063
+          },
+          {
+            "id": 556785418,
+            "psnr": 27.84485265068475,
+            "ssim": 0.8712118268013,
+            "lpips": 0.020191615447402
+          }
+        ],
+        "mean": {
+          "psnr": 27.889577063870362,
+          "ssim": 0.8925325721502304,
+          "lpips": 0.01740732346661389
+        },
+        "weightBytes": 752,
+        "weightsSha256": "13f3ab74a5b3543d2ac624e696f7c43821f92679808d56a7ddfdd89e5f596334",
+        "shaderSha256": "49419dfe71e155b1df2a44c2df7a420d76d27415dcd0903d411dbb7b54029049",
+        "method": "Four-channel separable ConvGRU, history reset for independent stills"
+      },
+      "metrics": {
+        "psnr": 27.889577063870362,
+        "ssim": 0.8925325721502304,
+        "lpips": 0.01740732346661389,
+        "bytes": 752,
+        "mobileP95": null,
+        "desktopP95": null
+      },
+      "timing": {
+        "mobile": null,
+        "desktop": null
+      },
+      "ignoredGpuBlock": false,
+      "tiers": {
+        "quality-size": {
+          "status": "PARETO_OPTIMAL"
+        },
+        "mobile": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile p95"
+        },
+        "desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified desktop p95"
+        },
+        "mobile+desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile or desktop p95"
+        }
+      }
+    },
+    {
+      "id": "curl",
+      "state": "valid",
+      "problems": [],
+      "report": "results/architectures/cpu/curl.json",
+      "reportSha256": "b9feee87af226c7a28459745faa06f61e8ff59f360d2bf6d781615a850f10801",
+      "raw": {
+        "seed": 527,
+        "width": 32,
+        "height": 32,
+        "dataset": "4ff4af7989643dbecfbac9c851eb84a9f9514f389c82305373d4270db1a04a25",
+        "frames": [
+          {
+            "id": 3450571571,
+            "psnr": 28.60147739781885,
+            "ssim": 0.9090798497200012,
+            "lpips": 0.011962145566940308
+          },
+          {
+            "id": 1810040036,
+            "psnr": 28.55931401510176,
+            "ssim": 0.9241297245025635,
+            "lpips": 0.010479453019797802
+          },
+          {
+            "id": 169508501,
+            "psnr": 28.46103311348046,
+            "ssim": 0.9115808606147766,
+            "lpips": 0.013896401971578598
+          },
+          {
+            "id": 2823944262,
+            "psnr": 28.151951800606938,
+            "ssim": 0.9027431607246399,
+            "lpips": 0.023817691951990128
+          },
+          {
+            "id": 1183412727,
+            "psnr": 28.380823660975302,
+            "ssim": 0.9058987498283386,
+            "lpips": 0.012146799825131893
+          },
+          {
+            "id": 3837848488,
+            "psnr": 28.728121334860543,
+            "ssim": 0.909332811832428,
+            "lpips": 0.013334818184375763
+          },
+          {
+            "id": 2197316953,
+            "psnr": 28.62313443889291,
+            "ssim": 0.8977946639060974,
+            "lpips": 0.025311287492513657
+          },
+          {
+            "id": 556785418,
+            "psnr": 28.574329297340896,
+            "ssim": 0.8888652324676514,
+            "lpips": 0.011995980516076088
+          }
+        ],
+        "mean": {
+          "psnr": 28.51002313238471,
+          "ssim": 0.9061781316995621,
+          "lpips": 0.01536807231605053
+        },
+        "weightBytes": 1008,
+        "weightsSha256": "4d1a8e9b9b639706c57ed3d81f07b5fd32b0f4c92c9fdf51e6aef50147454760",
+        "shaderSha256": "6035632717eaa3f45c2bc45154efd891b85f8752aeb82575e90cad33f4ffd6c6",
+        "method": "RGB deviation curl with contrast conditioning and 3×3 mean skip"
+      },
+      "metrics": {
+        "psnr": 28.51002313238471,
+        "ssim": 0.9061781316995621,
+        "lpips": 0.01536807231605053,
+        "bytes": 1008,
+        "mobileP95": null,
+        "desktopP95": null
+      },
+      "timing": {
+        "mobile": null,
+        "desktop": null
+      },
+      "ignoredGpuBlock": false,
+      "tiers": {
+        "quality-size": {
+          "status": "PARETO_OPTIMAL"
+        },
+        "mobile": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile p95"
+        },
+        "desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified desktop p95"
+        },
+        "mobile+desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile or desktop p95"
+        }
+      }
+    },
+    {
+      "id": "tilemoe",
+      "state": "valid",
+      "problems": [],
+      "report": "results/architectures/cpu/tilemoe.json",
+      "reportSha256": "a5820801a30edf17a16bfbf036f32c217f21e587a6b58dc182e4780dbef260e9",
+      "raw": {
+        "seed": 527,
+        "width": 32,
+        "height": 32,
+        "dataset": "4ff4af7989643dbecfbac9c851eb84a9f9514f389c82305373d4270db1a04a25",
+        "frames": [
+          {
+            "id": 3450571571,
+            "psnr": 29.638459826522393,
+            "ssim": 0.9296712279319763,
+            "lpips": 0.011076448485255241
+          },
+          {
+            "id": 1810040036,
+            "psnr": 29.73266563090634,
+            "ssim": 0.9378421902656555,
+            "lpips": 0.010633260942995548
+          },
+          {
+            "id": 169508501,
+            "psnr": 29.595825951586026,
+            "ssim": 0.9321425557136536,
+            "lpips": 0.016165481880307198
+          },
+          {
+            "id": 2823944262,
+            "psnr": 29.62386689467431,
+            "ssim": 0.9241933226585388,
+            "lpips": 0.01975422166287899
+          },
+          {
+            "id": 1183412727,
+            "psnr": 29.43336484210457,
+            "ssim": 0.9190108776092529,
+            "lpips": 0.014599274843931198
+          },
+          {
+            "id": 3837848488,
+            "psnr": 29.955908607849665,
+            "ssim": 0.9334652423858643,
+            "lpips": 0.013276424258947372
+          },
+          {
+            "id": 2197316953,
+            "psnr": 29.785454930930882,
+            "ssim": 0.9194514155387878,
+            "lpips": 0.026350248605012894
+          },
+          {
+            "id": 556785418,
+            "psnr": 29.888898904045533,
+            "ssim": 0.9185299277305603,
+            "lpips": 0.007338676601648331
+          }
+        ],
+        "mean": {
+          "psnr": 29.706805698577465,
+          "ssim": 0.9267883449792862,
+          "lpips": 0.014899254660122097
+        },
+        "weightBytes": 2724,
+        "weightsSha256": "c03101a830d7480007d83d7de36eb7ac71a3958e3fcfcbe068527edd2d516d90",
+        "shaderSha256": "8b9f6298b2265ef9ca25e8bfec55d61cc5d2f1febaae2be3bf9fcfaedf801e88",
+        "method": "8×8 tile luminance median router + two FP32 16→16→RGB residual experts"
+      },
+      "metrics": {
+        "psnr": 29.706805698577465,
+        "ssim": 0.9267883449792862,
+        "lpips": 0.014899254660122097,
+        "bytes": 2724,
+        "mobileP95": null,
+        "desktopP95": null
+      },
+      "timing": {
+        "mobile": null,
+        "desktop": null
+      },
+      "ignoredGpuBlock": false,
+      "tiers": {
+        "quality-size": {
+          "status": "PARETO_OPTIMAL"
+        },
+        "mobile": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile p95"
+        },
+        "desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified desktop p95"
+        },
+        "mobile+desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile or desktop p95"
+        }
+      }
+    },
+    {
+      "id": "film",
+      "state": "valid",
+      "problems": [],
+      "report": "results/architectures/cpu/film.json",
+      "reportSha256": "379ebf2fadae283ebbe9629c187e3f373e6fabc5359c016dfc1e9d45521fc842",
+      "raw": {
+        "seed": 527,
+        "width": 32,
+        "height": 32,
+        "dataset": "4ff4af7989643dbecfbac9c851eb84a9f9514f389c82305373d4270db1a04a25",
+        "frames": [
+          {
+            "id": 3450571571,
+            "psnr": 22.466094899957973,
+            "ssim": 0.6959815621376038,
+            "lpips": 0.1026148647069931
+          },
+          {
+            "id": 1810040036,
+            "psnr": 22.706732184171805,
+            "ssim": 0.7302474975585938,
+            "lpips": 0.0880921334028244
+          },
+          {
+            "id": 169508501,
+            "psnr": 22.51516564051353,
+            "ssim": 0.7228807806968689,
+            "lpips": 0.113876573741436
+          },
+          {
+            "id": 2823944262,
+            "psnr": 22.628598407360762,
+            "ssim": 0.726519763469696,
+            "lpips": 0.13009124994277954
+          },
+          {
+            "id": 1183412727,
+            "psnr": 22.44193938855282,
+            "ssim": 0.7135958075523376,
+            "lpips": 0.10319679975509644
+          },
+          {
+            "id": 3837848488,
+            "psnr": 22.691965664158744,
+            "ssim": 0.7116339206695557,
+            "lpips": 0.11176680028438568
+          },
+          {
+            "id": 2197316953,
+            "psnr": 22.619421364756953,
+            "ssim": 0.6745089888572693,
+            "lpips": 0.1466265171766281
+          },
+          {
+            "id": 556785418,
+            "psnr": 22.555169561357214,
+            "ssim": 0.642406702041626,
+            "lpips": 0.1088070347905159
+          }
+        ],
+        "mean": {
+          "psnr": 22.578135888853726,
+          "ssim": 0.7022218778729439,
+          "lpips": 0.1131339967250824
+        },
+        "weightBytes": 352,
+        "weightsSha256": "060e9bab24ccb798cc851b19d78650e3baad4db5a918621168e4a11e625fa7aa",
+        "shaderSha256": "292f1ee619b5424104d2053286c173c4e4279c09667f6cd3ef31845f13b918a0",
+        "method": null
+      },
+      "metrics": {
+        "psnr": 22.578135888853726,
+        "ssim": 0.7022218778729439,
+        "lpips": 0.1131339967250824,
+        "bytes": 352,
+        "mobileP95": null,
+        "desktopP95": null
+      },
+      "timing": {
+        "mobile": null,
+        "desktop": null
+      },
+      "ignoredGpuBlock": false,
+      "tiers": {
+        "quality-size": {
+          "status": "PARETO_OPTIMAL"
+        },
+        "mobile": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile p95"
+        },
+        "desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified desktop p95"
+        },
+        "mobile+desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile or desktop p95"
+        }
+      }
+    },
+    {
+      "id": "threert",
+      "state": "valid",
+      "problems": [],
+      "report": "results/architectures/cpu/threert.json",
+      "reportSha256": "153f66077779e0fc2938ac057868e57c80b288437407185ce55d59ac99f16cfe",
+      "raw": {
+        "seed": 527,
+        "width": 32,
+        "height": 32,
+        "dataset": "4ff4af7989643dbecfbac9c851eb84a9f9514f389c82305373d4270db1a04a25",
+        "frames": [
+          {
+            "id": 3450571571,
+            "psnr": 21.386715561465955,
+            "ssim": 0.613163411617279,
+            "lpips": 0.11357143521308899
+          },
+          {
+            "id": 1810040036,
+            "psnr": 21.658196576494642,
+            "ssim": 0.6642753481864929,
+            "lpips": 0.10305005311965942
+          },
+          {
+            "id": 169508501,
+            "psnr": 21.526071521305536,
+            "ssim": 0.6564549803733826,
+            "lpips": 0.13866643607616425
+          },
+          {
+            "id": 2823944262,
+            "psnr": 21.415154745977155,
+            "ssim": 0.6549517512321472,
+            "lpips": 0.14795346558094025
+          },
+          {
+            "id": 1183412727,
+            "psnr": 21.319763859592754,
+            "ssim": 0.6419274806976318,
+            "lpips": 0.11500006914138794
+          },
+          {
+            "id": 3837848488,
+            "psnr": 21.443783070135215,
+            "ssim": 0.6348387598991394,
+            "lpips": 0.12565374374389648
+          },
+          {
+            "id": 2197316953,
+            "psnr": 21.389335340640713,
+            "ssim": 0.5988470911979675,
+            "lpips": 0.16556693613529205
+          },
+          {
+            "id": 556785418,
+            "psnr": 21.175575335102806,
+            "ssim": 0.558290958404541,
+            "lpips": 0.13978785276412964
+          }
+        ],
+        "mean": {
+          "psnr": 21.414324501339344,
+          "ssim": 0.6278437227010727,
+          "lpips": 0.13115624897181988
+        },
+        "weightBytes": 24796272,
+        "weightsSha256": "85e22c0f056d522acd8b9e2a53488577d0392b4b7c8fc1b7aafb9cdc9d428ead",
+        "shaderSha256": "11d70a813e4ca1ef9e09388d9ee99b6570744ca58ea6f43c466fa4b84611e32c",
+        "method": {
+          "name": "ThreeRT reference topology independently retrained, RGB as albedo, 36 missing channels zero. No upstream weights.",
+          "steps": 40,
+          "cpuMaxAbs": 5.960464477539062e-7
+        }
+      },
+      "metrics": {
+        "psnr": 21.414324501339344,
+        "ssim": 0.6278437227010727,
+        "lpips": 0.13115624897181988,
+        "bytes": 24796272,
+        "mobileP95": null,
+        "desktopP95": null
+      },
+      "timing": {
+        "mobile": null,
+        "desktop": null
+      },
+      "ignoredGpuBlock": false,
+      "tiers": {
+        "quality-size": {
+          "status": "DOMINATED",
+          "witness": "hashgrid",
+          "dominatedBy": [
+            "hashgrid",
+            "tilemoe",
+            "curl",
+            "convgru",
+            "atrous",
+            "film"
+          ]
+        },
+        "mobile": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile p95"
+        },
+        "desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified desktop p95"
+        },
+        "mobile+desktop": {
+          "status": "NOT_COMPARABLE",
+          "reason": "no verified mobile or desktop p95"
+        }
+      }
+    }
+  ],
+  "tiers": {
+    "quality-size": {
+      "name": "quality-size",
+      "proof": "provisional",
+      "note": "CPU still-image quality and weight bytes only. Timing is not in this tier, so a frontier member may be slow.",
+      "dimensions": [
+        {
+          "key": "psnr",
+          "direction": "max"
+        },
+        {
+          "key": "ssim",
+          "direction": "max"
+        },
+        {
+          "key": "lpips",
+          "direction": "min"
+        },
+        {
+          "key": "bytes",
+          "direction": "min"
+        }
+      ],
+      "members": [
+        "hashgrid",
+        "tilemoe",
+        "curl",
+        "convgru",
+        "atrous",
+        "film",
+        "threert"
+      ],
+      "frontier": [
+        "hashgrid",
+        "tilemoe",
+        "curl",
+        "convgru",
+        "film"
+      ],
+      "dominated": [
+        {
+          "id": "atrous",
+          "witness": "hashgrid",
+          "dominatedBy": [
+            "hashgrid",
+            "tilemoe",
+            "curl",
+            "convgru"
+          ]
+        },
+        {
+          "id": "threert",
+          "witness": "hashgrid",
+          "dominatedBy": [
+            "hashgrid",
+            "tilemoe",
+            "curl",
+            "convgru",
+            "atrous",
+            "film"
+          ]
+        }
+      ],
+      "ties": [],
+      "notComparable": [],
+      "excluded": []
+    },
+    "mobile": {
+      "name": "mobile",
+      "proof": "verified mobile p95",
+      "note": "Only architectures with a verified mobile p95.",
+      "dimensions": [
+        {
+          "key": "psnr",
+          "direction": "max"
+        },
+        {
+          "key": "ssim",
+          "direction": "max"
+        },
+        {
+          "key": "lpips",
+          "direction": "min"
+        },
+        {
+          "key": "bytes",
+          "direction": "min"
+        },
+        {
+          "key": "mobileP95",
+          "direction": "min"
+        }
+      ],
+      "members": [],
+      "frontier": [],
+      "dominated": [],
+      "ties": [],
+      "notComparable": [
+        {
+          "id": "hashgrid",
+          "reason": "no verified mobile p95"
+        },
+        {
+          "id": "atrous",
+          "reason": "no verified mobile p95"
+        },
+        {
+          "id": "convgru",
+          "reason": "no verified mobile p95"
+        },
+        {
+          "id": "curl",
+          "reason": "no verified mobile p95"
+        },
+        {
+          "id": "tilemoe",
+          "reason": "no verified mobile p95"
+        },
+        {
+          "id": "film",
+          "reason": "no verified mobile p95"
+        },
+        {
+          "id": "threert",
+          "reason": "no verified mobile p95"
+        }
+      ],
+      "excluded": []
+    },
+    "desktop": {
+      "name": "desktop",
+      "proof": "verified desktop p95",
+      "note": "Only architectures with a verified desktop p95.",
+      "dimensions": [
+        {
+          "key": "psnr",
+          "direction": "max"
+        },
+        {
+          "key": "ssim",
+          "direction": "max"
+        },
+        {
+          "key": "lpips",
+          "direction": "min"
+        },
+        {
+          "key": "bytes",
+          "direction": "min"
+        },
+        {
+          "key": "desktopP95",
+          "direction": "min"
+        }
+      ],
+      "members": [],
+      "frontier": [],
+      "dominated": [],
+      "ties": [],
+      "notComparable": [
+        {
+          "id": "hashgrid",
+          "reason": "no verified desktop p95"
+        },
+        {
+          "id": "atrous",
+          "reason": "no verified desktop p95"
+        },
+        {
+          "id": "convgru",
+          "reason": "no verified desktop p95"
+        },
+        {
+          "id": "curl",
+          "reason": "no verified desktop p95"
+        },
+        {
+          "id": "tilemoe",
+          "reason": "no verified desktop p95"
+        },
+        {
+          "id": "film",
+          "reason": "no verified desktop p95"
+        },
+        {
+          "id": "threert",
+          "reason": "no verified desktop p95"
+        }
+      ],
+      "excluded": []
+    },
+    "mobile+desktop": {
+      "name": "mobile+desktop",
+      "proof": "verified mobile and desktop p95",
+      "note": "Only architectures with both verified p95 values.",
+      "dimensions": [
+        {
+          "key": "psnr",
+          "direction": "max"
+        },
+        {
+          "key": "ssim",
+          "direction": "max"
+        },
+        {
+          "key": "lpips",
+          "direction": "min"
+        },
+        {
+          "key": "bytes",
+          "direction": "min"
+        },
+        {
+          "key": "mobileP95",
+          "direction": "min"
+        },
+        {
+          "key": "desktopP95",
+          "direction": "min"
+        }
+      ],
+      "members": [],
+      "frontier": [],
+      "dominated": [],
+      "ties": [],
+      "notComparable": [
+        {
+          "id": "hashgrid",
+          "reason": "no verified mobile or desktop p95"
+        },
+        {
+          "id": "atrous",
+          "reason": "no verified mobile or desktop p95"
+        },
+        {
+          "id": "convgru",
+          "reason": "no verified mobile or desktop p95"
+        },
+        {
+          "id": "curl",
+          "reason": "no verified mobile or desktop p95"
+        },
+        {
+          "id": "tilemoe",
+          "reason": "no verified mobile or desktop p95"
+        },
+        {
+          "id": "film",
+          "reason": "no verified mobile or desktop p95"
+        },
+        {
+          "id": "threert",
+          "reason": "no verified mobile or desktop p95"
+        }
+      ],
+      "excluded": []
+    }
+  },
+  "frontier": {
+    "quality-size": [
+      "hashgrid",
+      "tilemoe",
+      "curl",
+      "convgru",
+      "film"
+    ],
+    "mobile": [],
+    "desktop": [],
+    "mobile+desktop": []
+  },
+  "dominated": {
+    "quality-size": [
+      {
+        "id": "atrous",
+        "witness": "hashgrid",
+        "dominatedBy": [
+          "hashgrid",
+          "tilemoe",
+          "curl",
+          "convgru"
+        ]
+      },
+      {
+        "id": "threert",
+        "witness": "hashgrid",
+        "dominatedBy": [
+          "hashgrid",
+          "tilemoe",
+          "curl",
+          "convgru",
+          "atrous",
+          "film"
+        ]
+      }
+    ],
+    "mobile": [],
+    "desktop": [],
+    "mobile+desktop": []
+  },
+  "provisionalLead": "hashgrid",
+  "mobileDefault": {
+    "proof": "verified mobile p95",
+    "budgetMs": 16.67,
+    "budgetRule": "mobile p95 <= budgetMs, inclusive",
+    "tier": "mobile",
+    "pick": null,
+    "reason": "no architecture has a verified mobile p95, so there is no verified mobile pick",
+    "eligible": [],
+    "eligibleFrontier": [],
+    "overBudget": [],
+    "unmeasuredDominators": []
+  },
+  "pick": {
+    "mode": "auto",
+    "selected": null,
+    "basis": "no architecture has a verified mobile p95, so there is no verified mobile pick",
+    "warnings": [],
+    "matchesMobileDefault": false
+  },
+  "timingProblems": []
+}

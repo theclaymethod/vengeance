@@ -52,4 +52,51 @@ Seven candidate architectures are registered in [pkg/src/architectures.blood](..
 
 `relic h2h arch` launches `node research/architectures/run.mjs --model <id> --out <dir> [--gpu]`. That harness lives on a separate branch. If `research/architectures/run.mjs` is absent, the command exits 1 and says so. Model, out-directory and GPU-clearance mistakes exit 2. A harness that fails (including missing assets, which the harness checks) exits 1 with its own message above Relic's. `--gpu` needs `--gpu-cleared`, the same rule as the other h2h GPU runs.
 
-Relic does not read, score or summarize what the harness writes. Any number or verdict comes from the files in `--out`.
+`relic h2h arch --model` does not read, score or summarize what the harness writes. Any number or verdict comes from the files in `--out`.
+
+### Pareto analysis (`relic h2h arch --pareto`)
+
+```sh
+./relic h2h arch --pareto                                   # default reports, --pick auto, --budget-ms 16.67
+./relic h2h arch --pareto --timings timings.json --pick smallest --out dist/arch
+```
+
+Reads finished CPU reports and prints `PARETO_OPTIMAL` or `DOMINATED by <witness>` for every architecture, then writes `<out>/pareto.json` (default `dist/arch`, deterministic, no timestamps). It never trains, renders or starts a GPU. Reports live at `results/architectures/cpu/<id>.json` (override with `--reports DIR`):
+
+| id | source |
+|---|---|
+| hashgrid, tilemoe | `result.json` from cb90b56 |
+| atrous | `result.json` from e1ed1bf |
+| convgru | `still.json` from 8b805b9 (temporal.json is not a still-image score) |
+| curl | `image-metrics.json` from b786c9b (flow-metrics.json is transport, not image quality) |
+| film, threert | harness 482278b CPU run, `result.json` |
+
+All seven share one dataset hash, seed, and eight held-out scene IDs. Reports that disagree with the plurality dataset are rejected as unmatched. A tie with no plurality exits 2 until `--dataset HASH` names the matched set. This scores 32×32 still-image denoising only, not temporal stability, transport accuracy or frame pacing.
+
+**Objectives.** Maximize PSNR and SSIM. Minimize LPIPS, weight bytes, mobile p95 and desktop p95. A dominates B when A is at least as good on every dimension and strictly better on one. Comparison is exact IEEE-754 on the serialized values, with no tolerance and no weighting. Equal vectors do not dominate each other: both stay optimal and are listed as an exact tie. A PSNR of `"Infinity"` (exact match) is valid and ranks best.
+
+**Proof tiers.** Each tier ranks only architectures that have every dimension it uses. A dominated verdict in one tier says nothing in another, because a slower model can be undominated once speed counts.
+
+| tier | dimensions | proof |
+|---|---|---|
+| `quality-size` | PSNR, SSIM, LPIPS, bytes | provisional: CPU quality and size, timing unverified |
+| `mobile` | + mobile p95 | verified mobile timing |
+| `desktop` | + desktop p95 | verified desktop timing |
+| `mobile+desktop` | + both | both verified |
+
+Architectures outside a tier print `NOT_COMPARABLE` with the missing input. An empty tier says so. Missing timing is `null`, never zero, and never borrowed from another class.
+
+**Timings.** `--timings FILE` is `relic-arch-timings-v1`: `{"schema":"relic-arch-timings-v1","timings":[{"model","class":"mobile"|"desktop","device","weightsSha256","gpu":<harness gpu block>}]}`. A record counts only when it names the measured hardware, carries the report's weights hash, and its harness block is `accepted` with three runs of 200 positive timestamps, `webgl` 0, `cv` at most 0.1, `maxAbs` within tolerance and `p95Ms` equal to the 95th percentile of the runs. Synthetic, estimated or simulated records, duplicate model/class pairs, non-positive or non-numeric values, and unknown classes are rejected and listed under `timingProblems`. A `gpu` block inside a CPU report has no device class, so it is ignored.
+
+**Quality order** (best first, fully deterministic): PSNR high, SSIM high, LPIPS low, then bytes low, mobile p95 low, desktop p95 low (unknown sorts last), then id ascending. The first three are the quality ranking. The rest break exact ties. The best architecture in this order is always nondominated in its tier.
+
+**Picks.**
+
+| `--pick` | selects | proof warnings |
+|---|---|---|
+| `auto` (default) | best quality among mobile-tier frontier members with mobile p95 <= `--budget-ms` (inclusive, default 16.67) | none needed. `null` when no verified mobile p95 is in budget |
+| `smallest` | fewest weight bytes over all valid reports, ties by quality order | yes |
+| `desktop-max` | best quality over all valid reports, ignoring the mobile budget | yes |
+| `<id>` | that architecture | yes |
+
+Overrides print `WARNING` lines (`NO_MOBILE_PROOF`, `OVER_BUDGET`, `NO_DESKTOP_PROOF`, `DOMINATED`, `PROVISIONAL_ONLY`) and never block the pick. `pareto.json` `mobileDefault` is always the `auto` result, so it does not change with `--pick`. `provisionalLead` is the best quality/size frontier member and is not a mobile pick. Exit codes: 0 complete, 1 I/O failure, 2 bad arguments, 3 a registered architecture has no valid CPU report (output is still written).
