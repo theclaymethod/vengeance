@@ -238,18 +238,20 @@ async function start(){
     if(data.byteLength)queue.writeBuffer(buffer,0,data)
     return {buffer}
   }
+  const isMobile=innerWidth<=768||matchMedia('(pointer: coarse)').matches
+  const msaaSamples=isMobile?1:4, causticSize=isMobile?128:384, causticSamples=isMobile?1:4
   const [initial,beamData,mediumData]=await Promise.all(['initial','beam','medium'].map(binary))
   const waves=[buf(initial.byteLength),buf(initial.byteLength)]
-  const uniforms=buf(112,GPUBufferUsage.UNIFORM)
+  const uniforms=buf(128,GPUBufferUsage.UNIFORM)
   const beam=buf(beamData),medium=buf(mediumData),mesh=buf(160*160*32)
   function tex(width,layers,extra){
     return gpu.createTexture({size:[width,width,layers],format:'rgba16float',
       usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|extra})
   }
-  const rawFlux=tex(384,5,GPUTextureUsage.RENDER_ATTACHMENT)
-  const samples=gpu.createTexture({size:[384,384],format:'rgba16float',sampleCount:4,
-    usage:GPUTextureUsage.RENDER_ATTACHMENT}).createView()
-  const field=tex(384,10,GPUTextureUsage.STORAGE_BINDING)
+  const rawFlux=tex(causticSize,5,GPUTextureUsage.RENDER_ATTACHMENT)
+  const samples=causticSamples>1?gpu.createTexture({size:[causticSize,causticSize],format:'rgba16float',sampleCount:causticSamples,
+    usage:GPUTextureUsage.RENDER_ATTACHMENT}).createView():null
+  const field=tex(causticSize,10,GPUTextureUsage.STORAGE_BINDING)
   const volume=tex(128,3,GPUTextureUsage.STORAGE_BINDING)
   const lut=volume.createView(),light=field.createView()
   const layers=Array.from({length:5},(_,i)=>rawFlux.createView({dimension:'2d',baseArrayLayer:i,arrayLayerCount:1}))
@@ -259,15 +261,15 @@ async function start(){
   const smooth=compute('smoothFlux')
   const step=compute('stepWave'), displace=compute('beam'), scatter=compute('medium')
   const add={srcFactor:'one',dstFactor:'one',operation:'add'}
-  const project=gpu.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'project'},multisample:{count:4},
+  const project=gpu.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'project'},multisample:{count:causticSamples},
     fragment:{module,entryPoint:'density',targets:[{format:'rgba16float',blend:{color:add,alpha:add}}]}})
   // Stones and moss draw first. The full-screen water sits at the far plane,
   // so samples they cover skip its volume integral.
   const scenic=(vertex,fragment,depth,cullMode='none')=>gpu.createRenderPipeline({layout:'auto',
     vertex:{module,entryPoint:vertex},fragment:{module,entryPoint:fragment,targets:[{format}]},
-    primitive:{cullMode},multisample:{count:4},
+    primitive:{cullMode},multisample:{count:msaaSamples},
     depthStencil:{format:'depth32float',depthWriteEnabled:depth,depthCompare:depth?'greater':'greater-equal'}})
-  const lens=await macroLens(gpu,format)
+  const lens=isMobile?null:await macroLens(gpu,format)
   const screen=scenic('screen','shade',false)
   const carve=scenic('carve','chisel',true), blades=scenic('grow','leaf',true)
   const bind=(p,resources)=>bindOnly(p,p===smooth?resources:{0:uniforms,...resources})
@@ -290,7 +292,7 @@ async function start(){
   const relief=stoneMap.createView()
   const stoneFilter=gpu.createSampler({minFilter:'linear',magFilter:'linear',mipmapFilter:'linear',
     addressModeU:'repeat',addressModeV:'repeat'})
-  const limit=160000,candidates=768*768+49152*4
+  const limit=isMobile?4096:160000,candidates=768*768+49152*4
   const tufts=buf(limit*48),lit=buf(limit*48)
   const draws=buf(36,storage|GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_SRC)
   const sown=buf(16,GPUBufferUsage.UNIFORM|GPUBufferUsage.INDIRECT)
@@ -325,9 +327,10 @@ async function start(){
   const sceneGroups=waves.map(src=>bind(screen,{1:src,7:light,8:lut,9:linear,10:periodic,13:bed,15:canopy,24:relief,25:stoneFilter}))
   let msaa,depth
   const ids=[]
-  for(let y=0;y<196;y++)for(let x=0;x<196;x++){
+  const gridStep=isMobile?2:1
+  for(let y=0;y<196;y+=gridStep)for(let x=0;x<196;x+=gridStep){
     const i=y*197+x
-    ids.push(i,i+1,i+197,i+197,i+1,i+198)
+    ids.push(i,i+gridStep,i+197*gridStep,i+197*gridStep,i+gridStep,i+198*gridStep)
   }
   const grid=buf(new Uint16Array(ids),GPUBufferUsage.INDEX)
   let phase=0, loaded=-1
@@ -335,18 +338,26 @@ async function start(){
     const [photons,paths]=await Promise.all([binary('photons'+i),binary('paths'+i)])
     if(failed||mode!==2||lightOf(view)!==i)return
     const raw=new Uint8Array(photons),path=new Float32Array(paths)
-    const map=new Float16Array(384*384*10*4)
-    for(let j=0;j<raw.length;j+=3){
-      for(let k=0;k<3;k++)map[j/3*4+k]=Math.expm1(raw[j+k]/83)
+    const map=new Float16Array(causticSize*causticSize*10*4)
+    if(causticSize===384){
+      for(let j=0;j<raw.length;j+=3){
+        for(let k=0;k<3;k++)map[j/3*4+k]=Math.expm1(raw[j+k]/83)
+      }
+    }else{
+      for(let l=0;l<10;l++)for(let y=0;y<causticSize;y++)for(let x=0;x<causticSize;x++){
+        const sy=Math.floor(y*384/causticSize), sx=Math.floor(x*384/causticSize)
+        const dst=((l*causticSize+y)*causticSize+x)*4, src=((l*384+sy)*384+sx)*3
+        for(let k=0;k<3;k++)map[dst+k]=Math.expm1(raw[src+k]/83)
+      }
     }
-    queue.writeTexture({texture:field},map,{bytesPerRow:384*8,rowsPerImage:384},[384,384,10])
+    queue.writeTexture({texture:field},map,{bytesPerRow:causticSize*8,rowsPerImage:causticSize},[causticSize,causticSize,10])
     const pathsTexture=new Float16Array(128*128*3*4)
     for(let j=0;j<128*128;j++)for(let l=0;l<3;l++)for(let k=0;k<3;k++)
       pathsTexture[(l*128*128+j)*4+k]=path[j*12+l*3+k]
     queue.writeTexture({texture:volume},pathsTexture,{bytesPerRow:128*8,rowsPerImage:128},[128,128,3])
     loaded=i
   }
-  const values=new Float32Array(28)
+  const values=new Float32Array(32)
   let lastStep=0, raf=0, drawing=false, queued=false, inFlight=0
   schedule=()=>{
     if(failed||document.hidden)return
@@ -374,7 +385,7 @@ async function start(){
   async function draw(now){
     const w=canvas.clientWidth,h=canvas.clientHeight
     if(failed||document.hidden||!w||!h)return
-    const scale=Math.min(devicePixelRatio,1920/w,1200/h)
+    const scale=isMobile?Math.min(devicePixelRatio,.5):Math.min(devicePixelRatio,1920/w,1200/h)
     const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale))
     if(canvas.width!==width||canvas.height!==height){
       canvas.width=width;canvas.height=height
@@ -400,57 +411,64 @@ async function start(){
     const a=state.az*rad,b=state.el*rad,c=Math.cos(b)
     const sun=[Math.sin(a)*c,Math.sin(b),Math.cos(a)*c,c/Math.sqrt(1.335**2-c*c)]
     values.set([...eye,.49,...forward,Math.hypot(...eye.map((x,i)=>x-state.target[i])),...right,canvas.width,...up,canvas.height,
-      ...sun,state.depth,state.amp,1/state.clarity,mode,...impulse,tick])
+      ...sun,state.depth,state.amp,1/state.clarity,mode,...impulse,tick,isMobile?1:0,causticSize,0,0])
     queue.writeBuffer(uniforms.buffer,0,values)
     const enc=gpu.createCommandEncoder()
     function dispatch(pipe,group,n,z=1){
       const pass=enc.beginComputePass()
       pass.setPipeline(pipe);pass.setBindGroup(0,group);pass.dispatchWorkgroups(n,n,z);pass.end()
     }
-    if(advance){
+    if(advance&&(!isMobile||tick%2===0)){
       dispatch(step,waveGroups[phase],20);phase=1-phase
-      tick++;impulse=[0,0,0];lastStep=now
+      impulse=[0,0,0]
     }
+    if(advance){tick++;lastStep=now}
     const render=(view,pipe,group,resolveTarget)=>{
       const pass=enc.beginRenderPass({colorAttachments:[{view,resolveTarget,loadOp:'clear',storeOp:resolveTarget?'discard':'store',clearValue:[0,0,0,0]}]})
       pass.setPipeline(pipe);pass.setBindGroup(0,group);return pass
     }
     if(mode===1&&relight)dispatch(scatter,pathGroup,16)
-    if(mode===1&&(advance||caustics)){
+    const updateCaustics=mode===1&&(caustics||(advance&&(!isMobile||tick%6===0)))
+    if(updateCaustics){
       dispatch(displace,beamGroups[phase],20)
       for(let i=0;i<5;i++){
-        const p=render(samples,project,meshGroup,layers[i])
+        const p=samples?render(samples,project,meshGroup,layers[i]):render(layers[i],project,meshGroup)
         p.setIndexBuffer(grid.buffer,'uint16');p.drawIndexed(ids.length,3,0,0,i*3);p.end()
       }
-      dispatch(smooth,smoothGroup,48,5)
+      dispatch(smooth,smoothGroup,causticSize/8,5)
     }
-    const shade=caustics||advance
+    const shade=caustics||(advance&&(!isMobile||tick%6===0))
     caustics=relight=dirty=false
-    if(msaa?.width!==canvas.width||msaa.height!==canvas.height){
+    if(depth?.width!==canvas.width||depth.height!==canvas.height){
       msaa?.destroy();depth?.destroy()
-      const target=format=>gpu.createTexture({size:[canvas.width,canvas.height],format,sampleCount:4,
+      const target=format=>gpu.createTexture({size:[canvas.width,canvas.height],format,sampleCount:msaaSamples,
         usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TRANSIENT_ATTACHMENT})
-      msaa=target(format);depth=target('depth32float')
+      msaa=msaaSamples>1?target(format):null
+      depth=target('depth32float')
     }
     if(shade)dispatch(cast,castGroup,32)
     const garden=eye[1]>0
-    if(garden){
+    if(garden&&(!isMobile||tick%4===0||!frame)){
       enc.clearBuffer(draws.buffer,4,4)
       const pass=enc.beginComputePass()
       pass.setPipeline(tend);pass.setBindGroup(0,tendGroup)
       pass.dispatchWorkgroupsIndirect(sown.buffer,4);pass.end()
     }
+    const swapView=ctx.getCurrentTexture().createView()
+    const colorAttach=msaa
+      ? {view:msaa.createView(),resolveTarget:lens.target(canvas.width,canvas.height),loadOp:'clear',storeOp:'discard',clearValue:[0,0,0,1]}
+      : {view:swapView,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}
     const pass=enc.beginRenderPass({
-      colorAttachments:[{view:msaa.createView(),resolveTarget:lens.target(canvas.width,canvas.height),loadOp:'clear',storeOp:'discard',clearValue:[0,0,0,1]}],
+      colorAttachments:[colorAttach],
       depthStencilAttachment:{view:depth.createView(),depthLoadOp:'clear',depthStoreOp:'discard',depthClearValue:0}})
     if(garden){
-      pass.setPipeline(carve);pass.setBindGroup(0,carveGroup);pass.draw(72*40*6,9)
+      pass.setPipeline(carve);pass.setBindGroup(0,carveGroup);pass.draw((isMobile?18*10:72*40)*6,9)
       pass.setPipeline(blades);pass.setBindGroup(0,bladeGroup)
       pass.setIndexBuffer(leafGrid.buffer,'uint16');pass.drawIndexedIndirect(draws.buffer,0)
     }
     pass.setPipeline(screen);pass.setBindGroup(0,sceneGroups[phase]);pass.draw(3)
     pass.end()
-    lens.develop(enc,ctx.getCurrentTexture().createView())
+    if(lens)lens.develop(enc,swapView)
     const submittedMode=mode
     queue.submit([enc.finish()])
     // Two frames may overlap on the GPU, so one slow frame does not skip a refresh.

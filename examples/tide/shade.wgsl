@@ -33,7 +33,8 @@ const gold=vec3f(1.,.77,.48);
 const lights=array<f32,7>(-.735,-.522,-.474,-.187,.152,.417,.69);
 fn harbor(p:vec2f)->vec3f {
     var rgb=vec3f(0.);
-    for (var i=0;i<7;i++) {
+    let step=select(1,2,f.mobile>.5);
+    for (var i=0;i<7;i+=step) {
         let d=dist(p-vec2f(lights[i],-.006));
         rgb+=gold*(1.8*exp(-sq(630.*d))+.4*exp(-d*176.)+.083*exp(-d*42.));
     }
@@ -43,10 +44,10 @@ fn sky(p:vec2f)->vec3f {
     let x=p.x;
     let y=-p.y;
     let t=f.time;
+    let mob=f.mobile>.5;
     let a=n(p*vec2f(5,14)+t*.006);
     let b=n(p*vec2f(14,36)+.7*a.xy);
-    let c=n(p*vec2f(44,100)+b.zw);
-    let cloud=.74*a.x+.44*b.y+.26*c.z+.11*n(p*vec2f(130,350)).y;
+    let cloud=select(.74*a.x+.44*b.y+.26*n(p*vec2f(44,100)+b.zw).z+.11*n(p*vec2f(130,350)).y,.82*a.x+.52*b.y,mob);
     let dusk=exp(-sq((x+.29)*2.4));
     let duskBreath=1.+.08*sin(t*.18);
     let rose=vec3f(.57,.296,.181)*dusk*duskBreath*exp(-y*13.);
@@ -63,13 +64,16 @@ fn sky(p:vec2f)->vec3f {
 }
 // Intersect the view ray with the bed, stopping at the displaced waterline.
 fn rockHit(p:vec2f,h:f32)->f32 {
-    if(p.y>11. || p.y<1.42 || abs(p.x)>6.) {return -1.;}
+    if(p.y>select(11.,7.5,f.mobile>.5) || p.y<1.42 || abs(p.x)>6.) {return -1.;}
     let high=min(.57,1.-1.39/p.y);
-    for(var i=0;i<=96;i++) {
-        var y=mix(high,h,f32(i)/96.);
+    let steps=select(96,4,f.mobile>.5);
+    let refine=select(5,1,f.mobile>.5);
+    let inv=1./f32(steps);
+    for(var i=0;i<=steps;i++) {
+        var y=mix(high,h,f32(i)*inv);
         if(bed(p*(1.-y)).x>y) {
-            var stride=(high-h)/96.;
-            for(var k=0;k<5;k++) {
+            var stride=(high-h)*inv;
+            for(var k=0;k<refine;k++) {
                 stride*=.5;
                 if(bed(p*(1.-y-stride)).x>y+stride){y+=stride;}
             }
@@ -122,10 +126,11 @@ fn twinkle(p:vec2f,t:f32)->f32 {
 }
 fn reflections(p:vec2f,ripple:vec2f,rough:f32)->vec3f {
     let y=p.y;
-    let organic=n(vec2f(p.x*9.+f.time*.02,log(max(1./max(.002,y),1.))*3.4-f.time*.07)).xy;
+    let organic=select(n(vec2f(p.x*9.+f.time*.02,log(max(1./max(.002,y),1.))*3.4-f.time*.07)).xy, vec2f(0.), f.mobile>.5);
     let sweep=p.x+ripple.x*(.008+.103*y)+organic.x*(.005+.012*exp(-y*8.));
     var col=vec3f(0.);
-    for(var j=0;j<7;j++) {
+    let step=select(1,2,f.mobile>.5);
+    for(var j=0;j<7;j+=step) {
         let x=lights[j];
         let w=.0024+y*.036;
         let dx=(sweep-x)/w;
@@ -133,7 +138,7 @@ fn reflections(p:vec2f,ripple:vec2f,rough:f32)->vec3f {
         let strength=exp(-y*(5.+1.3*sin(x*27.)));
         col+=strength*(gold*(.236*exp(-abs(dx)*.62)+glint*2.12)+vec3f(.43,.48,.52)*glint);
     }
-    return col;
+    return col*select(1.,1.65,f.mobile>.5);
 }
 fn sea(p:vec2f)->vec3f {
     let t=f.time;
@@ -146,24 +151,33 @@ fn sea(p:vec2f)->vec3f {
     let q=ray*(1.-h);
     let s=water(q)*inside;
     let dx=vec2f(.021,0);
-    let a=water(q+dx); let b=water(q-dx);
-    let c=water(q+dx.yx); let d=water(q-dx.yx);
-    let slope=vec2f(a.x-b.x,c.x-d.x)*inside/.042;
-    let tx=vec2f(.018,0);
-    let touched=vec2f(touchHeight(q+tx)-touchHeight(q-tx),touchHeight(q+tx.yx)-touchHeight(q-tx.yx))*inside/.036;
+    let mob=f.mobile>.5;
+    var slope:vec2f;
+    var touched:vec2f;
+    if(mob){
+        let a=water(q+dx).x; let c=water(q+dx.yx).x;
+        slope=vec2f(a-s.x,c-s.x)*inside/.021;
+        let tx=vec2f(.018,0);
+        let t0=touchHeight(q);
+        touched=vec2f(touchHeight(q+tx)-t0,touchHeight(q+tx.yx)-t0)*inside/.018;
+    }else{
+        let a=water(q+dx); let b=water(q-dx);
+        let c=water(q+dx.yx); let d=water(q-dx.yx);
+        slope=vec2f(a.x-b.x,c.x-d.x)*inside/.042;
+        let tx=vec2f(.018,0);
+        touched=vec2f(touchHeight(q+tx)-touchHeight(q-tx),touchHeight(q+tx.yx)-touchHeight(q-tx.yx))*inside/.036;
+    }
     let drift=vec2f(-.39,.78)*t;
     let far=exp(-p.y*7.0);
     let logz=log(max(z,1.));
-    let hFlow1=n(vec2f(p.x*5.5+logz*1.15+t*.018,logz*2.1-p.x*1.4-t*.05));
-    let hFlow2=n(vec2f(p.x*14.-logz*1.9-t*.028,logz*4.6+p.x*2.8+t*.075));
-    let organicWarp=hFlow1.xy*.65+hFlow2.zw*.35;
+    let organicWarp=select(n(vec2f(p.x*5.5+logz*1.15+t*.018,logz*2.1-p.x*1.4-t*.05)).xy*.65+n(vec2f(p.x*14.-logz*1.9-t*.028,logz*4.6+p.x*2.8+t*.075)).zw*.35, vec2f(0.), mob);
     let qw=q+organicWarp*vec2f(.42,.68)*(.25+1.35*far);
     let chopFade=smoothstep(.008,.085,p.y);
     let fineFade=smoothstep(.022,.16,p.y);
     let broad=n(qw*vec2f(1.6,3.9)+drift);
     let wind=n(qw*vec2f(5.6,13.)+broad.xy*.74+drift*1.87);
-    let chop=n(qw*vec2f(13.,31.)+wind.zw+drift*2.45)*chopFade;
-    let fine=n(qw*vec2f(36,69)+chop.xy+drift*3.)*fineFade;
+    let chop=select(n(qw*vec2f(13.,31.)+wind.zw+drift*2.45)*chopFade,wind*chopFade,mob);
+    let fine=select(n(qw*vec2f(36,69)+chop.xy+drift*3.)*fineFade,chop*.5,mob);
     let farRipple=organicWarp*far*.62;
     let ripple=(broad.xy*(.45+.55*chopFade)+wind.yz*.55*(.3+.7*chopFade)+chop.xy*.31+fine.zw*.16+farRipple)*(.46+.46*f.drive)+slope*3.6+touched*1.5;
     // Directional gravity waves perturb the reflected sky under the capillary ripples.
@@ -182,8 +196,10 @@ fn sea(p:vec2f)->vec3f {
         // Probe a reflected ray above the horizon for dark outcrop silhouettes.
         let reflectionDir=vec2f(p.x,1.)+ripple*.133;
         var shadow=0.;
-        for(var i=1;i<=12;i++) {
-            let r=f32(i)*.143;
+        let sSteps=select(12,2,mob);
+        let sStep=select(.143,.75,mob);
+        for(var i=1;i<=sSteps;i++) {
+            let r=f32(i)*sStep;
             let y=bed(q+r*reflectionDir).x-h-r*max(.04,p.y+.112*ripple.y);
             shadow=max(shadow,smoothstep(-.037,.012,y));
         }
@@ -214,13 +230,13 @@ fn sea(p:vec2f)->vec3f {
         seaColor+=vec3f(.2,.34,.55)*smoothstep(.08,.5,facing3)*.22;
 
         // Emissive plankton: a soft underlight from the solver, sharp light where fingers shear.
-        let halo=(glow(q+.11*dx/.021)+glow(q-.11*dx/.021)+glow(q+.11*dx.yx/.021)+glow(q-.11*dx.yx/.021))*.25;
-        let spread=glow(q+vec2f(.17,.12))+glow(q-vec2f(.17,.12))
-            +glow(q+vec2f(.12,-.17))+glow(q-vec2f(.12,-.17));
+        let halo=select((glow(q+.11*dx/.021)+glow(q-.11*dx/.021)+glow(q+.11*dx.yx/.021)+glow(q-.11*dx.yx/.021))*.25, glow(q), mob);
+        let spread=select(glow(q+vec2f(.17,.12))+glow(q-vec2f(.17,.12))
+            +glow(q+vec2f(.12,-.17))+glow(q-vec2f(.12,-.17)), halo*4., mob);
         let pattern=q+ripple*.008+.006*wind.xy+drift*.029;
         let cloud=n(pattern*22.+broad.xy*2.);
-        let cells=n(pattern*89.+cloud.xy*1.36);
-        let dust=n(pattern*vec2f(227,158)+cells.yz*.44);
+        let cells=select(n(pattern*89.+cloud.xy*1.36),cloud,mob);
+        let dust=select(n(pattern*vec2f(227,158)+cells.yz*.44),cells,mob);
         let specks=pattern*vec2f(54,39);
         let point=hash(floor(specks));
         let mote=fract(specks)-.22-.56*vec2f(fract(point*13.),fract(point*27.));
@@ -234,7 +250,7 @@ fn sea(p:vec2f)->vec3f {
         let energy=broadLight*(.42*grain+.5*motes)+struck*(.34+.75*grain+.6*motes);
         // Still water keeps a faint life: lapping at the rocks and stray blinks.
         let shallows=exp(-max(0.,h-bed(q).x)*38.);
-        let patch_=smoothstep(.02,.34,n(q*2.6+vec2f(t*.035,0)).x);
+        let patch_=smoothstep(.02,.34,select(n(q*2.6+vec2f(t*.035,0)).x, broad.x, mob));
         let lap=shallows*patch_*sq(sq(max(0.,sin(t*.9+q.x*4.3+q.y*6.7+broad.x*14.))));
         let driftWake=exp(-sq((q.y-(2.15+.42*sin(t*.31+q.x*.42)))*1.45))*(.5+.5*sin(q.x*1.8-t*.52))*smoothstep(.04,.34,patch_);
         let idle=twinkle(q+.01*wind.xy,t)*1.5+lap*(.07+.22*motes)+driftWake*(.06+.18*motes);

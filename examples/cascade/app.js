@@ -13,9 +13,10 @@ function fail(error){
 async function start(){
   const {device, format, context:ctx} = await openCanvas(canvas, fail, {powerPreference:'high-performance'})
   const {net, module, bind, compute} = await loadScene(device, 'model/relic.json', 'scene.wgsl')
-  const U=GPUBufferUsage,N=393216,stride=32,samples=4
-  const grid=[120,60,40],shadowSize=2048,drawn=7
-  const blockLimit=8192,buckets=4096,contactStride=128,relaxations=4
+  const isMobile=innerWidth<=768||matchMedia('(pointer: coarse)').matches
+  const U=GPUBufferUsage,N=393216,activeN=isMobile?16384:N,stride=32,samples=isMobile?1:4
+  const grid=isMobile?[60,30,20]:[120,60,40],shadowSize=isMobile?256:2048,drawn=7
+  const blockLimit=8192,activeBlockLimit=isMobile?512:blockLimit,buckets=4096,contactStride=128,relaxations=isMobile?1:4
   const buffer=(size,usage,data)=>{
     const b=device.createBuffer({size,usage:usage|U.COPY_DST})
     if(data)device.queue.writeBuffer(b,0,data)
@@ -59,15 +60,15 @@ async function start(){
       depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less'}})])
   const sim=bind(pour,{1:uniform,2:bodies,3:commands,4:cells,17:drift})
   const surveying=bind(survey,{1:uniform,10:blocks,11:census,15:centres[0],17:drift})
-  const linking=bind(link,{11:census,12:heads,13:links,15:centres[0]})
-  const gathering=bind(gather,{10:blocks,11:census,12:heads,13:links,14:contacts,15:centres[0]})
-  const relaxing=centres.map((from,i)=>bind(relax,{10:blocks,11:census,14:contacts,15:from,16:centres[1-i]}))
+  const linking=bind(link,{1:uniform,11:census,12:heads,13:links,15:centres[0]})
+  const gathering=bind(gather,{1:uniform,10:blocks,11:census,12:heads,13:links,14:contacts,15:centres[0]})
+  const relaxing=centres.map((from,i)=>bind(relax,{1:uniform,10:blocks,11:census,14:contacts,15:from,16:centres[1-i]}))
   const settling=bind(settle,{1:uniform,10:blocks,11:census,15:centres[0],17:drift})
   const lighting=bind(transport,{0:net.uniform,1:uniform,4:cells,5:field})
   const casting=bind(cast,{1:uniform})
   const studio=bind(backdrop,{1:uniform})
   const surface=bind(render,{1:uniform,6:field,7:sampler,8:shadow,9:comparison})
-  let depth,color,yaw=0,pitch=0,zoom=1,elapsed=0,last,simulated
+  let depth,color,yaw=0,pitch=0,zoom=1,elapsed=0,last,simulated,tick=0
   function separate(encoder,rounds){
     const run=(pass,pipeline,group,count)=>{
       pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(count)
@@ -76,24 +77,25 @@ async function start(){
     for(let round=0;round<rounds;round++){
       encoder.clearBuffer(heads)
       const pass=encoder.beginComputePass()
-      if(!round)run(pass,survey,surveying,N/128)
-      run(pass,link,linking,blockLimit/64)
-      run(pass,gather,gathering,blockLimit/64)
-      for(let i=0;i<relaxations;i++)run(pass,relax,relaxing[i%2],blockLimit/64)
-      if(round===rounds-1)run(pass,settle,settling,blockLimit/64)
+      if(!round)run(pass,survey,surveying,activeN/128)
+      run(pass,link,linking,activeBlockLimit/64)
+      run(pass,gather,gathering,activeBlockLimit/64)
+      for(let i=0;i<relaxations;i++)run(pass,relax,relaxing[i%2],activeBlockLimit/64)
+      if(round===rounds-1)run(pass,settle,settling,activeBlockLimit/64)
       pass.end()
     }
   }
   function draw(t){
     if(stopped)return
-    const scale=Math.min(devicePixelRatio,1920/innerWidth,1920/innerHeight)
+    const scale=isMobile?Math.min(devicePixelRatio,.65):Math.min(devicePixelRatio,1920/innerWidth,1920/innerHeight)
     const w=Math.round(innerWidth*scale),h=Math.round(innerHeight*scale)
     if(!w||!h)return
     if(!depth||canvas.width!==w||canvas.height!==h){
       canvas.width=w; canvas.height=h
       depth?.destroy();color?.destroy()
       const attachment=format=>device.createTexture({size:[w,h],format,sampleCount:samples,usage:GPUTextureUsage.RENDER_ATTACHMENT})
-      depth=attachment('depth24plus');color=attachment(format)
+      depth=attachment('depth24plus')
+      color=samples>1?attachment(format):null
     }
     const k=Math.min(1,t/4.4),s=k*k*k*(k*(k*6-15)+10)
     const {sin,cos}=Math
@@ -116,14 +118,18 @@ async function start(){
     simulated=t
     device.queue.writeBuffer(uniform,0,new Float32Array([...eye,t,
       cos(angle),0,-sin(angle),.41*w/h,-sin(angle)*sin(tilt),cos(tilt),-cos(angle)*sin(tilt),.41,
-      ...back.map(x=>-x),h/.82,...sun,(t+2)/5,...sunRight,extent,...sunUp,continuing?step:-1,...focus,0]))
+      ...back.map(x=>-x),h/.82,...sun,(t+2)/5,...sunRight,extent,...sunUp,continuing?step:-1,...focus,isMobile?1:0]))
     device.queue.writeBuffer(commands,0,args)
     const encoder=device.createCommandEncoder()
-    encoder.clearBuffer(cells)
-    separate(encoder,continuing?1:8)
+    const doTransport=!isMobile||!continuing||tick%6===0
+    const doSeparate=!isMobile||!continuing
+    const doShadow=!isMobile||!continuing||tick%3===0
+    tick++
+    if(doTransport)encoder.clearBuffer(cells)
+    if(doSeparate)separate(encoder,continuing?1:(isMobile?2:8))
     const pre=encoder.beginComputePass()
-    pre.setPipeline(pour);pre.setBindGroup(0,sim);pre.dispatchWorkgroups(N/128)
-    pre.setPipeline(transport);pre.setBindGroup(0,lighting);pre.dispatchWorkgroups(...grid.map(n=>n/4))
+    pre.setPipeline(pour);pre.setBindGroup(0,sim);pre.dispatchWorkgroups(activeN/128)
+    if(doTransport){pre.setPipeline(transport);pre.setBindGroup(0,lighting);pre.dispatchWorkgroups(...grid.map(n=>n/4))}
     pre.end()
     const drawLists=(pass,from,to)=>{
       pass.setVertexBuffer(0,vertex);pass.setIndexBuffer(index,'uint16')
@@ -132,11 +138,16 @@ async function start(){
         pass.drawIndexedIndirect(commands,i*20)
       }
     }
-    const shade=encoder.beginRenderPass({colorAttachments:[],depthStencilAttachment:{view:shadow,
-      depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'}})
-    shade.setPipeline(cast);shade.setBindGroup(0,casting);drawLists(shade,drawn,ranges.length);shade.end()
-    const pass=encoder.beginRenderPass({colorAttachments:[{view:color.createView(),resolveTarget:ctx.getCurrentTexture().createView(),
-      loadOp:'clear',clearValue:[1,1,1,1],storeOp:'discard'}],
+    if(doShadow){
+      const shade=encoder.beginRenderPass({colorAttachments:[],depthStencilAttachment:{view:shadow,
+        depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'}})
+      shade.setPipeline(cast);shade.setBindGroup(0,casting);drawLists(shade,drawn,ranges.length);shade.end()
+    }
+    const swapView=ctx.getCurrentTexture().createView()
+    const colorAttachment=samples>1
+      ? {view:color.createView(),resolveTarget:swapView,loadOp:'clear',clearValue:[1,1,1,1],storeOp:'discard'}
+      : {view:swapView,loadOp:'clear',clearValue:[1,1,1,1],storeOp:'store'}
+    const pass=encoder.beginRenderPass({colorAttachments:[colorAttachment],
       depthStencilAttachment:{view:depth.createView(),depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'discard'}})
     pass.setPipeline(render);pass.setBindGroup(0,surface);drawLists(pass,0,drawn)
     pass.setPipeline(backdrop);pass.setBindGroup(0,studio);pass.draw(3)

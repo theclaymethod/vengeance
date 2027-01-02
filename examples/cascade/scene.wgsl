@@ -13,9 +13,9 @@ struct Body { p:vec3f, size:f32, rot:vec2u, paint:u32, stretch:f32 }
 @group(0) @binding(8) var shadowMap:texture_depth_2d;
 @group(0) @binding(9) var shadowFilter:sampler_comparison;
 const population=393216u;
-const dims=vec3u(120,60,40);
-fn voxel(p:vec3f)->vec3f {return p*3.+vec3f(60,30,20);}
-fn indexOf(v:vec3u)->u32{return v.x+dims.x*(v.y+dims.y*v.z);}
+fn dimsOf()->vec3u{return select(vec3u(120,60,40),vec3u(60,30,20),cam.focus.w>.5);}
+fn voxel(p:vec3f)->vec3f {return select(p*3.+vec3f(60,30,20),p*1.5+vec3f(30,15,10),cam.focus.w>.5);}
+fn indexOf(v:vec3u)->u32{let d=dimsOf();return v.x+d.x*(v.y+d.y*v.z);}
 fn rand(x:u32)->f32 {
   var v=x*747796405u+2891336453u;
   v=((v>>((v>>28u)+4u))^v)*277803737u;
@@ -89,7 +89,7 @@ fn fly(i:u32,t:f32)->Flight{
   // A Pareto tail turns one population into dust, gravel and hero blocks.
   let draw=max(rand(seed+8u),1e-6);
   let ends=smoothstep(0.,.05,along)*smoothstep(1.,.95,along);
-  let native=.0215*pow(draw,-.455);
+  let native=select(.0215,.038,cam.focus.w>.5)*pow(draw,-.455);
   let grain=min(native,.55*girth);
   let big=smoothstep(.12,.45,grain);
   let u=rand(seed+17u);
@@ -134,7 +134,7 @@ fn settled(i:u32,lap:f32)->vec3f{
 }
 // cam.sunUp.w is the time step. A negative step restarts the packing.
 fn restarting()->bool{return cam.sunUp.w<0.;}
-fn blockTotal()->u32{return min(atomicLoad(&census),blockLimit);}
+fn blockTotal()->u32{return min(atomicLoad(&census),select(blockLimit,512u,cam.focus.w>.5));}
 fn hashOf(c:vec3i)->u32{
   let h=bitcast<vec3u>(c)*vec3u(73856093u,19349663u,83492791u);
   return (h.x^h.y^h.z)%buckets;
@@ -243,8 +243,9 @@ fn pour(@builtin(global_invocation_id) id:vec3u){
   let q=p-cam.eye.xyz;
   let z=dot(q,cam.forward.xyz);
   let size=grain*flight.ends*smoothstep(.35,1.5,z+grain*.5);
+  let d=dimsOf();
   let cell=vec3u(max(vec3f(0),voxel(p)));
-  if(all(cell<dims)){atomicAdd(&cells[indexOf(cell)],u32(.5+4096.*min(grain*grain,.06)));}
+  if(all(cell<d)){atomicAdd(&cells[indexOf(cell)],u32(.5+4096.*min(grain*grain,.06)));}
 
   let h=dot(offset,normalize(vec3f(-.22,.94,.26)))/girth+.5*(rand(seed+61u)-.5);
   let swatch=select(r.swatch,u32(rand(seed+67u)*2.99),rand(seed+66u)<.025);
@@ -255,7 +256,7 @@ fn pour(@builtin(global_invocation_id) id:vec3u){
     let centre=voxel(p);
     let radius=1.8*size;
     let first=max(vec3i(floor(centre-radius)),vec3i(0));
-    let last=min(vec3i(floor(centre+radius)),vec3i(dims)-1);
+    let last=min(vec3i(floor(centre+radius)),vec3i(d)-1);
     for(var z=first.z;z<=last.z;z++){for(var y=first.y;y<=last.y;y++){for(var x=first.x;x<=last.x;x++){
       let cover=saturate(radius+.5-distance(vec3f(vec3i(x,y,z))+.5,centre));
       if(cover>0.){atomicAdd(&cells[indexOf(vec3u(vec3i(x,y,z)))],u32(cover*192.));}
@@ -282,17 +283,19 @@ fn emit(list:u32,body:Body){
   bodies[atomicAdd(&counts[list*5u+1u],1u)+list*population]=body;
 }
 fn density(p:vec3f)->f32{
-  if(any(p<vec3f(0))||any(p>=vec3f(dims))){return 0.;}
+  let d=dimsOf();
+  if(any(p<vec3f(0))||any(p>=vec3f(d))){return 0.;}
   return f32(atomicLoad(&cells[indexOf(vec3u(p))]))/4096.*22.;
 }
 @compute @workgroup_size(4,4,4)
 fn transport(@builtin(global_invocation_id) id:vec3u){
+  let d=dimsOf();
   let p=vec3f(id)+.5;
   var path=0.;
   for(var j=1;j<=10;j++){path+=density(p+cam.sun.xyz*f32(j));}
   let fill=density(p)*.4+.1*(density(p+vec3f(1,0,0))+density(p-vec3f(1,0,0))+
     density(p+vec3f(0,1,0))+density(p-vec3f(0,1,0))+density(p+vec3f(0,0,1))+density(p-vec3f(0,0,1)));
-  let flux=neural(Cloud(saturate(fill*.2),saturate(path*.05),.5+.5*p.y/f32(dims.y),cam.sun.y));
+  let flux=neural(Cloud(saturate(fill*.2),saturate(path*.05),.5+.5*p.y/f32(d.y),cam.sun.y));
   textureStore(light,id,vec4f(flux.ambient,flux.visibility,flux.bounce,fill));
 }
 
@@ -325,8 +328,8 @@ fn sunSpace(p:vec3f)->vec3f{
 fn sunlight(p:vec3f,n:vec3f,spin:f32,pixels:f32)->f32{
   let s=sunSpace(p+n*.03);
   let uv=s.xy*vec2f(.5,-.5)+.5;
-  // A single bilinear comparison covers the footprint of distant grains.
-  if(pixels<5.){return textureSampleCompareLevel(shadowMap,shadowFilter,uv,s.z-.0006);}
+  // A single bilinear comparison covers distant grains and mobile frames.
+  if(pixels<5.||cam.focus.w>.5){return textureSampleCompareLevel(shadowMap,shadowFilter,uv,s.z-.0006);}
   let texels=vec2f(textureDimensions(shadowMap));
   var depth=0.;
   var blockers=0.;
@@ -387,8 +390,9 @@ fn reflection(r:vec3f,rough:f32,studio:Studio,key:f32,tiny:f32)->vec3f{
   let view=normalize(cam.eye.xyz-s.p);
   let sun=cam.sun.xyz;
   let paint=s.paint.xyz*s.paint.xyz;
-  let flux=textureSampleLevel(grid,linearFilter,voxel(s.p+n*(.2+.3*s.size))/vec3f(dims),0.);
-  let crowd=textureSampleLevel(grid,linearFilter,voxel(s.p+n*(.45+.6*s.size))/vec3f(dims),0.).w;
+  let d=vec3f(dimsOf());
+  let flux=textureSampleLevel(grid,linearFilter,voxel(s.p+n*(.2+.3*s.size))/d,0.);
+  let crowd=textureSampleLevel(grid,linearFilter,voxel(s.p+n*(.45+.6*s.size))/d,0.).w;
   let ao=1./(1.+.85*crowd);
   let studio=studioMood();
   let spin=6.283185*fract(52.9829*fract(dot(s.clip.xy,vec2f(.06711,.00584))));

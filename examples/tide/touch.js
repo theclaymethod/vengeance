@@ -1,10 +1,10 @@
 import {loadShader, bindGroup} from '../../web/gpu.js'
 
-const size = [512,320]
-const hz = 120
 const maxSteps = 6
 
-export async function createTouchLayer(device, tide) {
+export async function createTouchLayer(device, tide, isMobile = false) {
+  const size = isMobile ? [256,160] : [512,320]
+  const hz = isMobile ? 60 : 120
   const module = await loadShader(device,'touch.wgsl',tide.common)
   const pipeline = await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'step'}})
   const texture = () => device.createTexture({size,format:'rgba16float',
@@ -18,22 +18,28 @@ export async function createTouchLayer(device, tide) {
   })
   const fingers = [0,1].map(()=>({stroke:null,x:0,z:0,depth:0,hold:0}))
   const data = new Float32Array(20)
-  let layer=0, ticks=0, fraction=0
+  let layer=0, ticks=0, fraction=0, idleSteps=999
 
   // Call before tide.advance, which drops released contacts once it has seen them.
   function encode(encoder, dt, contacts) {
+    let active=false
     for(let j=0;j<2;j++) {
       const c=contacts[j], f=fingers[j]
+      if(c?.point || f.hold>0 || f.depth>0) active=true
       if(!c?.point || c.stroke===f.stroke) continue
       f.stroke=c.stroke
       ;[f.x,f.z]=c.start
       f.depth=0
       f.hold=5
+      active=true
     }
+    if(active) idleSteps=0
+    else if(isMobile && idleSteps>90) return
     fraction+=Math.min(maxSteps,dt*hz)
     const count=Math.floor(fraction)
     if(!count) return
     fraction-=count
+    if(!active) idleSteps+=count
     const pass=encoder.beginComputePass()
     pass.setPipeline(pipeline)
     for(let i=0;i<count;i++) {

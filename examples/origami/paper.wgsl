@@ -1,4 +1,4 @@
-struct View { scale: vec2f, center: vec2f, floorZ: f32, zoom: f32, classic: f32, phase: f32 }
+struct View { scale: vec2f, center: vec2f, floorZ: f32, zoom: f32, classic: f32, phase: f32, mobile: f32, _p0: f32, _p1: f32, _p2: f32 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var depths: texture_depth_2d;
 @group(0) @binding(2) var shadowSampler: sampler_comparison;
@@ -28,6 +28,9 @@ fn lightSpace(p: vec3f) -> vec4f {
 fn shadow(p:vec3f,radius:f32,bias:f32)->f32 {
  let q=lightSpace(p);
  let xy=q.xy*vec2f(.5,-.5)+.5;
+ if(view.mobile>.5){
+   return textureSampleCompareLevel(depths,shadowSampler,xy,q.z-bias);
+ }
  var sum=0.;
  for(var i=0;i<16;i++){
    let a=f32(i)*2.39996;
@@ -44,8 +47,8 @@ fn hash(p:vec2f)->f32 {
 @fragment fn ground(s:Surface)->@location(0) vec4f {
  let r=length(s.uv-vec2f(-.3,.36));
  let light=shadow(s.world,.009,.0005);
- let contact=shadow(s.world,.0016,.00025);
- let mid=shadow(s.world,.0042,.0004);
+ let contact=select(shadow(s.world,.0016,.00025),light,view.mobile>.5);
+ let mid=select(shadow(s.world,.0042,.0004),light,view.mobile>.5);
  let contactAO=mix(.56,1.,contact)*mix(.82,1.,mid);
  let c=mix(vec3f(.17,.29,.31),vec3f(.035,.081,.112),smoothstep(.0,1.65,r));
  return vec4f(c*(.41+.59*light)*contactAO,.64);
@@ -159,16 +162,16 @@ fn paperHit(q:Footprint,v:vec3f,l:vec3f,front:bool)->vec3f {
  let lightDir=normalize(sunDir());
  var visibility=1.;
  // Skip flat paper and fade before the crease becomes subpixel.
- if(view.zoom*.00147>.22 && n.z>.08 && creases(q).z>.0001){
+ if(view.mobile<.5 && view.zoom*.00147>.22 && n.z>.08 && creases(q).z>.0001){
   let local=transpose(mat3x3f(tx,ty,n));
   let hit=paperHit(q,local[2],local*lightDir,front);
   q.at=hit.xy;
   visibility=hit.z;
  }
  let laid=fibers(q,vec2f(.956,.292),vec2f(20.,230.));
- let crossed=fibers(q,vec2f(.559,-.829),vec2f(34.,310.));
+ let crossed=select(fibers(q,vec2f(.559,-.829),vec2f(34.,310.)),vec3f(0.),view.mobile>.5);
  let grain=fibers(q,vec2f(.788,.616),vec2f(430.));
- let cloud=fibers(q,vec2f(1.,0.),vec2f(24.));
+ let cloud=select(fibers(q,vec2f(1.,0.),vec2f(24.)),vec3f(0.),view.mobile>.5);
  let fold=creases(q);
  // Folding is rigid, so sheet axes map to unit tangents. A bump raised on the
  // front reads as a dent from the back.
@@ -176,7 +179,7 @@ fn paperHit(q:Footprint,v:vec3f,l:vec3f,front:bool)->vec3f {
  let tilt=tx*slope.x+ty*slope.y;
  n=normalize(n-select(-tilt,tilt,front));
  let sunDot=dot(n,lightDir);
- let lit=shadow(s.world,.0013,.00065)*visibility;
+ let lit=shadow(s.world,.0013,select(.00065,.0045,view.mobile>.5))*visibility;
  let edge=min(s.uv,1.-s.uv);
  let inset=min(edge.x,edge.y);
  let pixel=.5*sqrt(max(dot(ux,ux),dot(uy,uy)));
@@ -217,7 +220,7 @@ fn paperHit(q:Footprint,v:vec3f,l:vec3f,front:bool)->vec3f {
  let fresnel=f0+(1.-f0)*pow(1.-halfDir.z,5.);
  let key=lit*nl;
  // Tight contact AO between overlapping folded layers, inside folded valleys, and at ground contact.
- let layerAO=mix(.64,1.,shadow(s.world,.0036,.00085));
+ let layerAO=mix(.64,1.,select(shadow(s.world,.0036,.00085),lit,view.mobile>.5));
  let foldDepth=smoothstep(.03,.38,1.-abs(n.z));
  let creasePinch=saturate(fold.z*1.15)*foldDepth;
  let centerPinch=(1.-smoothstep(.02,.24,length(coord)))*foldDepth;

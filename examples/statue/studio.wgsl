@@ -246,17 +246,21 @@ fn direct_sun_shadow(p : vec3f, n : vec3f, sdir : vec3f) -> f32 {
     // Plinth cylinders
     vis *= cyl_z_occ(ps, sdir, STATUE_XY.x, STATUE_XY.y, 0.0, 0.14, 0.54);
     vis *= cyl_z_occ(ps, sdir, STATUE_XY.x, STATUE_XY.y, 0.14, 0.50, 0.40);
-    // Tapered stem (4 spheres approximating cone)
-    vis *= sphere_occ(ps, sdir, vec3f(STATUE_XY.x, STATUE_XY.y, 0.60), 0.118);
-    vis *= sphere_occ(ps, sdir, vec3f(STATUE_XY.x, STATUE_XY.y, 0.78), 0.106);
-    vis *= sphere_occ(ps, sdir, vec3f(STATUE_XY.x, STATUE_XY.y, 0.96), 0.095);
-    vis *= sphere_occ(ps, sdir, vec3f(STATUE_XY.x, STATUE_XY.y, 1.10), 0.088);
+    // Tapered stem (4 spheres on desktop, 2 on mobile)
+    vis *= sphere_occ(ps, sdir, vec3f(STATUE_XY.x, STATUE_XY.y, 0.65), 0.115);
+    vis *= sphere_occ(ps, sdir, vec3f(STATUE_XY.x, STATUE_XY.y, 1.00), 0.095);
+    if (u.flags.w < 0.5) {
+        vis *= sphere_occ(ps, sdir, vec3f(STATUE_XY.x, STATUE_XY.y, 0.78), 0.106);
+        vis *= sphere_occ(ps, sdir, vec3f(STATUE_XY.x, STATUE_XY.y, 1.10), 0.088);
+    }
     // Central sphere
     vis *= sphere_occ(ps, sdir, SPHERE_C, SPHERE_R);
-    // Tilted torus ring (16 unrolled spheres, zero loops)
-    for (var i = 0u; i < 16u; i++) {
-        let ang = f32(i) * (2.0 * PI / 16.0);
-        vis *= sphere_occ(ps, sdir, torus_rot_point(ang), TORUS_mr * 1.03);
+    // Tilted torus ring (16 spheres on desktop, 6 on mobile)
+    let torusN = select(16u, 6u, u.flags.w > 0.5);
+    let torusR = select(TORUS_mr * 1.03, TORUS_mr * 1.15, u.flags.w > 0.5);
+    let angStep = (2.0 * PI) / f32(torusN);
+    for (var i = 0u; i < torusN; i++) {
+        vis *= sphere_occ(ps, sdir, torus_rot_point(f32(i) * angStep), torusR);
     }
     return vis;
 }
@@ -327,6 +331,69 @@ fn linear_to_srgb(c : vec3f) -> vec3f {
     return select(hi, lo, x <= vec3f(0.0031308));
 }
 
+@group(1) @binding(0) var gi_tex : texture_2d<f32>;
+@group(1) @binding(1) var gi_samp : sampler;
+
+@fragment
+fn fs_gi(s : VSOut) -> @location(0) vec4f {
+    let n = normalize(s.n);
+    let sdir = normalize(u.sun_dir.xyz);
+    let mode = i32(round(u.flags.x));
+    let golden = clamp(u.flags.z, 0.0, 1.0);
+    var e_ind = vec3f(0.0);
+    if (mode >= 1 && mode <= 4) {
+        e_ind = indirect(encode_spatial(s.p, n, s.tag, sdir), mode == 1 || mode == 4);
+        if (golden > 0.0) {
+            e_ind *= mix(vec3f(1.0), vec3f(1.08, 0.92, 0.78), golden);
+        }
+    }
+    return vec4f(e_ind, 1.0);
+}
+
+@fragment
+fn fs_main_mobile(s : VSOut) -> @location(0) vec4f {
+    let n = normalize(s.n);
+    let v = normalize(u.eye.xyz - s.p);
+    let sdir = normalize(u.sun_dir.xyz);
+    let albedo = surface_albedo(s.tag);
+    let rough = surface_roughness(s.tag);
+
+    let mode = i32(round(u.flags.x));
+    let golden = clamp(u.flags.z, 0.0, 1.0);
+    let sun_col = mix(SUN_COLOR, vec3f(1.0, 0.72, 0.36), golden);
+    let sky_col = mix(SKY_COLOR, vec3f(0.28, 0.64, 0.76), golden);
+    let uv = s.clip.xy / vec2f(max(u.eye.w, 1.0), max(u.sun_dir.w, 1.0));
+    var e_ind = vec3f(0.0);
+    if (mode >= 1 && mode <= 4) {
+        e_ind = textureSampleLevel(gi_tex, gi_samp, uv, 0.0).rgb;
+    }
+
+    if (mode == 3 || mode == 4) {
+        let out_c = select(e_ind, linear_to_srgb(tonemap_aces(e_ind)), u.flags.y > 0.5);
+        return vec4f(out_c, 1.0);
+    }
+
+    let shadow = select(direct_sun_shadow(s.p, n, sdir), 0.0, s.tag > 1.5 && s.tag < 2.5);
+    let ndl = max(0.0, dot(n, sdir));
+    let ndv = max(0.0, dot(n, v));
+    let sun_diff_irr = sun_col * (SUN_ENERGY / PI) * ndl * shadow;
+    let sky_irr = direct_sky_irr(s.p, n, sky_col);
+
+    let fresnel_d = 0.04 + 0.96 * pow(1.0 - ndv, 5.0) * (1.0 - rough * 0.65);
+    var lin = albedo * (1.0 - fresnel_d * 0.85) * (sun_diff_irr + sky_irr + e_ind);
+
+    let spec = ggx_spec(n, v, sdir, rough);
+    lin += sun_col * SUN_ENERGY * spec * shadow;
+
+    let smooth_w = clamp(1.0 - rough, 0.0, 1.0);
+    let f_env = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+    let env_col = mix(sky_col * SKY_STR * 0.38, e_ind * 0.65 + sky_col * SKY_STR * 0.25, f32(mode > 0));
+    lin += env_col * f_env * mix(0.18, 0.95, smooth_w * smooth_w);
+
+    let out_col = linear_to_srgb(tonemap_aces(lin));
+    return vec4f(out_col, 1.0);
+}
+
 @fragment
 fn fs_main(s : VSOut) -> @location(0) vec4f {
     let n = normalize(s.n);
@@ -353,7 +420,7 @@ fn fs_main(s : VSOut) -> @location(0) vec4f {
         return vec4f(out_c, 1.0);
     }
 
-    let shadow = direct_sun_shadow(s.p, n, sdir);
+    let shadow = select(direct_sun_shadow(s.p, n, sdir), 0.0, s.tag > 1.5 && s.tag < 2.5);
     let ndl = max(0.0, dot(n, sdir));
     let ndv = max(0.0, dot(n, v));
     let sun_diff_irr = sun_col * (SUN_ENERGY / PI) * ndl * shadow;

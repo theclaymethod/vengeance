@@ -131,14 +131,16 @@ fn paintColorAt(b:Hit)->vec4f{
         color+=cyan*(1.17*exp(-dot(cb,cb))+.19*pow(max(0.,dot(r,cool)),23.));
         color+=base*vec3f(.041,.068,.092);
         // Moving lights from the other lane pass over the clear coat.
-        for(var i=0;i<4;i++){
-            if(u32(i)==b.vehicle||f.lighting==2.){continue;}
-            let v=vehiclePose(i);
-            let front=v.z<0.;
-            let delta=emitter(i,sign(p.x-v.x))-p;
-            let reach=smoothstep(.1,1.4,-v.z*delta.z)/(1.+dot(delta,delta)*.089);
-            let l=normalize(delta);
-            color+=select(red,white,front)*reach*(.31*max(0.,dot(l,n))+3.1*pow(max(0.,dot(r,l)),85.));
+        if(f.mobile<.5){
+            for(var i=0;i<4;i++){
+                if(u32(i)==b.vehicle||f.lighting==2.){continue;}
+                let v=vehiclePose(i);
+                let front=v.z<0.;
+                let delta=emitter(i,sign(p.x-v.x))-p;
+                let reach=smoothstep(.1,1.4,-v.z*delta.z)/(1.+dot(delta,delta)*.089);
+                let l=normalize(delta);
+                color+=select(red,white,front)*reach*(.31*max(0.,dot(l,n))+3.1*pow(max(0.,dot(r,l)),85.));
+            }
         }
     }
     if(f.lighting==2.&&(kind==105u||kind==104u||kind==108u)){color=base*.034;}

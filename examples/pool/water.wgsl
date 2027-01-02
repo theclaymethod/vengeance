@@ -3,6 +3,7 @@ struct State {
     sun:vec4f, // xyz toward light, w flat refracted slope
     water:vec4f, // depth, amplitude, inverse clarity, mode
     touch:vec4f, // xz in metres, impulse, simulation step
+    mobile:vec4f, // x: isMobile, y: causticSize
 }
 @group(0) @binding(0) var<uniform> f: State;
 @group(0) @binding(1) var<storage,read> wave:array<vec2f>;
@@ -112,8 +113,9 @@ struct Vertex {
     return Vertex(vec4f((uv*2.-1.)*vec2f(1,-1),0,1),origin,face.flux*rgb);
 }
 @fragment fn density(v:Vertex)->@location(0) vec4f {
-    let a=dpdx(v.uv)*384.;
-    let b=dpdy(v.uv)*384.;
+    let cs=f.mobile.y;
+    let a=dpdx(v.uv)*cs;
+    let b=dpdy(v.uv)*cs;
     let magnification=abs(a.x*b.y-a.y*b.x);
     return vec4f(v.power*min(17.,magnification),0.);
 }
@@ -265,7 +267,7 @@ fn water(o:vec3f,v:vec3f,d:f32,col:vec3f)->vec3f {
     let sun=normalize(vec3f(-axis().x*f.sun.w,1.,-axis().y*f.sun.w));
     let phase=.40+3.2*pow(max(0.,dot(v,sun)),8.);
     let jitter=.38+.24*hash(floor((v.xy+1.)*1300.));
-    let steps=select(28,96,f.water.w==2.);
+    let steps=select(select(28,3,f.mobile.x>.5),96,f.water.w==2.);
     for(var i=0;i<steps;i++){
         let s=d*(f32(i)+jitter)/f32(steps);
         let p=o+s*v;
