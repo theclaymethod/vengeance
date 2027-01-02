@@ -1,6 +1,12 @@
 // Relic Mode 2 Multi-Scatter Collapse Dust Field (2,088 B packed INT8, H=36, FiLM-Looped).
-// Weights: 522 vec4f (2,088 B, offset-128, /160.0), 45.87 dB held-out PSNR.
-// Compute pass bakes a 32x16x64 rgba16float 3D LUT once at load (<0.1 ms).
+// Weights: 522 vec4 (2,088 B, offset-128, /160.0), 45.87 dB held-out PSNR.
+// Supports shader-f16 storage path (bakeDustLutF16) with f32 uniform fallback (bakeDustLut).
+// On devices without shader-f16, strip lines between `// @f16-begin` and `// @f16-end`.
+
+// @f16-begin
+enable f16;
+@group(0) @binding(0) var<storage, read> W_dust_f16: array<vec4<f16>, 522>;
+// @f16-end
 
 @group(0) @binding(0) var<uniform> W_dust: array<vec4f, 522>;
 @group(0) @binding(1) var dustLutOut: texture_storage_3d<rgba16float, write>;
@@ -16,6 +22,85 @@ fn dustScatterBase(p: vec4f) -> vec4f {
     0.25 + 0.45 * (1.0 - exp(-1.4 * tau))
   ), vec4f(0.0), vec4f(1.0));
 }
+
+// @f16-begin
+fn relicDustScatterF16(p: vec4f) -> vec4f {
+  var x: array<vec4<f16>, 4>;
+  let rf = p * 2.0 - 1.0;
+  let r = vec4<f16>(rf);
+  x[0] = r;
+  x[1] = vec4<f16>(sin(rf * 2.0));
+  x[2] = vec4<f16>(cos(rf * 2.0));
+  x[3] = vec4<f16>(1.0h, r.x * r.y, r.z * r.w, r.x * r.w);
+
+  var a: array<vec4<f16>, 9>;
+  for (var j = 0u; j < 9u; j++) {
+    var z = vec4<f16>(0.0h);
+    for (var i = 0u; i < 4u; i++) {
+      let v = x[i];
+      let k = i * 36u + j;
+      z += v[0] * W_dust_f16[k + 0u];
+      z += v[1] * W_dust_f16[k + 9u];
+      z += v[2] * W_dust_f16[k + 18u];
+      z += v[3] * W_dust_f16[k + 27u];
+    }
+    a[j] = max(z, vec4<f16>(0.0h));
+  }
+
+  var b: array<vec4<f16>, 9>;
+  for (var j = 0u; j < 9u; j++) {
+    var z = vec4<f16>(0.0h);
+    for (var i = 0u; i < 9u; i++) {
+      let v = a[i];
+      let k = 144u + i * 36u + j;
+      z += v[0] * W_dust_f16[k + 0u];
+      z += v[1] * W_dust_f16[k + 9u];
+      z += v[2] * W_dust_f16[k + 18u];
+      z += v[3] * W_dust_f16[k + 27u];
+    }
+    let t = r.w;
+    z = z * (1.0h + t * W_dust_f16[468u + j]) + t * W_dust_f16[477u + j];
+    b[j] = max(z, vec4<f16>(0.0h));
+  }
+
+  var c: array<vec4<f16>, 9>;
+  for (var j = 0u; j < 9u; j++) {
+    var z = vec4<f16>(0.0h);
+    for (var i = 0u; i < 9u; i++) {
+      let v = b[i];
+      let k = 144u + i * 36u + j;
+      z += v[0] * W_dust_f16[k + 0u];
+      z += v[1] * W_dust_f16[k + 9u];
+      z += v[2] * W_dust_f16[k + 18u];
+      z += v[3] * W_dust_f16[k + 27u];
+    }
+    let t = -r.w;
+    z = z * (1.0h + t * W_dust_f16[468u + j]) + t * W_dust_f16[477u + j];
+    c[j] = max(z, vec4<f16>(0.0h));
+  }
+
+  var z = vec4<f16>(0.0h);
+  for (var i = 0u; i < 9u; i++) {
+    let v = c[i];
+    let k = 486u + i * 4u;
+    z += v[0] * W_dust_f16[k + 0u];
+    z += v[1] * W_dust_f16[k + 1u];
+    z += v[2] * W_dust_f16[k + 2u];
+    z += v[3] * W_dust_f16[k + 3u];
+  }
+  return clamp(vec4f(z) + dustScatterBase(p), vec4f(0.0), vec4f(1.0));
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn bakeDustLutF16(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= 32u || id.y >= 16u || id.z >= 64u) { return; }
+  let tauS = f32(id.x) / 31.0;
+  let muNorm = f32(id.y) / 15.0;
+  let h = f32(id.z % 8u) / 7.0;
+  let age = f32(id.z / 8u) / 7.0;
+  textureStore(dustLutOut, vec3i(id), relicDustScatterF16(vec4f(tauS, muNorm, h, age)));
+}
+// @f16-end
 
 // Inputs p = (tau_s, mu_norm, height_norm, surge_age) in [0, 1]^4.
 // Outputs (direct_ms, sky_fill, street_bleed, powder_rim).
