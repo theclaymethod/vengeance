@@ -1,0 +1,1 @@
+{"version":1,"target":"material","ir":{"arch":0,"quant":0,"split":true,"frequency":5,"width":44},"budget":2904,"coarse_grid":6,"count":2904,"teacher_file":"examples/socialfi-1to1/teacher.wgsl","adapter":false,"adapter_bytes":0,"crc32":4120462072,"wasm_crc32":2316317839,"shader_crc32":2982643634,"teacher_crc32":2264359382}

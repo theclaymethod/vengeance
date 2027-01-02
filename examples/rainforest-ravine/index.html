@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>Rainforest Ravine · Relic</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #070e08;
+    color: #eef5ee;
+    color-scheme: dark;
+    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas:active { cursor: grabbing; }
+
+  output {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 0 24px;
+    text-align: center;
+    color: #eef5ee;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.75);
+    pointer-events: none;
+  }
+  output[hidden] { display: none; }
+
+  footer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: max(18px, env(safe-area-inset-bottom));
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+    pointer-events: none;
+    z-index: 10;
+  }
+  footer[hidden] { display: none; }
+
+  nav, details {
+    pointer-events: auto;
+    position: relative;
+    max-width: 100%;
+  }
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 26px;
+    background: rgba(10, 18, 12, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+
+  button, summary {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 22px;
+    background: none;
+    color: rgba(238, 245, 238, 0.88);
+    font: 500 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    letter-spacing: -0.01em;
+    cursor: pointer;
+    touch-action: manipulation;
+    white-space: nowrap;
+    transition: background 140ms ease, color 140ms ease;
+  }
+  summary {
+    list-style: none;
+    background: rgba(10, 18, 12, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    padding: 0 16px;
+  }
+  summary::-webkit-details-marker { display: none; }
+
+  @media (hover: hover) {
+    button:not([aria-pressed="true"]):hover,
+    summary:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+    }
+  }
+
+  button[aria-pressed="true"],
+  details[open] > summary {
+    background: #e6f2e4;
+    color: #0b190d;
+  }
+
+  button:focus-visible,
+  summary:focus-visible,
+  input:focus-visible {
+    outline: 2px solid #9ae086;
+    outline-offset: 2px;
+  }
+
+  .panel {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 10px);
+    width: min(300px, calc(100vw - 24px));
+    max-height: calc(100dvh - 120px - env(safe-area-inset-bottom));
+    overflow: auto;
+    padding: 12px 14px;
+    border-radius: 20px;
+    background: rgba(10, 18, 12, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+    display: grid;
+    gap: 8px;
+  }
+
+  .panel label {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    font-size: 14px;
+    color: #dce9dc;
+  }
+
+  .panel input[type="range"] {
+    width: 100%;
+    min-width: 0;
+    height: 44px;
+    margin: 0;
+    accent-color: #84d672;
+    cursor: pointer;
+    touch-action: none;
+  }
+
+  .panel button {
+    width: 100%;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 14px;
+  }
+
+  @media (max-width: 540px) {
+    footer {
+      gap: 6px;
+      padding: 0 8px;
+      bottom: max(12px, env(safe-area-inset-bottom));
+    }
+    .panel {
+      position: fixed;
+      left: 50%;
+      right: auto;
+      transform: translateX(-50%);
+      bottom: calc(max(12px, env(safe-area-inset-bottom)) + 108px);
+      width: min(304px, calc(100vw - 16px));
+    }
+  }
+
+  @media (max-width: 420px) {
+    nav {
+      padding: 2px;
+      border-radius: 22px;
+    }
+    button, summary {
+      min-height: 44px;
+      padding: 0 10px;
+      font-size: 13px;
+    }
+  }
+</style>
+</head>
+<body>
+<canvas id="viewport" tabindex="0" aria-label="Rainforest ravine with waterfall, mossy cliffs, overhanging palms, and emerald lagoon. Drag to look around or use WASD and Q/E keys to explore."></canvas>
+<output id="status">Loading ravine…</output>
+<footer id="hud" hidden>
+  <nav id="views" aria-label="Camera views">
+    <button type="button" data-mode="hero" aria-pressed="true">Hero Ravine</button>
+    <button type="button" data-mode="tour" aria-pressed="false">Canyon Tour</button>
+    <button type="button" data-mode="dive" aria-pressed="false">Underwater Dive</button>
+    <button type="button" data-mode="basin" aria-pressed="false">Waterfall Basin</button>
+  </nav>
+  <details id="controls">
+    <summary>Controls</summary>
+    <div class="panel" role="group" aria-label="Atmosphere and lighting controls">
+      <label>Mist &amp; sunbeams
+        <input id="mist-slider" type="range" min="0.0" max="1.6" step="0.05" value="1.05">
+      </label>
+      <label>Canopy daylight
+        <input id="sun-slider" type="range" min="0.5" max="1.8" step="0.05" value="1.18">
+      </label>
+      <label>Waterfall flow
+        <input id="flow-slider" type="range" min="0.2" max="2.0" step="0.05" value="1.0">
+      </label>
+      <button type="button" id="neural-toggle" aria-pressed="true">Neural GI: On</button>
+    </div>
+  </details>
+</footer>
+<script type="module" src="../../web/nav.js"></script>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
