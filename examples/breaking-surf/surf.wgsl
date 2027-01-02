@@ -10,7 +10,7 @@
 // Usage:
 //   Dispatch `bakeSurfLut` once at startup (workgroups 8, 4, 16) into a 32x16x64
 //   rgba16float 3D texture, then sample via hardware trilinear interpolation +
-//   manual slice lerp on curlPhase in scene.wgsl.
+//   the nearest curlPhase slice in water.wgsl.
 
 @group(0) @binding(0) var<uniform> W: array<vec4f, 1230>;
 @group(0) @binding(1) var surfLutOut: texture_storage_3d<rgba16float, write>;

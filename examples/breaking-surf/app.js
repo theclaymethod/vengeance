@@ -1,7 +1,4 @@
-// Breaking Surf — 4-Act Continuous WebGPU Showcase
-// Act 1: Underwater Neural Caustics -> Act 2: Surface Breach + Drone Surf (4,920 B Relic INT8)
-// Act 3: Procedural PBR+POM Basalt Sea Cliff + Blood 0.0.30 Zero-Import WASM Warrior
-// Act 4: DBZ / One-Punch Man Shockwave — Part the Seas & Blow Open the Clouds
+import { createRenderer, loadAssets, bufferSize, MAX_CAPSULES } from './render.js';
 
 const canvas = document.querySelector('canvas');
 const output = document.querySelector('output');
@@ -11,8 +8,14 @@ const actionButtons = [...document.querySelectorAll('button[data-action]')];
 const params = new URLSearchParams(location.search);
 const isFixed = params.has('fixed');
 
-const WARRIOR_POS = [-11.0, 9.25, 24.4];
-const WARRIOR_YAW = 0.284; // faces (+0.28, 0, +0.96) across the open ocean
+const HERO = [-36, 26, 66];
+const YAW = 0.284;
+const AHEAD = [Math.sin(YAW), Math.cos(YAW)];
+const ASIDE = [AHEAD[1], -AHEAD[0]];
+const SUN = (() => { const y = 0.215, r = Math.sqrt(1 - y * y), a = 0.262; return [Math.sin(a) * r, y, Math.cos(a) * r]; })();
+const SPRAY = 5200;
+// Metres ahead of, beside (positive is screen left) and above the warrior's boots.
+const fromHero = (ahead, aside, up) => [HERO[0] + AHEAD[0] * ahead + ASIDE[0] * aside, HERO[1] + up, HERO[2] + AHEAD[1] * ahead + ASIDE[1] * aside];
 
 const state = {
   mode: params.get('mode') === 'roar' ? 'roar' : 'sequence', // 'sequence' | 'punch' | 'roar'
@@ -67,179 +70,89 @@ function cross3(a, b) {
   ];
 }
 
-// Evaluate continuous 4-act choreography for both deterministic `?fixed` (0..6.0s, peaking at 4.2..5.0s)
-// and perpetual live mode (16.0s loop, or direct Punch/Roar trigger).
+// `?fixed` runs the four acts over 0..6 s for deterministic capture; live mode loops them over 16 s,
+// and Punch / Roar jump straight to the wind-up.
 function evaluateTimeline(tSec) {
   let act1End, act2End, act3End, loopDur;
-  let localT;
+  if (isFixed) [act1End, act2End, act3End, loopDur] = [1.35, 2.75, 3.85, 6.0];
+  else if (state.mode === 'sequence') [act1End, act2End, act3End, loopDur] = [3.5, 7.6, 10.6, 18.0];
+  else [act1End, act2End, act3End, loopDur] = [0, 0, 0.95, 8.5];
+  const localT = isFixed ? clamp(tSec, 0, loopDur) : (((tSec - state.seqOrigin) % loopDur) + loopDur) % loopDur;
 
-  if (isFixed) {
-    act1End = 1.35;
-    act2End = 2.75;
-    act3End = 3.85;
-    loopDur = 6.0;
-    localT = clamp(tSec, 0, loopDur);
-  } else if (state.mode === 'punch' || state.mode === 'roar') {
-    // Interactive Punch / Roar trigger: start right at cliff warrior wind-up (0.9s) -> explosive shockwave!
-    act1End = 0.0;
-    act2End = 0.0;
-    act3End = 0.95;
-    loopDur = 7.5;
-    localT = (tSec - state.seqOrigin) % loopDur;
-    if (localT < 0) localT += loopDur;
-  } else {
-    act1End = 3.5;
-    act2End = 7.0;
-    act3End = 10.0;
-    loopDur = 16.0;
-    localT = (tSec - state.seqOrigin) % loopDur;
-    if (localT < 0) localT += loopDur;
-  }
-
-  let pos, target, fovDeg = 58, roll = 0;
-  let actIdx = 0;
-  let breachAmt = 0;
-  let punchPhase = 0;
-  let roarPhase = 0;
-  let chargeGlow = 0;
-  let shockProg = 0;
-  const shockMode = state.mode === 'roar' ? 1.0 : 0.0;
-  let windGust = 0.55;
-
-  const sway = Math.sin(tSec * 0.9) * 0.06;
-  const bob = Math.sin(tSec * 1.4) * 0.04;
+  let pos, target, fovDeg, roll = 0, act, breach = 0, punch = 0, roar = 0, charge = 0;
+  let exposure = 1, front = 0, open = 0, age = 0, gust = 0.55, peel = 9;
+  const roaring = state.mode === 'roar';
+  const sway = Math.sin(tSec * 0.9), bob = Math.sin(tSec * 1.4);
 
   if (localT < act1End) {
-    // ACT 1: Underwater Neural Caustics -> rising smoothly to breach the surface
-    const u = localT / Math.max(0.001, act1End);
-    actIdx = u;
-    const rise = smoothstep(0.62, 1.0, u);
-    const pSub = [-0.35 + Math.sin(u * 3.2) * 0.25, mix(-2.15, -1.65, u), mix(3.2, 6.2, u)];
-    const pBreach = [0.15, 0.02, 4.2];
-    pos = mix3(pSub, pBreach, rise * rise);
-    const tSub = [0.25, mix(-1.45, -0.35, u), mix(12.0, 15.5, u)];
-    const tBreach = [0.35, 1.25, 15.5];
-    target = mix3(tSub, tBreach, rise);
-    fovDeg = mix(66, 62, rise);
-    breachAmt = smoothstep(0.84, 1.0, u);
+    const u = localT / act1End, rise = smoothstep(0.55, 1, u);
+    act = u; exposure = 1.15;
+    pos = [0.6 + Math.sin(u * 3.2) * 0.35, mix(mix(-4.9, -4.1, u), -0.15, rise * rise), mix(-2.5, 4.2, u)];
+    target = [1.3, mix(mix(-4.3, -3.0, u), 1.6, rise), mix(9, 17, u)];
+    fovDeg = mix(72, 66, rise);
+    breach = smoothstep(0.88, 1, u);
   } else if (localT < act2End) {
-    // ACT 2: Surface Breach -> Low Sweeping FPV Drone Surf inside the 4,920 B FLIP Barrel
-    const u = (localT - act1End) / Math.max(0.001, act2End - act1End);
-    actIdx = 1.0 + u;
-    breachAmt = 1.0 - smoothstep(0.0, 0.16, u);
-
-    if (u < 0.72) {
-      const k = u / 0.72;
-      pos = [
-        mix(0.16, 0.42, k) + sway,
-        mix(0.88, 1.28, k) + bob,
-        mix(3.2, 12.8, k),
-      ];
-      target = [
-        mix(0.38, 0.55, k),
-        mix(1.26, 1.55, k),
-        mix(15.5, 22.0, k),
-      ];
-      fovDeg = 63;
-      roll = 0.055 + Math.sin(k * Math.PI) * 0.04;
-    } else {
-      // Sweep out of the barrel exit & bank upward toward the basalt sea cliff
-      const k = smoothstep(0.72, 1.0, u);
-      pos = mix3([0.42, 1.28, 12.8], [-6.8, 6.4, 19.4], k);
-      target = mix3([0.55, 1.55, 22.0], [-10.6, 10.0, 24.4], k);
-      fovDeg = mix(63, 54, k);
-      roll = mix(0.055, -0.04, k);
-    }
+    const u = (localT - act1End) / (act2End - act1End);
+    act = 1 + u;
+    exposure = mix(1.75, 1, smoothstep(0.58, 0.85, u));
+    breach = 1 - smoothstep(0, 0.13, u);
+    const k = Math.min(1, u / 0.66), leave = smoothstep(0.60, 1, u);
+    const ride = [mix(0.5, 0.9, k) + sway * 0.1, mix(1.15, 1.95, smoothstep(0, 0.35, k)) + bob * 0.06, mix(4.2, 25, k)];
+    peel = mix(4.2, 25, k) + 4;
+    const away = fromHero(-15, -9, 6.5);
+    pos = mix3(ride, away, leave * leave * (3 - 2 * leave));
+    pos[1] += Math.sin(leave * Math.PI) * 5;
+    target = mix3([mix(1.5, 1.9, k), mix(2.7, 3.0, k), mix(19, 46, k)], fromHero(3, 0, 1.2), smoothstep(0.58, 0.9, u));
+    fovDeg = mix(74, 52, leave);
+    roll = mix(0.05 + Math.sin(k * Math.PI) * 0.06, -0.10 * Math.sin(leave * Math.PI), leave);
   } else if (localT < act3End) {
-    // ACT 3: Procedural PBR+POM Basalt Sea Cliff + Blood 0.0.30 WASM Warrior Hero Reveal & Wind-up
-    const u = (localT - act2End) / Math.max(0.001, act3End - act2End);
-    actIdx = 2.0 + u;
-    const arrive = smoothstep(0.0, 0.35, u);
-
-    // Sweeping dramatic 3/4 hero framing showing the jagged basalt cliff edge AND warrior silhouette
-    const pStart = state.mode === 'sequence' ? [-6.8, 6.4, 19.4] : [-14.2, 10.6, 20.6];
-    const pHero = [-14.2 + Math.sin(u * 2.2) * 0.35, 10.65 + Math.cos(u * 1.8) * 0.12, 20.5 + u * 0.55];
-    pos = mix3(pStart, pHero, arrive);
-
-    const tStart = [-10.6, 10.0, 24.4];
-    const tHero = [-8.8, 10.45, 28.8];
-    target = mix3(tStart, tHero, smoothstep(0.0, 0.5, u));
-    fovDeg = mix(54, 52, smoothstep(0.3, 1.0, u));
-    roll = mix(-0.04, 0.0, arrive);
-
-    // Coiled martial arts wind-up & gathering fist energy
+    const u = (localT - act2End) / (act3End - act2End), arrive = smoothstep(0, 0.42, u);
+    act = 2 + u; peel = 29;
+    const from = state.mode === 'sequence' ? fromHero(-15, -9, 6.5) : fromHero(-5.4, -2.2, 1.5);
+    pos = mix3(from, fromHero(-4.7 + u * 0.5, -2.0 + Math.sin(u * 2.2) * 0.12, 1.05 + Math.cos(u * 1.8) * 0.08), arrive);
+    target = mix3(fromHero(3, 0, 1.2), fromHero(8, 0.5, 2.15), arrive);
+    fovDeg = mix(52, 47, arrive);
     const windup = smoothstep(0.32, 0.98, u);
-    if (shockMode > 0.5) {
-      roarPhase = windup * 0.38;
-    } else {
-      punchPhase = windup * 0.46;
-    }
-    chargeGlow = smoothstep(0.42, 0.98, u);
-    windGust = 0.65 + 0.75 * windup;
+    if (roaring) roar = windup * 0.38; else punch = windup * 0.46;
+    charge = smoothstep(0.5, 0.98, u);
+    gust = 0.65 + 0.75 * windup;
   } else {
-    // ACT 4: DBZ / One-Punch Man Shockwave — Part the Seas & Blow Open the Clouds + Multi-Scale Pullback!
-    const u = (localT - act3End) / Math.max(0.001, loopDur - act3End);
-    actIdx = 3.0 + u;
-
-    // Explosive strike right at Act 4 onset -> colossal expanding shockwave!
-    if (shockMode > 0.5) {
-      roarPhase = 0.38 + smoothstep(0.0, 0.18, u) * 0.62;
-    } else {
-      punchPhase = 0.46 + smoothstep(0.0, 0.14, u) * 0.54;
-    }
-
-    // Fast shockwave expansion so by t=4.2..5.0s in ?fixed (u=0.16..0.54) the parted sea & clouds are massive!
-    shockProg = Math.pow(u, 0.78) * 1.35 + smoothstep(0.0, 0.06, u) * 0.10;
-    chargeGlow = Math.max(0, 1.0 - smoothstep(0.08, 0.42, u));
-    windGust = 1.65 - 0.65 * smoothstep(0.25, 1.0, u);
-
-    // Logarithmic multi-scale pullback with zero jitter:
-    // Frames BOTH the heroic warrior on the basalt cliff AND the parted ocean trench + parted storm cloud canyon!
-    const pull = Math.log1p(u * 6.5) / Math.log1p(6.5);
-    const pClose = [-14.2, 10.75, 21.05];
-    const pWide = [-26.5, 25.5, 4.0];
-    pos = mix3(pClose, pWide, pull);
-
-    const tClose = [-8.4, 10.4, 29.5];
-    const tWide = [11.0, 17.5, 108.0];
-    target = mix3(tClose, tWide, pull);
-
-    fovDeg = mix(52, 64, pull);
-    // Subtle crisp impact camera micro-impulse that settles cleanly (zero sustained jitter)
-    const impulse = Math.exp(-u * 18.0) * Math.sin(u * 55.0) * 0.08;
-    pos[1] += impulse;
+    const u = (localT - act3End) / (loopDur - act3End);
+    act = 3 + u; age = localT - act3End;
+    if (roaring) roar = 0.38 + smoothstep(0, 0.18, u) * 0.62; else punch = 0.46 + smoothstep(0, 0.14, u) * 0.54;
+    open = smoothstep(0, 0.16, u);
+    front = roaring ? 26 + 300 * Math.pow(u, 0.75) : 30 + 3400 * Math.pow(u, 1.3);
+    charge = Math.max(0, 1 - smoothstep(0.02, 0.22, u));
+    gust = 1.65 - 0.65 * smoothstep(0.25, 1, u);
+    const pull = Math.log1p(u * 7.5) / Math.log1p(7.5);
+    pos = mix3(fromHero(-4.2, -2.0, 1.1), fromHero(-12.5, -2.4, roaring ? 5.6 : 5.1), pull);
+    target = mix3(fromHero(8, 0.5, 2.15), fromHero(110, roaring ? 0 : 2, roaring ? 5 : 9), smoothstep(0, 0.7, pull));
+    fovDeg = mix(47, 64, pull);
+    pos[1] += Math.exp(-u * 18) * Math.sin(u * 55) * 0.07;
   }
 
-  let fwd = normalize3([target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]]);
-
-  // Interactive drag-to-orbit
+  let fwd = normalize3(target.map((x, i) => x - pos[i]));
   if (state.yaw !== 0 || state.pitch !== 0) {
     const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
-    const rx = fwd[0] * cy + fwd[2] * sy;
-    const rz = -fwd[0] * sy + fwd[2] * cy;
+    const rx = fwd[0] * cy + fwd[2] * sy, rz = -fwd[0] * sy + fwd[2] * cy;
     const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
     fwd = normalize3([rx * cp, fwd[1] * cp + sp, rz * cp]);
   }
+  const right = normalize3(cross3(fwd, [Math.sin(roll), Math.cos(roll), 0]));
+  return { pos, fwd, right, up: cross3(right, fwd), tan: Math.tan((fovDeg * Math.PI) / 360), act, breach, punch, roar, charge, front, open, age, gust, peel, exposure, roaring, submerged: act < 1 };
+}
 
-  const worldUp = [Math.sin(roll), Math.cos(roll), 0];
-  const right = normalize3(cross3(fwd, worldUp));
-  const up = normalize3(cross3(right, fwd));
-
-  return {
-    pos,
-    fwd,
-    right,
-    up,
-    fov: fovDeg * (Math.PI / 180),
-    actIdx,
-    breachAmt,
-    punchPhase,
-    roarPhase,
-    chargeGlow,
-    shockProg,
-    shockMode,
-    windGust,
-  };
+// Azimuth range the polar ocean grid must cover to fill the frustum.
+function groundSpan(f, aspect) {
+  const centre = Math.atan2(f.fwd[0], f.fwd[2]);
+  if (Math.abs(f.fwd[1]) > 0.72) return [centre, Math.PI];
+  let half = 0;
+  for (const x of [-1, 1]) for (const y of [-1, 0, 1]) {
+    const d = f.fwd.map((v, i) => v + f.right[i] * x * f.tan * aspect + f.up[i] * y * f.tan);
+    const a = Math.atan2(d[0], d[2]) - centre;
+    half = Math.max(half, Math.abs(Math.atan2(Math.sin(a), Math.cos(a))));
+  }
+  return [centre, Math.min(Math.PI, half * 1.06 + 0.06)];
 }
 
 async function init() {
@@ -270,215 +183,40 @@ async function init() {
   const format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: 'opaque' });
 
-  // Load 4,920 B Relic Mode 2 INT8 neural surf weights, WGSL shaders, and Blood 0.0.30 zero-import warrior.wasm
-  const [weightsRes, surfWgslRes, sceneWgslRes, wasmRes] = await Promise.all([
-    fetch('./surf.int8.bin', { cache: 'no-store' }),
-    fetch('./surf.wgsl', { cache: 'no-store' }),
-    fetch('./scene.wgsl', { cache: 'no-store' }),
-    fetch('./warrior/warrior.wasm', { cache: 'no-store' }),
-  ]);
-  if (!weightsRes.ok || !surfWgslRes.ok || !sceneWgslRes.ok || !wasmRes.ok) {
-    throw Error('Failed to load Breaking Surf assets');
-  }
-
-  const [packedBuf, surfWgsl, sceneWgsl, wasmBytes] = await Promise.all([
-    weightsRes.arrayBuffer(),
-    surfWgslRes.text(),
-    sceneWgslRes.text(),
-    wasmRes.arrayBuffer(),
-  ]);
-
-  const packed = new Uint8Array(packedBuf);
-  if (packed.length !== 4920) {
-    throw Error(`Invalid surf.int8.bin size: expected 4920, got ${packed.length}`);
-  }
-
-  // Instantiate zero-import Blood 0.0.30 WASM Warrior module
-  const wasmModule = await WebAssembly.compile(wasmBytes);
-  if (WebAssembly.Module.imports(wasmModule).length !== 0) {
-    throw Error('warrior.wasm must have zero WebAssembly imports');
-  }
-  const wasmInstance = await WebAssembly.instantiate(wasmModule);
-  const warriorExports = wasmInstance.exports;
-  const wasmPagePtr = warriorExports.memory.grow(1) * 65536;
-  const MAX_CAPSULES = 44;
-  const capsuleOut = new Float32Array(warriorExports.memory.buffer, wasmPagePtr, MAX_CAPSULES * 12);
-
-  // Decode INT8 weights (offset-128, /160.0) into uniform buffer
-  const decodedWeights = Float32Array.from(packed, (x) => (x - 128) / 160.0);
-  const weightBuffer = device.createBuffer({
-    size: decodedWeights.byteLength,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(weightBuffer, 0, decodedWeights);
-
-  // 32x16x64 rgba16float 3D LUT texture baked once from Relic 4,920 B INT8 field
-  const surfLut = device.createTexture({
-    size: [32, 16, 64],
-    dimension: '3d',
-    format: 'rgba16float',
-    usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-  });
-
-  const [bakeModule, sceneModule] = [
-    device.createShaderModule({ label: 'surf.wgsl', code: surfWgsl }),
-    device.createShaderModule({ label: 'scene.wgsl', code: sceneWgsl }),
-  ];
-
-  const [bakeInfo, sceneInfo] = await Promise.all([
-    bakeModule.getCompilationInfo(),
-    sceneModule.getCompilationInfo(),
-  ]);
-  for (const info of [bakeInfo, sceneInfo]) {
-    for (const m of info.messages) {
-      if (m.type === 'error') throw Error(`WGSL error (${m.lineNum}:${m.linePos}): ${m.message}`);
-    }
-  }
-
-  const [bakePipeline, renderPipeline] = await Promise.all([
-    device.createComputePipelineAsync({
-      layout: 'auto',
-      compute: { module: bakeModule, entryPoint: 'bakeSurfLut' },
-    }),
-    device.createRenderPipelineAsync({
-      layout: 'auto',
-      vertex: { module: sceneModule, entryPoint: 'vs' },
-      fragment: { module: sceneModule, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'triangle-list' },
-    }),
-  ]);
-
-  // Dispatch startup compute bake of the 4,920 B neural surf field into surfLut
-  {
-    const bakeBind = device.createBindGroup({
-      layout: bakePipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: weightBuffer } },
-        { binding: 1, resource: surfLut.createView() },
-      ],
-    });
-    const enc = device.createCommandEncoder();
-    const pass = enc.beginComputePass();
-    pass.setPipeline(bakePipeline);
-    pass.setBindGroup(0, bakeBind);
-    pass.dispatchWorkgroups(8, 4, 16);
-    pass.end();
-    device.queue.submit([enc.finish()]);
-  }
-
-  const uniformData = new Float32Array(28); // 7 * vec4f
-  const uniformBuffer = device.createBuffer({
-    size: uniformData.byteLength,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-
-  const capsuleBuffer = device.createBuffer({
-    size: MAX_CAPSULES * 12 * 4,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-
-  const sampler = device.createSampler({
-    magFilter: 'linear',
-    minFilter: 'linear',
-    addressModeU: 'clamp-to-edge',
-    addressModeV: 'clamp-to-edge',
-    addressModeW: 'clamp-to-edge',
-  });
-
-  const renderBind = device.createBindGroup({
-    layout: renderPipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: uniformBuffer } },
-      { binding: 1, resource: surfLut.createView() },
-      { binding: 2, resource: sampler },
-      { binding: 3, resource: { buffer: capsuleBuffer } },
-    ],
-  });
+  const assets = await loadAssets();
+  const module = await WebAssembly.compile(assets.wasm);
+  if (WebAssembly.Module.imports(module).length) throw Error('warrior.wasm must have zero WebAssembly imports');
+  const { exports: warrior } = await WebAssembly.instantiate(module);
+  const page = warrior.memory.grow(1) * 65536;
+  const capsules = new Float32Array(warrior.memory.buffer, page, MAX_CAPSULES * 12);
+  const renderer = await createRenderer(device, ctx, format, assets, HERO, YAW);
+  const uniforms = new Float32Array(14 * 4);
 
   function resize() {
-    const dpr = isFixed ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
+    const [w, h] = bufferSize(canvas.clientWidth, canvas.clientHeight, isFixed ? 1 : window.devicePixelRatio || 1);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    renderer.resize(w, h);
   }
-  resize();
-  window.addEventListener('resize', resize);
 
   function renderAt(tSec) {
     if (lost) return;
     resize();
     state.time = tSec;
-    const frame = evaluateTimeline(tSec);
-
-    // Step Blood 0.0.30 WASM Warrior skeleton + billowing cape cloth physics
-    const capCount = warriorExports.step_warrior(
-      wasmPagePtr,
-      capsuleOut.length,
-      tSec,
-      frame.punchPhase,
-      frame.roarPhase,
-      frame.windGust,
-    );
-    if (capCount > 0) {
-      device.queue.writeBuffer(capsuleBuffer, 0, capsuleOut);
-    }
-
-    uniformData[0] = canvas.width;
-    uniformData[1] = canvas.height;
-    uniformData[2] = tSec;
-    uniformData[3] = state.curlPhase;
-
-    uniformData[4] = frame.pos[0];
-    uniformData[5] = frame.pos[1];
-    uniformData[6] = frame.pos[2];
-    uniformData[7] = frame.fov;
-
-    uniformData[8] = frame.fwd[0];
-    uniformData[9] = frame.fwd[1];
-    uniformData[10] = frame.fwd[2];
-    uniformData[11] = frame.breachAmt;
-
-    uniformData[12] = frame.right[0];
-    uniformData[13] = frame.right[1];
-    uniformData[14] = frame.right[2];
-    uniformData[15] = frame.shockProg;
-
-    uniformData[16] = frame.up[0];
-    uniformData[17] = frame.up[1];
-    uniformData[18] = frame.up[2];
-    uniformData[19] = frame.shockMode;
-
-    uniformData[20] = frame.actIdx;
-    uniformData[21] = frame.chargeGlow;
-    uniformData[22] = 0.19; // Golden-hour sun elevation
-    uniformData[23] = capCount > 0 ? capCount : 0;
-
-    uniformData[24] = WARRIOR_POS[0];
-    uniformData[25] = WARRIOR_POS[1];
-    uniformData[26] = WARRIOR_POS[2];
-    uniformData[27] = WARRIOR_YAW;
-
-    device.queue.writeBuffer(uniformBuffer, 0, uniformData);
-
-    const enc = device.createCommandEncoder();
-    const pass = enc.beginRenderPass({
-      colorAttachments: [
-        {
-          view: ctx.getCurrentTexture().createView(),
-          loadOp: 'clear',
-          storeOp: 'store',
-          clearValue: { r: 0.02, g: 0.09, b: 0.12, a: 1 },
-        },
-      ],
-    });
-    pass.setPipeline(renderPipeline);
-    pass.setBindGroup(0, renderBind);
-    pass.draw(3);
-    pass.end();
-    device.queue.submit([enc.finish()]);
+    const f = evaluateTimeline(tSec), aspect = canvas.width / canvas.height;
+    warrior.step_warrior(page, capsules.length, tSec, f.punch, f.roar, f.gust);
+    const shutter = 1 / 190;
+    const last = evaluateTimeline(Math.max(0, tSec - shutter));
+    const cut = Math.floor(last.act) !== Math.floor(f.act);
+    const barrel = f.act < 2.35;
+    const [azimuth, half] = groundSpan(f, aspect);
+    uniforms.set([
+      canvas.width, canvas.height, tSec, state.curlPhase,
+      ...f.pos, f.tan, ...f.right, aspect, ...f.up, +f.submerged, ...f.fwd, f.breach, ...SUN, f.charge,
+      f.front, +f.roaring, f.open, f.age, ...HERO, YAW, azimuth, half, MAX_CAPSULES, f.act,
+      +barrel, f.peel, f.gust, renderer.cloudDivisor,
+      ...last.pos, cut ? 0 : 1, ...last.right, f.exposure, ...last.up, 0, ...last.fwd, 0,
+    ]);
+    renderer.render(uniforms, capsules, { time: tSec, submerged: f.submerged, barrel, parted: f.open > 0, hero: f.act > 1.5, spray: SPRAY });
   }
 
   // Deterministic frame hook for examples/cinema/capture.mjs & verification
