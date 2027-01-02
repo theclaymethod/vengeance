@@ -1,5 +1,6 @@
 import {createWind} from './wind.js'
 import {figures as cast, shots} from './cinema.js'
+import {float32ToFloat16} from '../../web/f16-weights.js'
 
 const $ = s => document.querySelector(s)
 const canvas = $('canvas'), status = $('output'), params = new URLSearchParams(location.search)
@@ -90,15 +91,23 @@ async function start() {
   const adapter = await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'})
   if (!adapter) throw required
   const timed = adapter.features.has('timestamp-query')
-  const device = await adapter.requestDevice({requiredFeatures: timed ? ['timestamp-query'] : []})
+  const hasF16 = adapter.features.has('shader-f16')
+  const requiredFeatures = []
+  if (timed) requiredFeatures.push('timestamp-query')
+  if (hasF16) requiredFeatures.push('shader-f16')
+  const device = await adapter.requestDevice({requiredFeatures})
   device.onuncapturederror = e => fail(e.error)
   device.lost.then(info => info.reason === 'destroyed' || fail(Error('Graphics device lost. Reload to resume.')))
   const context = canvas.getContext('webgpu'), format = navigator.gpu.getPreferredCanvasFormat()
   context.configure({device, format, alphaMode: 'opaque'})
   const text = file => fetch(file).then(r => r.text())
   const [model, cloth, frameCode, prepareCode, filmCode, windCode] = await Promise.all([unpack(), ...['cloth', 'frame', 'prepare', 'film', 'wind'].map(name => text(name + '.wgsl'))])
+  const weightHeader = hasF16
+    ? 'enable f16;\nalias WScalar = f16;\nalias WVec4 = vec4<f16>;\nstruct WPair { lo: vec4<f16>, hi: vec4<f16> }\n@group(0) @binding(1) var<uniform> weights: array<WPair, 253>;\nfn W(i: u32) -> WVec4 { let p = weights[i >> 1u]; return select(p.lo, p.hi, (i & 1u) != 0u); }\n'
+    : 'alias WScalar = f32;\nalias WVec4 = vec4<f32>;\n@group(0) @binding(1) var<uniform> weights: array<vec4f, 506>;\nfn W(i: u32) -> WVec4 { return weights[i]; }\n'
+  const clothSrc = weightHeader + cloth
   const filmSrc = isMobile ? filmCode.replaceAll('texture_depth_multisampled_2d', 'texture_depth_2d') : filmCode
-  const modules = [cloth, cloth + frameCode, prepareCode, filmSrc].map(code => device.createShaderModule({code}))
+  const modules = [clothSrc, clothSrc + frameCode, prepareCode, filmSrc].map(code => device.createShaderModule({code}))
   for (const m of modules) {
     const errors = (await m.getCompilationInfo()).messages.filter(e => e.type === 'error')
     if (errors.length) throw Error(errors.map(e => e.lineNum + ': ' + e.message).join('\n'))
@@ -114,7 +123,10 @@ async function start() {
   }
   const space = (size, usage = U.STORAGE) => device.createBuffer({size, usage})
   const texture = (size, kind, usage, extra = {}) => device.createTexture({size, format: kind, usage, ...extra})
-  const weights = buffer(model.weights, U.UNIFORM)
+  const weightData = hasF16
+    ? Uint16Array.from(model.weights, float32ToFloat16)
+    : model.weights
+  const weights = buffer(weightData, U.UNIFORM)
   const sky = buffer(model.sky, U.STORAGE), transfer = buffer(model.transfer, U.STORAGE)
   const noise = texture([64, 64, 64], 'rgba8unorm', T.TEXTURE_BINDING | T.COPY_DST, {dimension: '3d'})
   const lattice = new Uint8Array(64 ** 3 * 4)

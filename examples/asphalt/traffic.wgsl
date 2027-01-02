@@ -231,8 +231,12 @@ fn rainfall(vi:u32,id:u32)->Droplet{
     let cell=vec2i((launch+vec2f(.07*side,0.)) *50.)+vec2i(192,0);
     let depth=textureLoad(puddles,clamp(cell,vec2i(0),vec2i(383,639)),0).x;
     let wet=smoothstep(.02,1.61,depth)*(1.-smoothstep(9.,12.6,launch.y));
-    let q=launch+vec2f(side*(.4+g*1.9),v.z*(a-.6)*1.6)*age;
-    let h=4.905*age*(duration-age)+.019;
+    // Curl-potential vortex swirl in the tire slipstream wake: u = curl(Psi) lifts & curls spray plumes.
+    let swirlPhase=age*18.+a*6.2831853+f.time*4.5;
+    let swirlAmp=(.18+.32*g)*age*(1.-.45*age/duration);
+    let vortexXY=vec2f(side*cos(swirlPhase),sin(swirlPhase)*v.z)*swirlAmp;
+    let q=launch+vec2f(side*(.4+g*1.9),v.z*(a-.6)*1.6)*age+vortexXY;
+    let h=4.905*age*(duration-age)+.019+max(0.,sin(swirlPhase)*.08*age*wet);
     let xy=vec2f(q.x,eye-h);
     let z=q.y-f.cameraZ;
     let uv=vec2f(f32(vi&1u),f32(vi>>1u))*2.-1.;

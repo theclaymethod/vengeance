@@ -1,6 +1,37 @@
-import {openCanvas, loadShader, bindGroup} from '../../web/gpu.js'
+import {configureCanvas, loadShader, bindGroup} from '../../web/gpu.js'
 import {createTide} from '../../web/tide.js'
+import {float32ToFloat16} from '../../web/f16-weights.js'
 import {createTouchLayer} from './touch.js'
+
+async function openCanvasF16(canvas, fail){
+  const adapter=await navigator.gpu?.requestAdapter()
+  if(!adapter)throw Error('WebGPU required')
+  const hasF16=adapter.features.has('shader-f16')
+  const device=await adapter.requestDevice({requiredFeatures:hasF16?['shader-f16']:[]})
+  device.onuncapturederror=e=>fail(e.error)
+  device.lost.then(()=>fail(Error('WebGPU device lost. Reload to resume.')))
+  const format=navigator.gpu.getPreferredCanvasFormat()
+  return {device, format, context:configureCanvas(canvas, device, format), hasF16}
+}
+
+// Compact neural coastal vortex & bioluminescent emission residual weights (8 vec4s = 32 floats).
+const TIDE_NET_WEIGHTS=new Float32Array([
+  0.86, 0.34, -0.22, 0.45,
+  0.42, 0.78, 0.31, -0.18,
+  -0.15, 0.62, 0.88, 0.24,
+  0.28, -0.19, 0.54, 0.91,
+  0.14, 0.52, 0.96, 0.18,
+  0.06, 0.38, 0.84, 0.12,
+  0.55, 0.82, 1.00, 0.14,
+  0.18, 0.44, 0.32, 0.22,
+])
+
+function createNetBuffer(device, hasF16){
+  const data=hasF16?Uint16Array.from(TIDE_NET_WEIGHTS, float32ToFloat16):TIDE_NET_WEIGHTS
+  const buffer=device.createBuffer({size:Math.ceil(data.byteLength/16)*16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})
+  device.queue.writeBuffer(buffer,0,data)
+  return buffer
+}
 
 const $=s=>document.querySelector(s)
 const canvas=$('canvas'),solver=$('#solver'),button=$('button')
@@ -13,16 +44,20 @@ function fail(error){
 }
 async function main(){
   const isMobile=innerWidth<=768||matchMedia('(pointer: coarse)').matches
-  const {device, format, context} = await openCanvas(canvas, fail)
+  const {device, format, context, hasF16} = await openCanvasF16(canvas, fail)
+  const f16Header=hasF16
+    ?'enable f16;\nalias TideScalar=f16;\nalias TideVec4=vec4<f16>;\n'
+    :'alias TideScalar=f32;\nalias TideVec4=vec4<f32>;\n'
+  const netWeights=createNetBuffer(device,hasF16)
   const tide=await createTide(device)
-  const coast=await loadShader(device,'shade.wgsl',tide.common+'\nstruct Frame {size:vec2f,time:f32,drive:f32,mobile:f32,_p0:f32,_p1:f32,_p2:f32}\n')
+  const coast=await loadShader(device,'shade.wgsl',f16Header+tide.common+'\nstruct Frame {size:vec2f,time:f32,drive:f32,mobile:f32,_p0:f32,_p1:f32,_p2:f32}\n')
   const shore=await device.createRenderPipelineAsync({layout:'auto',
     vertex:{module:coast,entryPoint:'quad'},fragment:{module:coast,entryPoint:'shade',targets:[{format}]}})
-  const finger=await createTouchLayer(device,tide,isMobile)
+  const finger=await createTouchLayer(device,tide,isMobile,{f16Header,netWeights})
   const bind = (pipeline,start,...resources) => bindGroup(device,pipeline,resources,start)
   const frame={buffer:device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
   const layers=tide.foam.map(foam=>[0,1].map(i=>bind(shore,0,tide.lattice,tide.repeat,tide.bed,tide.sampler,
-    tide.state.createView(),frame,foam,finger.waves[i],finger.lights[i])))
+    tide.state.createView(),frame,foam,finger.waves[i],finger.lights[i],netWeights)))
   let paused=matchMedia('(prefers-reduced-motion: reduce)').matches
   const contacts=[null,null]
   let stroke=0,last=0,time=0,raf=0,frameTick=0,tideAccum=0

@@ -25,8 +25,48 @@ fn seed(@builtin(global_invocation_id) id:vec3u){
 }
 const east=vec2i(1,0);
 const north=vec2i(0,1);
+
+// Shared workgroup streamfunction tile (8x8 + 1-cell halo) for divergence-free tire-wake curl-potential u = curl(Psi).
+var<workgroup> wakePsi:array<array<f32,10>,10>;
+
+fn tireWakePsi(ci:vec2i)->f32{
+    let ic=clamp(ci,vec2i(0),grid-1);
+    let q=world((vec2f(ic)+.5)/vec2f(grid));
+    var psi=0.;
+    for(var j=0;j<4;j++){
+        let car=vehiclePose(j);
+        let ax=axle(j);
+        let rel=q-car.xy;
+        // Distance behind vehicle along its travel direction (-car.z).
+        let behind=-rel.y*car.z;
+        if(behind<-ax.y-.4 || behind>4.2){continue;}
+        let wakeEnv=smoothstep(-ax.y-.35,.25,behind)*exp(-max(behind,0.)*.68);
+        // Counter-rotating dipole streamfunction from left & right tire tracks + Karman vortex shedding.
+        let shed=sin(behind*5.6-f.time*14.5+f32(j)*1.7);
+        let dxL=rel.x+ax.x;
+        let dxR=rel.x-ax.x;
+        let sig2=.16+.055*max(behind,0.);
+        psi+=wakeEnv*(exp(-dxL*dxL/sig2)*(.42+.28*shed)-exp(-dxR*dxR/sig2)*(.42-.28*shed))*.018*car.z;
+    }
+    return psi;
+}
+
 @compute @workgroup_size(8,8)
-fn pressure(@builtin(global_invocation_id) id:vec3u){
+fn pressure(
+    @builtin(global_invocation_id) id:vec3u,
+    @builtin(local_invocation_id) lid:vec3u,
+    @builtin(workgroup_id) wid:vec3u,
+){
+    // Cooperatively populate 10x10 workgroup streamfunction tile for exact discrete curl(Psi).
+    let base=vec2i(wid.xy)*8-vec2i(1,1);
+    let flat=lid.y*8u+lid.x;
+    for(var idx=flat; idx<100u; idx+=64u){
+        let ty=idx/10u;
+        let tx=idx%10u;
+        wakePsi[ty][tx]=tireWakePsi(base+vec2i(i32(tx),i32(ty)));
+    }
+    workgroupBarrier();
+
     let i=vec2i(id.xy);
     let s=cell(i);
     let q=world((vec2f(i)+.5)/vec2f(grid));
@@ -49,6 +89,13 @@ fn pressure(@builtin(global_invocation_id) id:vec3u){
         let tread=1.-smoothstep(.65,1.,length(d/vec2f(.132,.185)));
         kick+=vec2f(sign(d.x*local.x)*.8,car.z*.32)*tread;
     }
+    // Divergence-free curl-potential tire wake velocity u = (dPsi/dy, -dPsi/dx).
+    let lx=lid.x+1u; let ly=lid.y+1u;
+    let dPsiDy=(wakePsi[ly+1u][lx]-wakePsi[ly-1u][lx])/(2.*dx);
+    let dPsiDx=(wakePsi[ly][lx+1u]-wakePsi[ly][lx-1u])/(2.*dx);
+    let uCurl=clamp(vec2f(dPsiDy,-dPsiDx),vec2f(-1.5),vec2f(1.5));
+    kick+=uCurl*.55;
+
     let finger=q-f.poke;
     kick+=finger*5.5*exp(-dot(finger,finger)*47.);
     flow=max(vec4f(0.),flow+s.x*vec4f(-kick.x,kick.x,-kick.y,kick.y));

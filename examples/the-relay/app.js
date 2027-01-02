@@ -1,3 +1,5 @@
+import { float32ToFloat16 } from "../../web/f16-weights.js";
+
 // Pure WebGPU cinema renderer driving THE RELAY directly from Blood 0.0.30 WASM (0 imports, 0 WebGL contexts).
 // Pipeline:
 //   - RLYA v1 bounds-checked Blood WASM evaluator (12.1 KB, 0 imports)
@@ -597,7 +599,7 @@ function validateRLYAHeader(animBuf) {
   }
 }
 
-async function loadRelicINT8(device) {
+async function loadRelicINT8(device, hasF16) {
   const [metaRes, wasmRes, binRes] = await Promise.all([
     fetchChecked("./relic/relic.json"),
     fetchChecked("./relic/runtime.wasm"),
@@ -627,14 +629,16 @@ async function loadRelicINT8(device) {
   if (crc !== rmeta.crc32) throw new Error(`Relic CRC mismatch: ${crc} != ${rmeta.crc32}`);
   if (e.decode(src, count, dst, count) !== 1) throw new Error("Relic INT8 decode failed");
 
+  const decoded = new Float32Array(e.memory.buffer, dst, count);
+  const weightData = hasF16 ? Uint16Array.from(decoded, float32ToFloat16) : new Float32Array(decoded);
   const wBuf = device.createBuffer({
-    size: fBytes,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    size: Math.ceil(weightData.byteLength / 16) * 16,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
-  device.queue.writeBuffer(wBuf, 0, e.memory.buffer, dst, fBytes);
+  device.queue.writeBuffer(wBuf, 0, weightData);
   e.blood_free(dst, fBytes);
   e.blood_free(src, count);
-  return { wBuf, packedBytes: rbin.length, wasmBytes: rwasmBuf.byteLength };
+  return { wBuf, packedBytes: rbin.length, wasmBytes: rwasmBuf.byteLength, isF16: hasF16 };
 }
 
 async function main() {
@@ -653,9 +657,11 @@ async function main() {
   state.webgpuAdapter = adapter.info?.description || adapter.info?.architecture || "WebGPU GPU";
 
   const hasTimestamps = adapter.features.has("timestamp-query");
-  const device = await adapter.requestDevice({
-    requiredFeatures: hasTimestamps ? ["timestamp-query"] : [],
-  });
+  const hasF16 = adapter.features.has("shader-f16");
+  const requiredFeatures = [];
+  if (hasTimestamps) requiredFeatures.push("timestamp-query");
+  if (hasF16) requiredFeatures.push("shader-f16");
+  const device = await adapter.requestDevice({ requiredFeatures });
   device.lost.then((info) => {
     state.deviceLost = true;
     elMessage.textContent = `The graphics device stopped: ${info.message || info.reason}. Reload the page.`;
@@ -678,7 +684,7 @@ async function main() {
     fetchChecked("./relay_meta.json"),
     fetchChecked("./scene.wgsl"),
     fetchChecked("./post.wgsl"),
-    loadRelicINT8(device),
+    loadRelicINT8(device, hasF16),
     fetchChecked("./relay_world.bin.gz"),
     fetchChecked("./mars.wgsl"),
     loadDetailMaps(device),
@@ -931,7 +937,10 @@ async function main() {
         .replace("sum / 13.0", "sum / 5.0")
     : marsWgsl;
   const sceneMod = device.createShaderModule({ code: `${wgsl}\n${marsSrc}` });
-  const postMod = device.createShaderModule({ code: postWgsl });
+  const postHeader = hasF16
+    ? "enable f16;\nalias RelicScalar = f16;\nalias RelicVec4 = vec4<f16>;\n"
+    : "alias RelicScalar = f32;\nalias RelicVec4 = vec4<f32>;\n";
+  const postMod = device.createShaderModule({ code: `${postHeader}${postWgsl}` });
 
   // ---------- Buffers ----------
   const frameData = new Float32Array(192); // matches FrameUniforms
@@ -983,8 +992,23 @@ async function main() {
       { binding: 9, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
       { binding: 10, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
       { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 12, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 13, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
     ],
   });
+  const TRACK_N = isMobile ? 64 : 128;
+  const TRACK_SPAN = 24.0;
+  const TRACK_CELL = TRACK_SPAN / TRACK_N;
+  const trackTexs = [0, 1].map(() => device.createTexture({
+    size: [TRACK_N, TRACK_N],
+    format: "rgba16float",
+    usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+  }));
+  const trackViews = trackTexs.map((t) => t.createView());
+  const trackInfoBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const trackParamBuf = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const trackParamData = new Float32Array(32);
+  let trackIdx = 0, prevTrackCX = null, prevTrackCY = null;
   const REFL_W = isMobile ? 512 : 1024, REFL_H = isMobile ? 256 : 512;
   const attachment = (format, sampleCount, usage = 0) => device.createTexture({ size: [REFL_W, REFL_H], format, sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT | usage }).createView();
   const reflView = attachment("rgba16float", 1, GPUTextureUsage.TEXTURE_BINDING);
@@ -993,7 +1017,7 @@ async function main() {
   const reflFrameBuf = device.createBuffer({ size: frameData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const screen = createNavScreen(device);
   let mirrored = null;
-  const sceneGroup = (uniform, refl) => device.createBindGroup({
+  const sceneGroup = (uniform, refl, trackView) => device.createBindGroup({
     layout: sceneBGL,
     entries: [
       { binding: 0, resource: { buffer: uniform } },
@@ -1008,9 +1032,12 @@ async function main() {
       { binding: 9, resource: anisoSamp },
       { binding: 10, resource: refl },
       { binding: 11, resource: screen.view },
+      { binding: 12, resource: trackView },
+      { binding: 13, resource: { buffer: trackInfoBuf } },
     ],
   });
-  const sceneBG = sceneGroup(frameBuf, reflView), reflBG = sceneGroup(reflFrameBuf, noRefl);
+  const sceneBGs = trackViews.map((tv) => sceneGroup(frameBuf, reflView, tv));
+  const reflBGs = trackViews.map((tv) => sceneGroup(reflFrameBuf, noRefl, tv));
 
   // Shadow pass layout (needs only frame uniform + contiguous storage buffer)
   const shadowBGL = device.createBindGroupLayout({
@@ -1119,6 +1146,20 @@ async function main() {
       { binding: 2, resource: relicLutView },
     ],
   });
+
+  // Conservative antisymmetric-flux Mars wheel tracks & dust compute pipeline
+  const trackPipe = device.createComputePipeline({
+    layout: "auto",
+    compute: { module: postMod, entryPoint: "cs_regolith_flux" },
+  });
+  const trackBGs = [0, 1].map((i) => device.createBindGroup({
+    layout: trackPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: trackParamBuf } },
+      { binding: 1, resource: trackViews[i] },
+      { binding: 2, resource: trackViews[1 - i] },
+    ],
+  }));
 
   // Bright extract + separable blur pipelines
   const brightBGL = device.createBindGroupLayout({
@@ -1509,6 +1550,49 @@ async function main() {
       state.lastRelicSunAz = sunAzNorm;
     }
 
+    // Pass 0b: Conservative antisymmetric-flux Mars wheel tracks & dust transport
+    const updateTracks = mars && (!isMobile || state.rendered <= 2 || state.rendered % 4 === 0);
+    if (updateTracks) {
+      const cx = Math.round(rcx / TRACK_CELL);
+      const cy = Math.round(rcy / TRACK_CELL);
+      let shiftX = 0, shiftY = 0, resetTrack = 0;
+      if (prevTrackCX === null || Math.abs(cx - prevTrackCX) >= TRACK_N / 2 || Math.abs(cy - prevTrackCY) >= TRACK_N / 2) {
+        resetTrack = 1;
+      } else {
+        shiftX = cx - prevTrackCX;
+        shiftY = cy - prevTrackCY;
+      }
+      prevTrackCX = cx;
+      prevTrackCY = cy;
+      const originX = cx * TRACK_CELL - TRACK_SPAN * 0.5;
+      const originY = cy * TRACK_CELL - TRACK_SPAN * 0.5;
+      const roverSpeed = Math.min(Math.max(frameData[111] / 24.0, 0.0), 1.0);
+      const wheelVis = frameData[113] > 0.5 ? 1.0 : 0.0;
+      trackParamData[0] = originX;
+      trackParamData[1] = originY;
+      trackParamData[2] = TRACK_SPAN;
+      trackParamData[3] = TRACK_CELL;
+      trackParamData[4] = shiftX;
+      trackParamData[5] = shiftY;
+      trackParamData[6] = roverSpeed;
+      trackParamData[7] = resetTrack;
+      for (let w = 0; w < 6; w++) {
+        const base = 8 + w * 4;
+        trackParamData[base] = frameData[84 + w * 4];
+        trackParamData[base + 1] = frameData[85 + w * 4];
+        trackParamData[base + 2] = wheelVis;
+        trackParamData[base + 3] = 0.44;
+      }
+      device.queue.writeBuffer(trackParamBuf, 0, trackParamData);
+      device.queue.writeBuffer(trackInfoBuf, 0, new Float32Array([originX, originY, 1.0 / TRACK_SPAN, TRACK_CELL]));
+      const tp = enc.beginComputePass();
+      tp.setPipeline(trackPipe);
+      tp.setBindGroup(0, trackBGs[trackIdx]);
+      tp.dispatchWorkgroups(TRACK_N / 8, TRACK_N / 8);
+      tp.end();
+      trackIdx = 1 - trackIdx;
+    }
+
     const planes = frustumPlanes(out.subarray(32, 48));
     const inView = (part) => boxVisible(planes, part.bmin, part.bsize);
     const drawPart = (pass, part, slot, instances = 1) => {
@@ -1560,7 +1644,7 @@ async function main() {
         ],
         depthStencilAttachment: { view: reflDepth, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "discard" },
       });
-      rp.setBindGroup(0, reflBG);
+      rp.setBindGroup(0, reflBGs[trackIdx]);
       rp.setPipeline(heroPipe);
       for (const part of shipMeshes) for (const d of drawList) if (d.mesh === part) drawPart(rp, part, d.base);
       for (const part of [mHabitat]) for (const d of drawList) if (d.mesh === part) drawPart(rp, part, d.base);
@@ -1593,7 +1677,7 @@ async function main() {
       depthStencilAttachment: { view: T.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
       timestampWrites: timing && !updateShadow ? { querySet: tsQuerySet, beginningOfPassWriteIndex: 0 } : undefined,
     });
-    mp.setBindGroup(0, sceneBG);
+    mp.setBindGroup(0, sceneBGs[trackIdx]);
     let triangles = 0;
     const drawCounted = (part, slot, instances = 1) => { drawPart(mp, part, slot, instances); triangles += (part.icount / 3) * instances; };
     if (mars && out[63] < 0.5) {
@@ -1648,7 +1732,7 @@ async function main() {
     const fullScreen = (view, pipe, group, bg) => {
       const rp = enc.beginRenderPass({ colorAttachments: [{ view, loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
       rp.setPipeline(pipe);
-      rp.setBindGroup(0, sceneBG);
+      rp.setBindGroup(0, sceneBGs[trackIdx]);
       rp.setBindGroup(group, bg);
       rp.draw(3);
       rp.end();

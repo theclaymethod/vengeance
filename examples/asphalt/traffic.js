@@ -1,6 +1,7 @@
 // The four meshes, body profiles and avenue probes come from Slop City.
 import {bodies,envelope,shapeBody} from './bodies.js'
-export async function slopCity(device){
+import {float32ToFloat16} from '../../web/f16-weights.js'
+export async function slopCity(device,hasF16=false){
   async function asset(name){
     const response=await fetch('./metro/'+name)
     if(!response.ok)throw Error('Missing '+name+'. Run python3 examples/asphalt/prepare.py.')
@@ -30,7 +31,9 @@ export async function slopCity(device){
   const probes=device.createTexture({size,dimension:'3d',format:'rgba8unorm',
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
   queue.writeTexture({texture:probes},new Uint8Array(field,0,bytes),{bytesPerRow:768,rowsPerImage:80},size)
-  const weights=upload(new Uint8Array(field,bytes),U.STORAGE)
+  const rawWeights=new Float32Array(field,bytes)
+  const weightData=hasF16?Uint16Array.from(rawWeights,float32ToFloat16):rawWeights
+  const weights=upload(weightData,U.STORAGE)
   const wrap=device.createSampler({addressModeU:'repeat',minFilter:'linear',magFilter:'linear'})
   const stream=new Float32Array(4*8),codes=new Uint32Array(stream.buffer)
   const proxies=new Float32Array(4*16),meta=new Uint32Array(proxies.buffer)
