@@ -2,7 +2,7 @@
 
 Relic distills expensive offline light transport and physics teachers (`rsp-v1` packs) into tiny **840–4,920 B INT8** residual networks that execute in sub-millisecond Metal and WebGPU shaders. Every technique follows one core law: **keep geometry, visibility, conservation, and low-order physics analytic; spend neural bytes strictly on the smooth, high-order residual**.
 
-See also [TECHNIQUES.md](../TECHNIQUES.md) for scene-level parity discipline, [docs/teachers.md](teachers.md) for the `relic teacher` CLI and `rsp-v1` contract, [docs/multiscale.md](multiscale.md) for blending Techniques #1–#6 across `1 mm → 100+ km` via `web/multiscale.js` and `web/multiscale.wgsl`, and [docs/expert-banks.md](expert-banks.md) for homogeneous data-indexed MoE expert banks (`K × 840 B` / `K × 1,104 B`, strictly `BANK[expId * STRIDE]`, **NEVER** `switch`).
+See also [TECHNIQUES.md](../TECHNIQUES.md) for scene-level parity discipline, [docs/teachers.md](teachers.md) for the `relic teacher` CLI and `rsp-v1` contract, [docs/multiscale.md](multiscale.md) for blending Techniques #1–#6 across `1 mm → 100+ km` via `web/multiscale.js` and `web/multiscale.wgsl`, [docs/expert-banks.md](expert-banks.md) for homogeneous data-indexed MoE expert banks (`K × 840 B` / `K × 1,104 B`, strictly `BANK[expId * STRIDE]`, **NEVER** `switch`), and [docs/mobile-perf.md](mobile-perf.md) for the `390×844 @ dpr=3` mobile speedup core, `shader-f16` weights, single-pass 4-mip downsampler, `rgba8snorm` TMU micro-grids, and FINER/SIREN activations.
 
 ---
 
@@ -123,3 +123,15 @@ Executed sequentially under isolated single-GPU timing on **Smarty (`Apple M5 Pr
 | **05-glint-pom-grazing** | **840 B** (`w=20`) | **2,088 B** (`w=36`) *(3,848 B SSIM: 0.7235)* | 32.08 dB / 0.6856 → **32.57 dB / 0.7129** | 21.320 → **0.093 ms** / 20.371 → **0.168 ms** | **229.99×** / **8.73×** \| **121.03×** / **4.82×** | ∞ dB / 0 |
 | **06-subspace-secondary** | **1,104 B** (`w=24`) | **3,848 B** (`w=52`) *(4,920 B: 31.71 dB)* | 27.62 dB / 0.9290 → **30.60 dB / 0.9642** | 0.481 → **0.097 ms** / 0.481 → 0.337 ms | **4.97×** / 0.82× \| 1.43× / 0.28× | ∞ dB / 0 |
 | **07-highpass-automotive** | **1,104 B** (`w=24`) | **3,848 B** (`w=52`) | 30.59 dB / 0.7478 → **30.98 dB / 0.7503** | 1.801 → **0.111 ms** / 1.028 → 0.338 ms | **16.16×** / 0.79× \| 3.04× / 0.29× | ∞ dB / 0 |
+
+---
+
+## 5. Mobile Perf, `shader-f16`, 4-Mip Downsampler, TMU Micro-Grid & FINER/SIREN
+
+On `390×844 @ dpr=3` phones (`2.96M` uncapped pixels), Relic's shared mobile core ([docs/mobile-perf.md](mobile-perf.md)) keeps 3D WebGPU frame time in budget while leaving HTML/HUD at crisp native `3×` Retina:
+
+- **Mobile Pixel Budget & Adaptive Scale (`web/mobile-perf.js`):** Caps internal 3D canvas DPR to `0.85–1.0` (`<= 420k` px, a `6–9×` pixel-fill cut), sets `sampleCount: 1` and `stepScale: 0.55`, and adds smooth hysteresis dynamic resolution (`createAdaptiveScale`), paired with the `< 0.15 ms` EASU+RCAS sharpener (`web/upscale.wgsl`).
+- **Pre-Decoded `shader-f16` Weights (`web/f16-weights.js`):** Encodes Relic offset-128 `/ 160.0` INT8 weights to IEEE-754 `array<vec4<f16>>` (`~2.1×` faster MLP inference, `0.000 dB` drop) with automatic `f32` fallback.
+- **Single-Pass 4-Mip Compute Downsampler (`web/mip-downsample.wgsl`):** Writes `mip+1..mip+4` in one `16×16` workgroup dispatch using `var<workgroup> tile: array<vec4f, 64>`, eliminating `3×` TBDR tile load/stores on Apple mobile GPUs.
+- **Hardware-TMU `rgba8snorm` Micro-Grid & FINER/SIREN:** Offloads spatial positional encoding to hardware bilinear `rgba8snorm` texture fetches and uses periodic SIREN / FINER ($\sin(\omega_0(|z|+1)z)$) activations to capture high-frequency caustics and glints within `840–4,920 B`.
+- **Zero-Intrusion Profiler (`scripts/mobile-profile.mjs`):** Measures drained GPU frame time (`device.queue.onSubmittedWorkDone()`), canvas pixel dimensions, `webgl_contexts`, and errors across all showcases at `390×844 @ dpr=3`.
