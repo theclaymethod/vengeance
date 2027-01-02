@@ -82,18 +82,23 @@ fn domain(p:vec3f,b:Blast)->vec3f{
 // Two octaves of curl carry the billows, so folds roll over instead of scrolling.
 fn fold(p:vec3f,b:Blast,fine:bool)->Fold{
  let t=b.wave.w;let s=vec3f(b.look.z*.137,b.look.z*.071,b.look.z*.193);
- var q=domain(p,b);
- q+=textureSampleLevel(currents,wrap,q*.19+s-vec3f(0.,t*.03,0.),0.).xyz*(.1+.05*(1.-exp(-t*.9)));
- let body=textureSampleLevel(billows,wrap,q*.29+s-vec3f(0.,t*.022,0.),0.);
+ let dis=saturate(b.core.w/(b.body.w*1.35));
+ // Rising buoyancy + curl expansion tear aging smoke into drifting wisps.
+ var q=domain(p,b)-vec3f(0.,dis*dis*.38,0.);
+ let drift=vec3f(0.,t*(.03+.045*dis),0.);
+ q+=textureSampleLevel(currents,wrap,q*.19+s-drift,0.).xyz*(.1+.05*(1.-exp(-t*.9))+.22*dis*dis);
+ let body=textureSampleLevel(billows,wrap,q*.29+s-vec3f(0.,t*(.022+.032*dis),0.),0.);
  if(!fine){return Fold((body.r-.44)*1.02,.5,body.b);}
- q+=textureSampleLevel(currents,wrap,q*.61+s.zxy-vec3f(0.,t*.09,0.),0.).xyz*.028;
- let skin=textureSampleLevel(billows,wrap,q*.83+s.yzx-vec3f(0.,t*.05,0.),0.);
- let grit=textureSampleLevel(billows,wrap,q*2.7+s-vec3f(0.,t*.12,0.),0.);
+ q+=textureSampleLevel(currents,wrap,q*.61+s.zxy-vec3f(0.,t*(.09+.07*dis),0.),0.).xyz*(.028+.085*dis);
+ let skin=textureSampleLevel(billows,wrap,q*.83+s.yzx-vec3f(0.,t*(.05+.05*dis),0.),0.);
+ let grit=textureSampleLevel(billows,wrap,q*2.7+s-vec3f(0.,t*(.12+.06*dis),0.),0.);
  let crease=1.-saturate((body.r-.2)*.95+(skin.g-.3)*.75+(grit.g-.4)*.3);
  return Fold((body.r-.44)*1.02+(skin.g-.42)*.44+(grit.g-.42)*.11,crease,body.b*.6+skin.b*.4);
 }
 fn thickness(p:vec3f,b:Blast,amp:f32)->f32{
- return gather(p,b.body.w).depth+fold(p,b,false).rise*amp-b.core.w;
+ let f=fold(p,b,false);
+ let erode=b.core.w*(.72+.68*(1.-saturate(f.pocket)));
+ return gather(p,b.body.w).depth+f.rise*amp-erode;
 }
 fn lobe(mu:f32,g:f32)->f32{return (1.-g*g)/pow(1.+g*g-2.*g*mu,1.5);}
 
@@ -129,6 +134,8 @@ fn lobe(mu:f32,g:f32)->f32{return (1.-g*g)/pow(1.+g*g-2.*g*mu,1.5);}
   enter=max(enter,.5);leave=min(leave,scene);
   if(count==0u||leave<=enter){continue;}
   let sigma=b.glow.w/R;
+  let dis=saturate(b.core.w/(R*1.35));
+  let tailThin=1.-smoothstep(.76,1.,dis);
   let fineStep=R*.045;
   var light=vec3f(0);var clear=1.;
   var t=enter+jitter*fineStep;
@@ -136,13 +143,17 @@ fn lobe(mu:f32,g:f32)->f32{return (1.-g*g)/pow(1.+g*g-2.*g*mu,1.5);}
    if(t>=leave||clear<.02){break;}
    let p=eye+d*t;
    let mass=gather(p,R);
-   let rough=mass.depth-b.core.w;
+   let minErode=b.core.w*.72;
+   let rough=mass.depth-minErode;
    if(rough<-margin){t+=max(-rough-margin,fineStep);continue;}
    let f=fold(p,b,true);
-   let depth=rough+f.rise*amp;
+   // Erode outer wisps and low-pocket regions first so smoke breaks apart organically.
+   let erode=b.core.w*(.72+.68*(1.-saturate(f.pocket))+.35*f.crease);
+   let depth=mass.depth-erode+f.rise*amp;
    if(depth<=0.){t+=max(-depth*.55,fineStep*.8);continue;}
    let stride=fineStep*(1.+t*.0012);
-   let solid=saturate(depth/(R*.05))*saturate((scene-t)/(R*.1))*saturate((t-1.)*.2);
+   let edgeSoft=R*(.05+.22*dis);
+   let solid=saturate(depth/edgeSoft)*saturate((scene-t)/(R*.1))*saturate((t-1.)*.2)*tailThin;
    let a=1.-exp(-solid*sigma*stride);
    // Cold air quenches the skin first. Creases and deep pockets stay lit.
    let inside=saturate(depth/(R*.22));

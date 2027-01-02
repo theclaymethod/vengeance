@@ -564,6 +564,7 @@ export function fireballs(c, V, out, pockets, sightline) {
       // Smoke thins out as the jet flies through it.
       clear = b.wreck ? 1 : clamp((far / b.r - 1.1) / 1.8, 0, 1),
       fade = clamp((b.life - t) / (b.life * 0.4), 0, 1),
+      dissolve = clamp((t / Math.min(b.life, 6.0) - 0.16) / 0.84, 0, 1),
       calm = b.still ? 0 : 1,
       wave = clamp(1 - t / 0.6, 0, 1)
     let trail = delta(b.from, b.p)
@@ -591,7 +592,7 @@ export function fireballs(c, V, out, pockets, sightline) {
         ...b.p,
         b.r,
         0.72 + 0.5 * (1 - Math.exp(-t * 3)) + 0.1 * t,
-        clear * Math.min(1, fade * 3),
+        clear,
         b.seed,
         // The blast shoves thin cloud out of its own sightline.
         sightline(V.position, core) ** 0.2,
@@ -601,9 +602,9 @@ export function fireballs(c, V, out, pockets, sightline) {
         calm * Math.exp(-t * 0.8),
         t,
         ...hue.map((x) => (x / hue[0]) * power),
-        14 * Math.exp(-t * 0.16) + 2,
+        (14 * Math.exp(-t * 0.18) + 1.6) * (1 - 0.72 * dissolve * dissolve),
         ...core,
-        b.r * 0.55 * (1 - fade) ** 1.3,
+        b.r * 1.35 * dissolve ** 1.35,
       ],
       i * BLAST_FLOATS,
     )
