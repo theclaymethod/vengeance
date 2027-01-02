@@ -40,6 +40,39 @@ export function quinticSmoothstep(edge0, edge1, x) {
 }
 
 /**
+ * Cubic smoothstep on [edge0, edge1], matching WGSL `smoothstep(edge0, edge1, x)`.
+ */
+function cubicSmoothstep(edge0, edge1, x) {
+  const span = Math.max(edge1 - edge0, 1e-6)
+  const t = Math.min(1, Math.max(0, (x - edge0) / span))
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * Nyquist footprint anti-aliasing gate matching WGSL `msFootprintGateFromSize`.
+ * Returns 1 when features are well-resolved and fades smoothly to 0 as
+ * `footprintM * featureFreq` crosses `[0.35, 1.2]`.
+ */
+export function msFootprintGateFromSize(footprintM, featureFreq) {
+  const fp = Math.max(Number.isFinite(footprintM) ? footprintM : 0, 0)
+  const fq = Math.max(Number.isFinite(featureFreq) ? featureFreq : 0, 0)
+  return 1 - cubicSmoothstep(0.35, 1.2, fp * fq)
+}
+
+/**
+ * LEADR / Toksvig footprint-to-roughness conversion matching WGSL
+ * `msFootprintRoughness(base_rough, normal_var, footprint_m, feature_freq)`.
+ * Folds sub-pixel normal variance into effective GGX roughness:
+ *   r_eff = sqrt(clamp(r^2 + var * (1 - gate), 0, 1))
+ */
+export function msFootprintRoughness(baseRough, normalVar, footprintM, featureFreq) {
+  const gate = msFootprintGateFromSize(footprintM, featureFreq)
+  const r = Math.min(1, Math.max(0, Number.isFinite(baseRough) ? baseRough : 0))
+  const v = Math.max(Number.isFinite(normalVar) ? normalVar : 0, 0)
+  return Math.sqrt(Math.min(1, Math.max(0, r * r + v * (1 - gate))))
+}
+
+/**
  * Camera-relative floating origin in Float64 world meters.
  * Rebases whenever camera displacement exceeds `threshold` meters so local
  * GPU coordinates stay bounded in [-threshold, +threshold] even at 100+ km.
