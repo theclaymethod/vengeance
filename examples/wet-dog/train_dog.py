@@ -1,23 +1,23 @@
-"""Bake the Relic Mode 2 INT8 Neural Field for Wet Wolf Shake.
+"""Bake the Relic Mode 2 INT8 Neural Field for Wet Dog Shake.
 
 Usage:
-    uv run --with numpy --with mlx examples/wet-wolf/train_wolf.py
-    (falls back to pure NumPy Adam if MLX is unavailable)
+    uv run --with numpy --with mlx examples/wet-dog/train_dog.py
 
 Physics teacher:
-    Coupled Cosserat rod fur dynamics + capillary liquid-bridge clumping +
-    centrifugal water-shedding along a traveling head-to-shoulder spine wave.
+    Coupled Cosserat curly-doodle rod fur dynamics + capillary ringlet clumping +
+    centrifugal water-shedding along a full-body traveling nose-to-tail spine wave
+    (with high-inertia floppy-ear and plumed-tail whip resonance).
 
 Inputs p in [0, 1]^4:
-    p.x = spine_u      : 0 = snout/brow, 0.35 = ears/cheeks, 0.65 = neck ruff, 1.0 = shoulders
+    p.x = spine_u      : 0 = nose/muzzle, 0.18 = floppy ears, 0.34 = neck, 0.54 = shoulders, 0.78 = hips, 1.0 = plumed tail
     p.y = radial_ang   : normalized azimuth around spine [0, 1) (0/1 = dorsal ridge, 0.5 = ventral)
     p.z = shake_phase  : normalized shake cycle progress [0, 1]
-    p.w = wetness      : local coat saturation [0 = fluffy dry, 1 = rain-soaked]
+    p.w = wetness      : local coat saturation [0 = fluffy dry curls, 1 = rain-soaked matted ringlets]
 
 Outputs y in [0, 1]^4 (analytic base + learned FiLM-Looped INT8 residual):
-    y.x = clump        : capillary clump coalescence [0 = fanned dry, 1 = matted wet spikes]
+    y.x = clump        : capillary ringlet clumping [0 = fluffy dry curls, 1 = matted wet ringlets]
     y.y = twist_lag    : normalized torsional whip deflection (0.5 = neutral, <0.5 / >0.5 = +/- whip)
-    y.z = radial_splay : centrifugal radial loft / burst opening [0 = flat/sleek, 1 = full burst]
+    y.z = radial_splay : centrifugal radial loft / curl bloom [0 = matted, 1 = full burst / fluffy bloom]
     y.w = shed_flux    : tangential water-sheet breakup & droplet shedding intensity [0, 1]
 
 Relic FiLM-Looped INT8 layout (w = 52, G = 13 vec4 groups):
@@ -47,135 +47,112 @@ TWO_PI = 2.0 * math.pi
 
 
 def analytic_base_np(p: np.ndarray) -> np.ndarray:
-    """Smooth analytic base matching wolf.wgsl wolfFurBase(p)."""
+    """Smooth analytic base matching dog.wgsl dogFurBase(p)."""
     u = p[:, 0]
     ang = p[:, 1]
     ph = p[:, 2]
     wet = p[:, 3]
 
-    # Traveling shake envelope along the spine (head leads shoulders)
-    env = np.sin(np.pi * np.clip(ph, 0.0, 1.0)) ** 1.35
-    wave_arg = TWO_PI * (4.5 * ph - 0.52 * u)
-    twist = 0.5 + 0.32 * env * np.sin(wave_arg) * (0.65 + 0.35 * wet)
+    env = np.sin(np.pi * np.clip(ph, 0.0, 1.0)) ** 1.30
+    wave_arg = TWO_PI * (4.60 * ph - 0.82 * u)
+    twist = 0.5 + 0.34 * env * np.sin(wave_arg) * (0.65 + 0.35 * wet)
 
-    # Capillary clumping: rises with wetness, drops when centrifugal energy peaks
     dorsal = 0.5 + 0.5 * np.cos(TWO_PI * ang)
-    clump = wet * (0.78 + 0.16 * (1.0 - dorsal)) * (1.0 - 0.42 * env)
+    clump = wet * (0.80 + 0.14 * (1.0 - dorsal)) * (1.0 - 0.44 * env)
 
-    # Centrifugal radial splay: peaks during high angular velocity
-    splay = 0.22 * (1.0 - wet) + 0.55 * env * (0.55 + 0.45 * np.abs(np.cos(wave_arg)))
-
-    # Water-sheet shedding flux: requires both wetness and high centrifugal acceleration
+    splay = 0.28 * (1.0 - wet) + 0.54 * env * (0.52 + 0.48 * np.abs(np.cos(wave_arg)))
     shed = wet * env * (0.35 + 0.65 * np.abs(np.sin(wave_arg)))
 
     return np.clip(np.stack([clump, twist, splay, shed], axis=-1), 0.0, 1.0).astype(np.float32)
 
 
 def teacher_cosserat_np(p: np.ndarray) -> np.ndarray:
-    """High-resolution Cosserat rod + capillary bridge + centrifugal shedding teacher.
-
-    Integrates a 10-substep implicit-damped Cosserat fur-clump oscillator driven by
-    a traveling head-to-shoulder torsional spine shake (5.2 Hz fundamental + 2nd harmonic),
-    with capillary bridge rupture when centrifugal force exceeds surface-tension adhesion
-    (Bond / Weber number threshold), anisotropic ruff inertia, and gravity droop.
-    """
+    """Full-body Bernedoodle curly Cosserat rod + capillary ringlet + centrifugal shedding teacher."""
     u = p[:, 0].astype(np.float64)
     ang = p[:, 1].astype(np.float64)
     ph = p[:, 2].astype(np.float64)
     wet = p[:, 3].astype(np.float64)
 
-    # Anatomical fur length & stiffness profile along the wolf's body:
-    # snout (u=0): short stiff hairs; cheeks/ruff (u=0.45-0.75): long dense mane; shoulders (u=1): medium-long
-    ruff = np.exp(-((u - 0.58) / 0.26) ** 2)
-    hair_len = 0.28 + 0.72 * ruff + 0.25 * u
-    stiffness = 1.45 - 0.62 * ruff - 0.18 * u
+    # Full-body doodle coat length & curl inertia profile:
+    # floppy ears (u ~ 0.18, lateral), plush chest/shoulders (u ~ 0.48), barrel torso (u ~ 0.68), plumed tail (u ~ 0.94)
+    ear_zone = np.exp(-((u - 0.18) / 0.09) ** 2)
+    tail_zone = np.exp(-((u - 0.95) / 0.10) ** 2)
+    barrel_zone = np.exp(-((u - 0.58) / 0.26) ** 2)
 
-    # Azimuthal anatomy: dorsal crest (ang=0) is thicker & stands prouder; cheek/ventral droops more under gravity
     cos_a = np.cos(TWO_PI * ang)
     sin_a = np.sin(TWO_PI * ang)
-    gravity_droop = 0.5 * (1.0 - cos_a)  # 0 at top ridge, 1 at belly/throat
-    lateral = np.abs(sin_a)              # 1 on cheeks/flanks where tangential whip is strongest
+    gravity_droop = 0.5 * (1.0 - cos_a)
+    lateral = np.abs(sin_a)
 
-    # Traveling torsional spine wave: head initiates, wave propagates down spine at speed c_spine
-    # Envelope has fast attack, sustained high-G core, and damped settle
-    attack = np.clip(ph / 0.18, 0.0, 1.0)
+    # Long wavy ears & feathery plumed tail have highest flexible inertia
+    hair_len = 0.34 + 0.56 * ear_zone * lateral + 0.42 * barrel_zone + 0.64 * tail_zone
+    stiffness = 1.35 - 0.48 * ear_zone * lateral - 0.35 * tail_zone - 0.24 * barrel_zone
+
+    attack = np.clip(ph / 0.16, 0.0, 1.0)
     attack = attack * attack * (3.0 - 2.0 * attack)
-    decay = np.clip((1.0 - ph) / 0.26, 0.0, 1.0)
+    decay = np.clip((1.0 - ph) / 0.25, 0.0, 1.0)
     decay = decay * decay * (3.0 - 2.0 * decay)
     env = attack * decay
 
-    # Coupled 10-substep Cosserat tip response (captures nonlinear inertial lag & whip overshoot)
     theta = np.zeros_like(u)
     omega = np.zeros_like(u)
-    clump_bridge = wet * (0.86 + 0.12 * gravity_droop) * (0.65 + 0.35 * hair_len)
+    clump_bridge = wet * (0.88 + 0.10 * gravity_droop) * (0.62 + 0.38 * np.minimum(hair_len, 1.2))
     shed_accum = np.zeros_like(u)
 
     dt = 0.014
     n_steps = 10
-    # Effective mass increases with adsorbed water film
-    mass = 0.55 + 0.95 * wet * hair_len
-    damping = 1.8 + 2.4 * wet  # viscous water film damps small oscillations, stores whip inertia
+    mass = 0.52 + 0.92 * wet * np.minimum(hair_len, 1.25)
+    damping = 1.65 + 2.35 * wet
 
     for s in range(n_steps):
         frac = (s + 1) / n_steps
         ph_s = np.clip(ph - (1.0 - frac) * 0.065, 0.0, 1.0)
-        att_s = np.clip(ph_s / 0.18, 0.0, 1.0)
+        att_s = np.clip(ph_s / 0.16, 0.0, 1.0)
         att_s = att_s * att_s * (3.0 - 2.0 * att_s)
-        dec_s = np.clip((1.0 - ph_s) / 0.26, 0.0, 1.0)
+        dec_s = np.clip((1.0 - ph_s) / 0.25, 0.0, 1.0)
         dec_s = dec_s * dec_s * (3.0 - 2.0 * dec_s)
         env_s = att_s * dec_s
 
-        # Spine angle & angular acceleration with traveling phase delay + 2nd harmonic snap
-        arg_s = TWO_PI * (4.65 * ph_s - 0.56 * u)
-        spine_acc = env_s * (
-            12.5 * np.sin(arg_s)
-            + 2.8 * np.sin(2.0 * arg_s - 0.45)
-        ) * (0.78 + 0.22 * lateral)
+        # Full-body traveling torsional wave from nose/ears down ribs/hips to plumed tail
+        arg_s = TWO_PI * (4.60 * ph_s - 0.82 * u)
+        whip_gain = 1.0 + 0.36 * ear_zone * lateral + 0.28 * tail_zone
+        spine_acc = env_s * whip_gain * (
+            13.2 * np.sin(arg_s)
+            + 3.1 * np.sin(2.0 * arg_s - 0.42)
+        ) * (0.76 + 0.24 * lateral)
 
-        # Cosserat bending restoring torque + inertial drive
-        acc = (spine_acc - stiffness * 8.5 * theta - damping * omega) / mass
+        acc = (spine_acc - stiffness * 8.2 * theta - damping * omega) / mass
         omega = omega + dt * acc
         theta = theta + dt * omega
 
-        # Local centrifugal acceleration ~ omega^2 * radius
-        centrifugal = (omega * omega) * (0.35 + 0.65 * hair_len) * (0.75 + 0.25 * lateral)
-
-        # Capillary bridge rupture threshold (Weber number balance)
-        capillary_hold = 0.55 + 0.65 * wet * (0.7 + 0.3 * gravity_droop)
-        rupture = np.clip((centrifugal - 0.45 * capillary_hold) / 2.6, 0.0, 1.0)
+        centrifugal = (omega * omega) * (0.36 + 0.64 * np.minimum(hair_len, 1.3)) * (0.72 + 0.28 * lateral)
+        capillary_hold = 0.52 + 0.68 * wet * (0.68 + 0.32 * gravity_droop)
+        rupture = np.clip((centrifugal - 0.42 * capillary_hold) / 2.5, 0.0, 1.0)
         rupture = rupture * rupture * (3.0 - 2.0 * rupture)
 
-        clump_bridge = clump_bridge * (1.0 - 0.24 * rupture)
-        shed_accum = 0.68 * shed_accum + 0.32 * (wet * rupture * (0.55 + 0.45 * env_s))
+        clump_bridge = clump_bridge * (1.0 - 0.26 * rupture)
+        shed_accum = 0.66 * shed_accum + 0.34 * (wet * rupture * (0.55 + 0.45 * env_s))
 
-    # 1. Final clump coalescence [0, 1]:
-    # Wet hairs pull into sharp capillary spikes; violent centrifugal shear snaps bridges open.
     clump = np.clip(
-        clump_bridge * (0.92 + 0.08 * np.cos(TWO_PI * (ang * 2.0 + 0.15 * u)))
+        clump_bridge * (0.92 + 0.08 * np.cos(TWO_PI * (ang * 2.0 + 0.18 * u)))
         + 0.06 * wet * (1.0 - env),
         0.0,
         1.0,
     )
 
-    # 2. Torsional twist lag & whip [0, 1] centered at 0.5:
-    # Encodes phase-lagged Cosserat tip deflection with asymmetric whip on flanks
     twist_lag = np.clip(
-        0.5 + 0.46 * np.tanh(0.42 * theta + 0.14 * omega * (0.5 + 0.5 * hair_len)),
+        0.5 + 0.47 * np.tanh(0.44 * theta + 0.15 * omega * (0.48 + 0.52 * np.minimum(hair_len, 1.3))),
         0.0,
         1.0,
     )
 
-    # 3. Radial centrifugal splay / loft [0, 1]:
-    # Dry coat naturally has fluffy loft (especially on ruff & dorsal crest);
-    # during shake peak, centrifugal force flares strands violently outward!
-    dry_loft = (1.0 - wet) * (0.38 + 0.34 * ruff + 0.16 * (0.5 + 0.5 * cos_a))
-    shake_flare = env * (0.52 + 0.48 * np.tanh(0.55 * np.abs(omega) + 0.35 * np.abs(theta))) * (0.72 + 0.28 * hair_len)
-    radial_splay = np.clip(dry_loft * (1.0 - 0.3 * env) + 0.85 * shake_flare - 0.12 * wet * (1.0 - env), 0.0, 1.0)
+    # Dry doodle curls have higher natural fluffy bloom than sleek wolf fur!
+    dry_loft = (1.0 - wet) * (0.44 + 0.26 * barrel_zone + 0.24 * tail_zone + 0.14 * (0.5 + 0.5 * cos_a))
+    shake_flare = env * (0.54 + 0.46 * np.tanh(0.56 * np.abs(omega) + 0.36 * np.abs(theta))) * (0.70 + 0.30 * np.minimum(hair_len, 1.3))
+    radial_splay = np.clip(dry_loft * (1.0 - 0.26 * env) + 0.86 * shake_flare - 0.14 * wet * (1.0 - env), 0.0, 1.0)
 
-    # 4. Water-sheet breakup & shedding flux [0, 1]:
-    # Peaks sharply at whip reversals when centrifugal shear strips liquid sheets off clumps
     shed_flux = np.clip(
-        1.55 * shed_accum + 0.28 * wet * env * np.tanh(0.6 * np.abs(omega)) * (0.55 + 0.45 * lateral),
+        1.60 * shed_accum + 0.30 * wet * env * np.tanh(0.62 * np.abs(omega)) * (0.55 + 0.45 * lateral),
         0.0,
         1.0,
     )
@@ -184,7 +161,7 @@ def teacher_cosserat_np(p: np.ndarray) -> np.ndarray:
 
 
 def make_features_np(p: np.ndarray) -> np.ndarray:
-    """Exact 16-lane Relic feature vector matching wolf.wgsl."""
+    """Exact 16-lane Relic feature vector matching dog.wgsl."""
     r = p * 2.0 - 1.0
     s = np.sin(2.0 * r)
     c = np.cos(2.0 * r)
@@ -224,30 +201,13 @@ def eval_quantized_np(p: np.ndarray, params: dict[str, np.ndarray]) -> np.ndarra
 
 
 def pack_relic_int8(params: dict[str, np.ndarray]) -> bytes:
-    """Pack weights into exact Relic WGSL array<vec4f, 962> order (3,848 bytes).
+    """Pack weights into exact Relic WGSL array<vec4f, 962> order (3,848 bytes)."""
+    q_in, _ = quantize_int8(params["w_in"])
+    q_loop, _ = quantize_int8(params["w_loop"])
+    q_gamma, _ = quantize_int8(params["gamma"])
+    q_beta, _ = quantize_int8(params["beta"])
+    q_out, _ = quantize_int8(params["w_out"])
 
-    WGSL layout (G = 13, w = 52):
-      - W_in   : for i in 0..3 (input vec4), lane in 0..3, j in 0..12 (output vec4):
-                 index = i*52 + lane*13 + j  -> row = i*4 + lane, cols = 4j..4j+3
-      - W_loop : offset 208 vec4f (832 B)
-                 for i in 0..12, lane in 0..3, j in 0..12:
-                 index = 208 + i*52 + lane*13 + j -> row = i*4 + lane, cols = 4j..4j+3
-      - gamma  : offset 884 vec4f (3,536 B), 13 vec4f -> gamma[0..51]
-      - beta   : offset 897 vec4f (3,588 B), 13 vec4f -> beta[0..51]
-      - W_out  : offset 910 vec4f (3,640 B), 52 vec4f -> row 0..51, cols 0..3
-    """
-    q_in, _ = quantize_int8(params["w_in"])      # (16, 52)
-    q_loop, _ = quantize_int8(params["w_loop"])  # (52, 52)
-    q_gamma, _ = quantize_int8(params["gamma"])  # (52,)
-    q_beta, _ = quantize_int8(params["beta"])    # (52,)
-    q_out, _ = quantize_int8(params["w_out"])    # (52, 4)
-
-    # Reshape (R, 52) -> (R, 13, 4) which already matches row-major vec4f order!
-    # Wait: in WGSL, k = i*52 + lane*13 + j where row = i*4 + lane, j = 0..12.
-    # For fixed row, j runs 0..12, each entry is vec4f(W[row, 4j..4j+3]).
-    # That is literally row-major (R, 52)!! Let's verify:
-    # W[row * 13 + j] = bytes at (row * 13 + j) * 4 .. +3 = row * 52 + 4j .. +3!
-    # Yes! Row-major (16, 52), (52, 52), (52,), (52,), (52, 4) is exact!
     packed = np.concatenate([
         q_in.reshape(-1),
         q_loop.reshape(-1),
@@ -266,7 +226,6 @@ def train_mlx() -> dict[str, np.ndarray]:
     mx.random.seed(42)
     rng = np.random.default_rng(42)
 
-    # Stratified training set (48,000 samples) + held-out validation set (8,192 samples)
     p_train = rng.random((48000, 4), dtype=np.float32)
     y_train = teacher_cosserat_np(p_train)
     b_train = analytic_base_np(p_train)
@@ -278,7 +237,6 @@ def train_mlx() -> dict[str, np.ndarray]:
     mx_b = mx.array(b_train)
     mx_y = mx.array(y_train)
 
-    # Kaiming-scaled initialization within INT8 range [-0.8, 0.8]
     params = {
         "w_in": mx.array((rng.standard_normal((16, WIDTH)) * 0.22).astype(np.float32)),
         "w_loop": mx.array((rng.standard_normal((WIDTH, WIDTH)) * 0.14).astype(np.float32)),
@@ -341,10 +299,9 @@ def train_mlx() -> dict[str, np.ndarray]:
 
 
 def main() -> None:
-    print(f"Baking Relic Mode 2 Wet Wolf Shake INT8 field (w={WIDTH}, {WEIGHT_BYTES} B)...")
+    print(f"Baking Relic Mode 2 Wet Dog Shake INT8 field (w={WIDTH}, {WEIGHT_BYTES} B)...")
     params = train_mlx()
 
-    # Held-out verification on 8,192 unseen points (disjoint RNG seed)
     rng_val = np.random.default_rng(20270101)
     p_val = rng_val.random((8192, 4), dtype=np.float32)
     y_val = teacher_cosserat_np(p_val)
@@ -364,10 +321,9 @@ def main() -> None:
     ]
 
     blob = pack_relic_int8(params)
-    out_bin = HERE / "wolf.int8.bin"
+    out_bin = HERE / "dog.int8.bin"
     out_bin.write_bytes(blob)
 
-    # Also write a tiny provenance receipt in .scratch (not committed) for inspection
     print(f"\nBaked {out_bin} ({len(blob)} bytes, budget <= 3,960 B)")
     print(f"  Analytic base held-out PSNR : {base_psnr:.2f} dB")
     print(f"  Relic INT8    held-out PSNR : {psnr:.2f} dB  (RMSE={rmse:.5f}, max_err={max_err:.4f})")
@@ -392,7 +348,7 @@ def main() -> None:
             "shed_flux": round(per_ch_psnr[3], 2),
         },
     }
-    scratch = HERE.parent.parent / ".scratch" / "flagship-wolf"
+    scratch = HERE.parent.parent / ".scratch" / "flagship-dog"
     scratch.mkdir(parents=True, exist_ok=True)
     (scratch / "bake-stats.json").write_text(json.dumps(stats, indent=2) + "\n")
 
