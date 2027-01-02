@@ -5,12 +5,12 @@ const ease = (x) => {
   const t = clamp(x, 0, 1)
   return t * t * (3 - 2 * t)
 }
-// The jump door at the top of the run. The plane covers about 94 m before the scripted exit.
+// Launch origin above the volumetric cloud deck. The F/A-18 cruises ~94 m before auto-ejection.
 const door = [-4, 262, -990]
 const steering = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
 
-// A drop from the plane and a wingsuit glide that hands the same body, velocity
-// and memory to the web swing. Blood owns the flight and the pose.
+// F/A-18 Super Hornet cockpit launch, canopy-blow & rocket-seat ejection into a wingsuit dive
+// that hands the same body, velocity and memory to the web swing. Blood owns flight and pose.
 export class Wingsuit extends Swing {
   constructor(car, walls, module) {
     super(car, walls, module)
@@ -130,21 +130,34 @@ export class Wingsuit extends Swing {
     const distance = (portrait ? 5.5 : 3.9) + (still ? 0 : this.follow[2] * 0.7)
     const rise = distance * Math.tan(pitch + (portrait ? 0.07 : 0.085))
     const chase = [-Math.sin(yaw) * distance, rise, -Math.cos(yaw) * distance]
-    // Open beside the door, then fall in behind.
-    const t = ease((air - 0.15) / 1.7)
-    // Track from a rear three-quarter view of the full span to the lit ramp.
-    const wide = still ? 0 : 1 - ease((this.time - air) / 2)
-    const side = portrait ? [-2.4 - 3 * wide, .68 + 1.6 * wide, -8 - 7 * wide]
-      : [-2.25 - 6.9 * wide, .52 + 2 * wide, -6.6 - 10.5 * wide]
-    const mix = (a, b) => a + (b - a) * t
-    const angle = Math.atan2(-side[0], -side[2])
+    // Hero 3/4 F/A-18 cruise -> explosive canopy-blow & rocket-seat climb -> wingsuit dive chase.
+    const push = still ? 0 : ease((this.time - air) / 1.8)
+    const eject = ease(air / 0.45)
+    const settle = ease((air - 0.58) / 1.5)
+    const cruise = portrait
+      ? [-10.2 + 2.4 * push, 3.2 - 0.8 * push, -15.6 + 3.2 * push]
+      : [-13.2 + 3.4 * push, 3.3 - 0.9 * push, -16.8 + 4.0 * push]
+    // Drop the eye slightly relative to the climbing seat so the rocket kick punches upward
+    // clear of the F/A-18's twin canted vertical tails in the frame.
+    const rocketView = portrait
+      ? [-6.8, -0.4, -10.8]
+      : [-8.2, -0.5, -10.8]
+    const side = [
+      cruise[0] + (rocketView[0] - cruise[0]) * eject,
+      cruise[1] + (rocketView[1] - cruise[1]) * eject,
+      cruise[2] + (rocketView[2] - cruise[2]) * eject,
+    ]
+    const mix = (a, b) => a + (b - a) * settle
+    const aimOffset = [-side[0], -side[1] - 0.5 * (1 - eject), -side[2] - 2.6 * (1 - eject)]
+    const sideYaw = Math.atan2(aimOffset[0], aimOffset[2])
+    const sidePitch = Math.atan2(-aimOffset[1], Math.hypot(aimOffset[0], aimOffset[2]))
     return {
       weight,
       eye: [x + mix(side[0], chase[0]), y + mix(side[1], chase[1]), z + mix(side[2], chase[2])],
-      yaw: mix(angle, yaw),
-      lens: (portrait ? 1.2 : 1.6) * (still ? 1 : 1 - 0.14 * this.follow[2]),
-      pitch: mix(.088 + wide * .045, pitch),
-      roll: still ? 0 : mix(0, bank * 0.24),
+      yaw: mix(sideYaw, yaw),
+      lens: (portrait ? 1.2 : 1.58) * (still ? 1 : 1 - 0.14 * this.follow[2]),
+      pitch: mix(sidePitch, pitch),
+      roll: still ? 0 : mix(-0.04 * (1 - eject), bank * 0.24),
     }
   }
 }
