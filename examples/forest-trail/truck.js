@@ -317,7 +317,7 @@ export class Truck{
     this.x+=sin(this.yaw)*this.speed*dt;this.z+=cos(this.yaw)*this.speed*dt
     const o=this.x-path(this.z),over=abs(o)-1.55
     if(over>0){this.x-=sign(o)*over*Math.min(1,7*dt);this.speed*=Math.exp(-over*4*dt)}
-    this.spin+=this.speed*dt/R
+    this.spin=(this.spin+this.speed*dt/R)%(2*PI)
     const old=this.hubs.slice(),h=dt/4
     for(let i=0;i<4;i++)this.hubs[i]=mix(old[i],this.target(i),1-Math.exp(-34*dt))
     for(let n=1;n<=4;n++){

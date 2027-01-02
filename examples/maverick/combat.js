@@ -93,18 +93,35 @@ export function patrol(base, path) {
 function tell(c, text, seconds = 1.8, urgent = false) {
   c.notice = { text, left: seconds, urgent }
 }
+function aheadTargets(s, ground) {
+  const fwd = level(s.direction)
+  const right = unit(cross([0, 1, 0], fwd))
+  return [0, -1, 1].map((side, i) => {
+    const px = s.x + fwd[0] * (1450 + i * 65) + right[0] * side * 114
+    const pz = s.z + fwd[2] * (1450 + i * 65) + right[2] * side * 114
+    const py = Math.max(520 + i * 24, (ground ? ground(px, pz) : 0) + 160)
+    return {
+      side,
+      hp: 3,
+      center: [px, py, pz],
+      p: [0, 0, 0],
+      v: [fwd[0] * 85, 0, fwd[2] * 85],
+    }
+  })
+}
 // A new leg moves the patrol ahead. Bandits already hunting stay in the fight.
-export function relocate(s, base, path) {
+export function relocate(s, base, path, ground) {
   const c = s.combat,
-    next = patrol(base, path)
+    offCanyon = !s.tour && (Math.abs(s.x - path(s.z)) > 700 || s.direction[2] < -0.2),
+    nextTargets = offCanyon ? aheadTargets(s, ground) : patrol(base, path).targets
   c.base = base
   if (!s.tour) {
     c.targets.forEach((b, i) => {
-      if (!b.hunting) b.center = next.targets[i].center
+      if (!b.hunting) b.center = nextTargets[i].center
     })
     return
   }
-  Object.assign(c, { targets: next.targets, target: null, lock: 0 })
+  Object.assign(c, { targets: nextTargets, target: null, lock: 0 })
 }
 function puff(c, p, v, r, ttl, color, alpha, drag = 0) {
   c.particles.push({ p, v, r, ttl, life: ttl, color, alpha, drag })
@@ -700,12 +717,16 @@ function pursuit(s, dt, world) {
     if (c.respite === 5) tell(c, 'Sky clear · Rearmed', 3)
     c.respite -= dt
     if (c.respite <= 0) {
-      const next = patrol(
-        Math.floor((s.z + 600) / world.period) * world.period,
-        world.path,
-      )
+      const offCanyon =
+        Math.abs(s.x - world.path(s.z)) > 700 || s.direction[2] < -0.2
+      const nextTargets = offCanyon
+        ? aheadTargets(s, world.ground)
+        : patrol(
+            Math.floor((s.z + 600) / world.period) * world.period,
+            world.path,
+          ).targets
       Object.assign(c, {
-        targets: next.targets,
+        targets: nextTargets,
         flares: FLARES,
         chaff: CHAFF,
         hull: 1,
@@ -714,20 +735,27 @@ function pursuit(s, dt, world) {
         grace: 4,
       })
     }
-  } else if (!alive.some((b) => b.hunting) && c.grace < 3) {
+  } else {
     const p = origin(s)
-    const b = alive
-      .filter((b) => length(b.p))
-      .sort((m, n) => length(delta(m.p, p)) - length(delta(n.p, p)))[0]
-    if (b)
-      Object.assign(b, {
-        hunting: true,
-        track: 0,
-        peak: 0,
-        blind: 0,
-        bank: 0,
-        heading: level(s.direction),
-      })
+    const fresh = aheadTargets(s, world.ground)
+    alive.forEach((b, i) => {
+      if (!b.hunting && length(delta(b.center, p)) > 3600)
+        b.center = fresh[i % fresh.length].center
+    })
+    if (!alive.some((b) => b.hunting) && c.grace < 3) {
+      const b = alive
+        .filter((b) => length(b.p))
+        .sort((m, n) => length(delta(m.p, p)) - length(delta(n.p, p)))[0]
+      if (b)
+        Object.assign(b, {
+          hunting: true,
+          track: 0,
+          peak: 0,
+          blind: 0,
+          bank: 0,
+          heading: level(s.direction),
+        })
+    }
   }
   for (const b of alive) if (b.hunting) pursue(s, b, dt, world)
   const hunter = alive.find((b) => b.hunting)

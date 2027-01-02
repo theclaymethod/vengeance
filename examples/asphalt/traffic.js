@@ -100,7 +100,7 @@ export async function slopCity(device){
     for(let i=0;i<4;i++){
       stream[i*8]=proxies[i*16]=values[12+i*4]
       stream[i*8+2]=proxies[i*16+1]=route+values[13+i*4]
-      stream[i*8+5]=values[15+i*4]/(.344*lamps[4*i+3])
+      stream[i*8+5]=(values[15+i*4]/(.344*lamps[4*i+3]))%(Math.PI*2)
     }
     queue.writeBuffer(instances,0,stream)
     queue.writeBuffer(vehicles,0,proxies)

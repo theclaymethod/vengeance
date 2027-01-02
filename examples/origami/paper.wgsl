@@ -1,4 +1,4 @@
-struct View { scale: vec2f, center: vec2f, floorZ: f32, zoom: f32, classic: f32 }
+struct View { scale: vec2f, center: vec2f, floorZ: f32, zoom: f32, classic: f32, phase: f32 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var depths: texture_depth_2d;
 @group(0) @binding(2) var shadowSampler: sampler_comparison;
@@ -7,8 +7,12 @@ struct Surface {
  @location(0) world: vec3f,
  @location(1) uv: vec2f
 }
-const sun = vec3f(-.31,.43,1.);
+fn sunDir() -> vec3f {
+ let p = select(0., view.phase, view.classic < .5);
+ return vec3f(-.31 + .14 * sin(p * .45), .43 + .09 * sin(p * .33), 1.);
+}
 fn lightSpace(p: vec3f) -> vec4f {
+ let sun = sunDir();
  return vec4f((p.xy-p.z*sun.xy)*.32,.5-p.z*.16,1.);
 }
 @vertex fn castShadow(@location(0) pos: vec3f)->@builtin(position) vec4f {
@@ -152,7 +156,7 @@ fn paperHit(q:Footprint,v:vec3f,l:vec3f,front:bool)->vec3f {
  let area=q.dx.x*q.dy.y-q.dx.y*q.dy.x;
  let tx=(wx*q.dy.y-wy*q.dx.y)/area;
  let ty=(wy*q.dx.x-wx*q.dy.x)/area;
- let lightDir=normalize(sun);
+ let lightDir=normalize(sunDir());
  var visibility=1.;
  // Skip flat paper and fade before the crease becomes subpixel.
  if(view.zoom*.00147>.22 && n.z>.08 && creases(q).z>.0001){
@@ -171,7 +175,7 @@ fn paperHit(q:Footprint,v:vec3f,l:vec3f,front:bool)->vec3f {
  let slope=.075*laid.yz+.055*crossed.yz+.05*grain.yz+.28*fold.xy;
  let tilt=tx*slope.x+ty*slope.y;
  n=normalize(n-select(-tilt,tilt,front));
- let sunDot=dot(n,normalize(sun));
+ let sunDot=dot(n,lightDir);
  let lit=shadow(s.world,.0013,.00065)*visibility;
  let edge=min(s.uv,1.-s.uv);
  let inset=min(edge.x,edge.y);

@@ -49,13 +49,17 @@ async function start() {
     ]})
   }
   const background=group(table),paper=group(sheet)
+  const shadowGroup=device.createBindGroup({layout:cast.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:uniform}}]})
   let color,z,developed,presentGroup,w,h,space,offset
   const query=new URLSearchParams(location.search)
   // Preserve the original plane-to-cat capture URLs.
+  const cycle=['butterfly','lotus','plane','cat']
   let [left,right]=query.has('fold') ? ['plane','cat'] : ['butterfly','lotus']
   let t=clamp(Number(query.get('fold'))||0)
   const label=id=>document.getElementById(id).textContent
   let animation,drag,raf=0
+  let idle=!query.has('fold')&&!reduce.matches,phase=0,stepIndex=0,idleStart=0,legStart=0
+  const HOLD=1200,MORPH=4200
   function resize(){
     w=canvas.clientWidth
     h=canvas.clientHeight
@@ -90,13 +94,15 @@ async function start() {
     const [width,height]={plane:[.625,.59],cat:[.64,.56],butterfly:[.59,.63],lotus:[.46,.48]}[model]
     const halfWidth=1-(1-width)*ease(.12,.94,progress)
     const halfHeight=1-(1-height)*ease(.04,.95,progress)
-    const scale=Math.min(.42*w/Math.max(x,halfWidth),.423*space/Math.max(y,halfHeight))
+    const breath=idle?1+.012*Math.sin(phase*.9):1
+    const scale=Math.min(.42*w/Math.max(x,halfWidth),.423*space/Math.max(y,halfHeight))*breath
     device.queue.writeBuffer(vertices,0,mesh)
-    device.queue.writeBuffer(uniform,0,new Float32Array([2*scale/w,2*scale/h,0,offset/scale,minZ-.085,scale,Number(query.has("fold")),0]))
+    device.queue.writeBuffer(uniform,0,new Float32Array([2*scale/w,2*scale/h,0,offset/scale,minZ-.085,scale,Number(query.has("fold")),idle?phase:0]))
     const encoder=device.createCommandEncoder()
     const attachment=view=>({view,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'})
     const light=encoder.beginRenderPass({colorAttachments:[],depthStencilAttachment:attachment(shadows)})
     light.setPipeline(cast)
+    light.setBindGroup(0,shadowGroup)
     light.setVertexBuffer(0,vertices)
     light.draw(mesh.length/5)
     light.end()
@@ -134,18 +140,40 @@ async function start() {
       t=from+(to-from)*progress
       if(progress===1||reduce.matches){t=to;animation=null}
       else wake()
+    }else if(idle){
+      if(reduce.matches){idle=false;phase=0}
+      else{
+        if(!idleStart){idleStart=now;legStart=now}
+        phase=(now-idleStart)/1000
+        const elapsed=now-legStart
+        if(elapsed>=HOLD+MORPH){
+          stepIndex=(stepIndex+1)%cycle.length
+          left=cycle[stepIndex]
+          right=cycle[(stepIndex+1)%cycle.length]
+          t=0
+          legStart=now
+        }else if(elapsed>HOLD){
+          t=ease(0,1,(elapsed-HOLD)/MORPH)
+        }else{
+          t=0
+        }
+        wake()
+      }
     }
     draw()
   }
   function wake(){if(!raf&&!failed)raf=requestAnimationFrame(frame)}
-  function scrub(value){animation=null;t=clamp(value);wake()}
+  function stopIdle(){idle=false;phase=0}
+  function scrub(value){stopIdle();animation=null;t=clamp(value);wake()}
   function go(to){
+    stopIdle()
     drag=null
     if(reduce.matches||to===t) return scrub(to)
     animation={from:t,to,start:performance.now()}
     wake()
   }
   for(const button of buttons)button.onclick=()=>{
+    stopIdle()
     // Only replace the half of the path beyond the flat pose.
     if(button.id!==left&&button.id!==right){
       if(t<.5)right=button.id
@@ -154,9 +182,10 @@ async function start() {
     go(button.id===left?0:1)
   }
   range.oninput=()=>scrub(range.valueAsNumber/1000)
-  range.onpointerdown=()=>{animation=null}
+  range.onpointerdown=()=>{stopIdle();animation=null}
   canvas.onpointerdown=e=>{
     if(!e.isPrimary||e.button!==0)return
+    stopIdle()
     animation=null
     canvas.setPointerCapture(e.pointerId)
     drag={id:e.pointerId,x:e.clientX,from:t}

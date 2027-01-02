@@ -384,6 +384,13 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
   status.textContent=matchMedia('(pointer: coarse)').matches?'Drag on the left to drive and on the right to look.':'Drive with WASD or arrow keys. Drag to look.'
   setTimeout(()=>status.classList.add('done'),9000)
   let last
+  const rebase=dz=>{
+    truck.z+=dz
+    truck.before[14]+=dz
+    chase.z+=dz
+    if(chase.now)chase.now.eye[2]+=dz
+    if(chase.before&&chase.before!==chase.now)chase.before.eye[2]+=dz
+  }
   const loop=stamp=>{
     if(lost)return
     const dt=clamp(0,(stamp-(last??stamp))/1000,1/30)
@@ -392,8 +399,11 @@ fn bake(@builtin(global_invocation_id) id:vec3u){
     const steer=clamp(-1,stickX+axis(['KeyD','ArrowRight'],['KeyA','ArrowLeft']),1)
     truck.step(dt,...cruising?truck.cruise():[throttle,steer])
     chase.follow(truck,dt,orbit,pitch)
+    if(truck.z>=256)rebase(-128)
+    else if(truck.z<-128)rebase(128)
+    if(tick>=640000)tick-=640000
     motor?.port.postMessage(Math.abs(truck.speed))
-    draw(stamp/1000,dt,+slider.value)
+    draw((stamp/1000)%3600,dt,+slider.value)
     requestAnimationFrame(loop)
   }
   requestAnimationFrame(loop)
