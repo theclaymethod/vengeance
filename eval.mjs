@@ -2,9 +2,11 @@
 import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 import {createReadStream} from 'node:fs'
-import {readFile, readdir, realpath as real, stat} from 'node:fs/promises'
-import {dirname, resolve} from 'node:path'
-import {execFileSync} from 'node:child_process'
+import {readFile, readdir, realpath as real, stat, writeFile} from 'node:fs/promises'
+import {dirname, extname, resolve} from 'node:path'
+import {execFile, execFileSync} from 'node:child_process'
+import {createServer} from 'node:http'
+import {promisify} from 'node:util'
 
 export const budgets = [840,1104,2088,3848,4920]
 export const digest = async file => {
@@ -152,10 +154,291 @@ async function audit(file) {
     preferControl:candidates.filter(c=>c.dominated).map(c=>c.id),errors},null,2))
   if (errors.length) process.exitCode=1
 }
+const execFileAsync = promisify(execFile)
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wgsl': 'text/plain; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.bin': 'application/octet-stream',
+  '.png': 'image/png',
+}
+
+const WEBGL_MONITOR = `<script>(function(){window.__relicContexts=window.__relicContexts||[];for(const T of[globalThis.HTMLCanvasElement,globalThis.OffscreenCanvas]){if(!T?.prototype?.getContext)continue;const orig=T.prototype.getContext;T.prototype.getContext=function(k,...a){window.__relicContexts.push(String(k));return orig.call(this,k,...a)}}})();</script>`
+
+export function computeZoomSweepMetrics({lumas, grids, times, webglContexts = 0}) {
+  if (!Array.isArray(lumas) || lumas.length < 3) {
+    throw Error('Zoom sweep requires at least 3 luminance samples')
+  }
+  let maxDeltaL = 0
+  let maxDeltaLFrame = 0
+  for (let i = 1; i < lumas.length; i++) {
+    const d = Math.abs(lumas[i] - lumas[i - 1])
+    if (d > maxDeltaL) {
+      maxDeltaL = d
+      maxDeltaLFrame = i
+    }
+  }
+
+  let shimmerSum = 0
+  let shimmerCount = 0
+  if (Array.isArray(grids) && grids.length === lumas.length && grids[0]?.length > 0) {
+    const cells = grids[0].length
+    for (let i = 1; i < grids.length - 1; i++) {
+      const prev = grids[i - 1]
+      const curr = grids[i]
+      const next = grids[i + 1]
+      for (let c = 0; c < cells; c++) {
+        const d2 = 0.5 * (next[c] - 2 * curr[c] + prev[c])
+        shimmerSum += d2 * d2
+        shimmerCount++
+      }
+    }
+  } else {
+    for (let i = 1; i < lumas.length - 1; i++) {
+      const d2 = 0.5 * (lumas[i + 1] - 2 * lumas[i] + lumas[i - 1])
+      shimmerSum += d2 * d2
+      shimmerCount++
+    }
+  }
+  const shimmerEnergy = shimmerCount > 0 ? shimmerSum / shimmerCount : 0
+
+  const validTimes = (times ?? []).filter(t => Number.isFinite(t) && t > 0).sort((a, b) => a - b)
+  if (!validTimes.length) throw Error('Zoom sweep recorded no valid frame timings')
+  const p50Ms = validTimes[Math.ceil(validTimes.length * 0.5) - 1]
+  const p95Ms = validTimes[Math.ceil(validTimes.length * 0.95) - 1]
+
+  const gates = {
+    max_delta_L_ok: maxDeltaL < 0.015,
+    p95_ms_ok: p95Ms <= 16.67,
+    webgl_zero_ok: webglContexts === 0,
+  }
+  return {
+    max_delta_L: maxDeltaL,
+    max_delta_L_frame: maxDeltaLFrame,
+    shimmer_energy: shimmerEnergy,
+    p50_ms: p50Ms,
+    p95_ms: p95Ms,
+    webgl_contexts: webglContexts,
+    gates,
+    pass: gates.max_delta_L_ok && gates.p95_ms_ok && gates.webgl_zero_ok,
+  }
+}
+
+function parseZoomSweepArgs(args) {
+  const opts = {
+    target: null,
+    frames: 120,
+    minAlt: 0.05,
+    maxAlt: 50000,
+    width: 1920,
+    height: 1080,
+    warmup: 12,
+    out: null,
+  }
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--frames') opts.frames = Number(args[++i])
+    else if (a === '--min-alt') opts.minAlt = Number(args[++i])
+    else if (a === '--max-alt') opts.maxAlt = Number(args[++i])
+    else if (a === '--width') opts.width = Number(args[++i])
+    else if (a === '--height') opts.height = Number(args[++i])
+    else if (a === '--warmup') opts.warmup = Number(args[++i])
+    else if (a === '--out') opts.out = args[++i]
+    else if (!a.startsWith('--') && !opts.target) opts.target = a
+    else throw Error('Unknown --zoom-sweep option: ' + a)
+  }
+  if (!opts.target) {
+    throw Error('Usage: relic verify --zoom-sweep <url-or-file> [--frames N] [--min-alt M] [--max-alt M] [--width W] [--height H] [--out FILE]')
+  }
+  if (!Number.isInteger(opts.frames) || opts.frames < 3) throw Error('--frames must be an integer >= 3')
+  if (!(opts.minAlt > 0 && opts.maxAlt > opts.minAlt)) throw Error('Expected 0 < --min-alt < --max-alt')
+  return opts
+}
+
+async function zoomSweep(rawArgs) {
+  const opts = parseZoomSweepArgs(rawArgs)
+  const session = 'relic-zoom-' + process.pid + '-' + Date.now().toString(36)
+  const chrome = async (...args) => {
+    const {stdout} = await execFileAsync(
+      'agent-browser',
+      ['--session', session, '--json', ...args],
+      {timeout: 180000, maxBuffer: 64 * 1024 * 1024}
+    )
+    const r = JSON.parse(stdout)
+    if (!r.success) throw Error(r.error || 'agent-browser failed')
+    return r.data
+  }
+
+  let server = null
+  let openUrl = opts.target
+  if (!/^https?:\/\//i.test(opts.target)) {
+    const rootDir = process.cwd()
+    const [urlPath, urlQuery] = opts.target.split('?')
+    const absTarget = resolve(rootDir, urlPath)
+    if (!absTarget.startsWith(rootDir)) {
+      throw Error('Local target must reside inside the current workspace: ' + opts.target)
+    }
+    server = createServer(async (req, res) => {
+      try {
+        const reqPath = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname)
+        const filePath = resolve(rootDir, '.' + reqPath)
+        if (!filePath.startsWith(rootDir)) return res.writeHead(403).end()
+        let data = await readFile(filePath)
+        const ext = extname(filePath)
+        if (ext === '.html') {
+          const html = data.toString('utf8')
+          data = html.includes('<head>')
+            ? html.replace('<head>', '<head>' + WEBGL_MONITOR)
+            : WEBGL_MONITOR + html
+        }
+        res.writeHead(200, {'Content-Type': MIME_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-store'}).end(data)
+      } catch (e) {
+        res.writeHead(e.code === 'ENOENT' ? 404 : 500).end()
+      }
+    })
+    await new Promise(r => server.listen(0, '127.0.0.1', r))
+    const relPath = absTarget.slice(rootDir.length).replace(/\\/g, '/')
+    openUrl = `http://127.0.0.1:${server.address().port}${relPath}${urlQuery ? '?' + urlQuery : ''}`
+  }
+
+  try {
+    const chromePath = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    await chrome('--webgpu', '--executable-path', chromePath, 'open', openUrl)
+    await chrome('set', 'viewport', String(opts.width), String(opts.height))
+    await chrome('wait', '--fn', 'Boolean(window.__relicZoomReady || window.__relicRunZoomSweep || window.__relicSetAltitude || document.querySelector("canvas"))')
+
+    const sweepScript = `(async () => {
+      const cfg = ${JSON.stringify({
+        frames: opts.frames,
+        minAlt: opts.minAlt,
+        maxAlt: opts.maxAlt,
+        warmup: opts.warmup,
+        width: opts.width,
+        height: opts.height,
+      })};
+      const contexts = (window.__relicContexts || window.contexts || []).slice();
+      const webglContexts = contexts.filter(c => /webgl/i.test(String(c))).length;
+      const webgpuContexts = contexts.filter(c => /webgpu/i.test(String(c))).length;
+
+      if (typeof window.__relicRunZoomSweep === 'function') {
+        const res = await window.__relicRunZoomSweep(cfg);
+        return {
+          ...res,
+          webglContexts: (res.webglContexts ?? 0) + webglContexts,
+          webgpuContexts: Math.max(res.webgpuContexts ?? 0, webgpuContexts),
+        };
+      }
+
+      const canvas = document.querySelector('canvas');
+      if (!canvas) throw new Error('No canvas found for zoom-sweep');
+      const gw = 32, gh = 18;
+      const probe = document.createElement('canvas');
+      probe.width = gw;
+      probe.height = gh;
+      const pctx = probe.getContext('2d', { willReadFrequently: true });
+      const sampleFrame = () => {
+        pctx.drawImage(canvas, 0, 0, gw, gh);
+        const px = pctx.getImageData(0, 0, gw, gh).data;
+        const grid = new Array(gw * gh);
+        let sum = 0;
+        for (let k = 0; k < gw * gh; k++) {
+          const y = (0.2126 * px[k * 4] + 0.7152 * px[k * 4 + 1] + 0.0722 * px[k * 4 + 2]) / 255;
+          grid[k] = y;
+          sum += y;
+        }
+        return { mean: sum / (gw * gh), grid };
+      };
+      const nextFrame = () => new Promise(r => requestAnimationFrame(r));
+      const logMin = Math.log10(cfg.minAlt);
+      const logMax = Math.log10(cfg.maxAlt);
+
+      for (let w = 0; w < cfg.warmup; w++) {
+        if (typeof window.__relicSetAltitude === 'function') {
+          await window.__relicSetAltitude(cfg.minAlt);
+        }
+        await nextFrame();
+      }
+
+      const times = [];
+      const lumas = [];
+      const grids = [];
+      let prevTs = performance.now();
+      for (let i = 0; i < cfg.frames; i++) {
+        const u = cfg.frames > 1 ? i / (cfg.frames - 1) : 0;
+        const alt = Math.pow(10, logMin + u * (logMax - logMin));
+        const t0 = performance.now();
+        if (typeof window.__relicSetAltitude === 'function') {
+          await window.__relicSetAltitude(alt);
+        }
+        await nextFrame();
+        const t1 = performance.now();
+        const dt = typeof window.__relicLastGpuMs === 'number' && window.__relicLastGpuMs > 0
+          ? window.__relicLastGpuMs
+          : Math.max(t1 - t0, 0.001);
+        times.push(dt);
+        const s = sampleFrame();
+        lumas.push(s.mean);
+        grids.push(s.grid);
+        prevTs = t1;
+      }
+      return {
+        times,
+        lumas,
+        grids,
+        webglContexts,
+        webgpuContexts,
+        width: canvas.width,
+        height: canvas.height,
+      };
+    })()`
+
+    const {result} = await chrome('eval', sweepScript)
+    if (!result || !Array.isArray(result.lumas)) {
+      throw Error('Zoom sweep returned invalid payload: ' + JSON.stringify(result))
+    }
+
+    const metrics = computeZoomSweepMetrics({
+      lumas: result.lumas,
+      grids: result.grids,
+      times: result.times,
+      webglContexts: result.webglContexts ?? 0,
+    })
+
+    const report = {
+      mode: 'zoom-sweep',
+      target: opts.target,
+      frames: result.lumas.length,
+      min_alt_m: opts.minAlt,
+      max_alt_m: opts.maxAlt,
+      width: result.width ?? opts.width,
+      height: result.height ?? opts.height,
+      ...metrics,
+      ...(result.extra ? {extra: result.extra} : {}),
+    }
+
+    const outJson = JSON.stringify(report, null, 2)
+    if (opts.out) {
+      await writeFile(resolve(opts.out), outJson + '\n', 'utf8')
+    }
+    console.log(outJson)
+    if (!report.pass) process.exitCode = 1
+  } finally {
+    await chrome('close').catch(() => {})
+    if (server) server.close()
+  }
+}
+
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const [arg,source,copy,...extra]=process.argv.slice(2)
   try {
-    if (arg==='--parity' && source && copy && !extra.length) {
+    if (arg==='--zoom-sweep') {
+      await zoomSweep(process.argv.slice(3))
+    } else if (arg==='--parity' && source && copy && !extra.length) {
       const m=await depths(source,copy); console.log(JSON.stringify(m)); if (!m.pass) process.exitCode=1
     } else if (arg==='--lock' && source && copy && !extra.length) {
       const [rs,rc,s1,s2]=await Promise.all([real(source),real(copy),tree(source),tree(copy)])
@@ -163,6 +446,6 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       if (s1!==s2) throw Error('Source and reference copy differ')
       console.log(JSON.stringify({source:resolve(source),copy:resolve(copy),sha256:s1}))
     } else if (arg && !source && !arg.startsWith('--')) await audit(arg)
-    else throw Error('Usage: relic eval RESULTS.json | relic eval --lock SOURCE COPY | relic eval --parity ORIGINAL.f32 PORT.f32')
+    else throw Error('Usage: relic eval RESULTS.json | relic eval --lock SOURCE COPY | relic eval --parity ORIGINAL.f32 PORT.f32 | relic verify --zoom-sweep URL')
   } catch (e) { console.error(e.message); process.exitCode=1 }
 }

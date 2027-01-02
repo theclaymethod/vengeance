@@ -69,6 +69,38 @@ fn msFootprintGate(pos_local: vec3f, feature_freq: f32) -> f32 {
   return msFootprintGateFromSize(footprint, feature_freq);
 }
 
+// LEADR / Toksvig footprint-to-roughness conversion.
+// Folds sub-pixel normal variance into effective GGX roughness as fine surface
+// features fall below the pixel Nyquist limit:
+//   r_eff = sqrt(clamp(base_rough^2 + normal_var * (1 - gate), 0, 1))
+// Ensures macro sand-grain glints transition smoothly into satin dune slopes
+// with zero aliasing shimmer across logarithmic zoom octaves.
+fn msFootprintRoughness(
+  base_rough: f32,
+  normal_var: f32,
+  footprint_m: f32,
+  feature_freq: f32,
+) -> f32 {
+  let gate = msFootprintGateFromSize(footprint_m, feature_freq);
+  let r = clamp(base_rough, 0.0, 1.0);
+  let v = max(normal_var, 0.0);
+  return sqrt(clamp(r * r + v * (1.0 - gate), 0.0, 1.0));
+}
+
+// Fragment-stage convenience wrapper for `msFootprintRoughness` using
+// screen-space derivatives of `pos_local` to measure the world-space footprint.
+fn msFootprintRoughnessLocal(
+  base_rough: f32,
+  normal_var: f32,
+  pos_local: vec3f,
+  feature_freq: f32,
+) -> f32 {
+  let dx = dpdx(pos_local);
+  let dy = dpdy(pos_local);
+  let footprint = max(length(dx), length(dy));
+  return msFootprintRoughness(base_rough, normal_var, footprint, feature_freq);
+}
+
 // Energy-preserving 3-band residual cascade combiner.
 // Gated-out fine-band weight cascades cleanly up into the next coarser band:
 //   eff_micro + eff_meso + eff_regional == w.x + w.y + w.z == 1.0 identically.

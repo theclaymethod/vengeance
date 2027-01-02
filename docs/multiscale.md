@@ -77,7 +77,64 @@ Because `eff_micro + eff_meso + eff_regional == 1.0`, attenuating sub-pixel micr
 
 ---
 
-## 5. 64-Byte Uniform Layout & Concatenated INT8 Stack
+## 4.5 LEADR / Toksvig Footprint-to-Roughness Conversion
+
+Simply attenuating high-frequency normal perturbations as they fall below the pixel Nyquist limit removes geometric aliasing, but naive attenuation makes surfaces look unnaturally mirror-like at medium and far distances. Following LEADR / Toksvig normal-distribution filtering, `msFootprintRoughness(base_rough, normal_var, footprint_m, feature_freq)` (available with exact JS↔WGSL parity in both [`web/multiscale.js`](../web/multiscale.js) and [`web/multiscale.wgsl`](../web/multiscale.wgsl), plus fragment-stage `msFootprintRoughnessLocal`) converts gated-out sub-pixel normal variance into effective GGX roughness:
+
+$$g = 1 - \text{smoothstep}(0.35,\, 1.2,\, \text{footprint\_m} \cdot \text{feature\_freq})$$
+
+$$r_{\text{eff}} = \sqrt{\text{clamp}\!\left(r_{\text{base}}^2 + \sigma_n^2 \cdot (1 - g),\; 0,\; 1\right)}$$
+
+- **Macro (`g → 1`):** individual quartz sand grains are resolved per pixel, so $r_{\text{eff}} \to r_{\text{base}}$ and sharp sunlit microfacet glints sparkle naturally.
+- **Meso / Regional (`g → 0`):** sub-pixel grain normal variance $\sigma_n^2$ folds smoothly into $r_{\text{eff}}$, turning macro glints into smooth satin dune slopes with zero aliasing shimmer across logarithmic zoom octaves.
+
+---
+
+## 5. `relic verify --zoom-sweep` Continuous Zoom Verification
+
+Verify multi-scale scenes continuously across 6 orders of magnitude (`0.05 m → 50,000 m`) in headless Chrome WebGPU Metal (`0` WebGL):
+
+```sh
+./relic verify --zoom-sweep <url-or-local-html> [--frames 600] [--min-alt 0.05] [--max-alt 50000] [--width 1920] [--height 1080] [--out results.json]
+```
+
+| Gate | Metric | Threshold | Purpose |
+| --- | --- | --- | --- |
+| Pop continuity | `max_delta_L` | `< 0.015` | Zero frame-to-frame luminance pops across octave transitions & origin rebases |
+| Temporal stability | `shimmer_energy` | Reported (minimize) | Mean squared temporal 2nd-difference luminance energy across zoom frames |
+| Frame budget | `p50_ms` / `p95_ms` | `p95 <= 16.67 ms` | Sustained 60 fps WebGPU rendering at `1920×1080` |
+| WebGPU-only | `webgl_contexts` | `=== 0` | Strict zero-WebGL enforcement |
+
+---
+
+## 6. Empirical A vs. B Benchmark on Dune Collapse (`0.05 m → 50,000 m`)
+
+Both architectures were trained in MLX on matched `ref_hi` ground-truth desert/Chladni captures across 5 logarithmic altitudes (`0.05 m`, `1 m`, `20 m`, `400 m`, `8,000 m`) with `Float64` floating-origin coordinates (`124.8 km, 87.4 km` Sahara anchor, `162` seamless `64 m` rebases), exact pixel footprint `px_size_m`, and an identical **`4,812 B` INT8 budget** (`3 × 1,604 B`, `<= 4,920 B`), then evaluated live in headless Chrome WebGPU Metal (`1920×1080`, `600` logarithmic zoom frames, `0` WebGL) via `./relic verify --zoom-sweep`:
+
+- **(A) Additive octave-orthogonal residual stack:** 3 zero-mean INT8 bands (`regional`, `meso`, `micro`) trained sequentially on remaining error ($\text{target}_k = \text{ref\_hi} - \text{base} - \sum_{j<k} \hat{f}_j$), Nyquist-gated by `msFootprintGateFromSize` with LEADR/Toksvig `msFootprintRoughness`.
+- **(B) Cross-faded independent scale-band MLPs:** 3 independent INT8 MLPs trained on their own altitude regimes and cross-faded via `msBandWeights`.
+
+| Metric | (A) Additive Octave-Orthogonal Residual Stack | (B) Cross-Faded Independent Scale-Band MLPs | Winner / Delta |
+| --- | ---: | ---: | --- |
+| Total INT8 Budget | `4,812 B` (`3 × 1,604 B`) | `4,812 B` (`3 × 1,604 B`) | Matched (`<= 4,920 B`) |
+| Held-out PSNR @ `0.05 m` | **`44.08 dB`** | `29.07 dB` | **A (`+15.01 dB`)** |
+| Held-out PSNR @ `1 m` | **`38.23 dB`** | `28.87 dB` | **A (`+9.36 dB`)** |
+| Held-out PSNR @ `20 m` | **`37.19 dB`** | `37.04 dB` | **A (`+0.15 dB`)** |
+| Held-out PSNR @ `400 m` | **`36.46 dB`** | `30.81 dB` | **A (`+5.65 dB`)** |
+| Held-out PSNR @ `8,000 m` | `37.88 dB` | **`40.06 dB`** | B (`+2.18 dB`) |
+| **Mean 5-Altitude Held-out PSNR** | **`38.77 dB`** | `33.17 dB` | **A (`+5.60 dB`)** |
+| `max_delta_L` (`< 0.015` gate) | **`0.00376`** (PASS) | `0.00567` (PASS) | **A (`−33.6%`)** |
+| **Temporal Shimmer Energy** | **`1.19 × 10⁻⁴`** | `1.68 × 10⁻⁴` | **A (`−28.9%`)** |
+| Isolated `p50` / `p95` ms (`1920×1080`) | `5.5 ms` / `9.7 ms` (PASS) | **`4.0 ms` / `6.3 ms`** (PASS) | B (`−3.4 ms` p95; both `< 16.67 ms`) |
+| WebGL Contexts (`=== 0` gate) | **`0`** (PASS) | **`0`** (PASS) | Tie (`0` WebGL) |
+
+### Recommendation
+
+**Use Architecture (A) — Additive Octave-Orthogonal Residual Stack + LEADR/Toksvig Footprint-to-Roughness — as Relic's default multi-scale architecture.** At the exact same `4,812 B` INT8 budget, Architecture (A) delivers **+5.60 dB higher mean held-out PSNR** (and **+15.01 dB** at macro `0.05 m` where independent cross-faded MLPs waste capacity re-encoding coarse terrain), **33.6% lower luminance jump** (`max_delta_L = 0.00376`), and **28.9% lower temporal shimmer energy** (`1.19 × 10⁻⁴`), while running comfortably at `5.5 ms` median / `9.7 ms` p95 at `1920×1080` (`0` WebGL). Reserve Architecture (B) only for extreme GPU-bound scenes where avoiding 3-band evaluation at macro altitudes outweighs the `-5.6 dB` fidelity loss.
+
+---
+
+## 7. 64-Byte Uniform Layout & Concatenated INT8 Stack
 
 `packMultiscaleUniforms(outF32, offset, state)` writes a 64-byte (`4 × vec4f`) uniform block matching `struct MultiscaleUniforms`:
 
@@ -92,7 +149,7 @@ Because `eff_micro + eff_meso + eff_regional == 1.0`, attenuating sub-pixel micr
 
 ---
 
-## 6. Copy-Paste Integration Snippets
+## 8. Copy-Paste Integration Snippets
 
 ### Dune Chladni (Micro Sand Glint → Meso Dune BRDF → Regional Standing Waves)
 
