@@ -9,6 +9,7 @@
   window.cancelAnimationFrame = key => queue.delete(key)
   const $ = s => document.querySelector(s)
   const ready = {
+    'pillars-evolution': () => window.pillarsFrame,
     'breaking-surf': () => window.surfFrame,
     cascade: () => window.scene, 'dune-collapse': () => window.duneFrame,
     'spectral-glass': () => window.scene,
@@ -29,6 +30,7 @@
     const t = frame / 60, u = frame / (frames - 1), ease = .5 - .5 * Math.cos(Math.PI * u), canvas = $('canvas')
     switch (shot) {
       case 'asphalt': if (!frame) { $('#dolly').checked = true; $('#replay').click() } break
+      case 'pillars-evolution': pillarsFrame(t); break
       case 'breaking-surf': surfFrame(t); break
       case 'cascade': scene.draw(t); break
       case 'dune-collapse': duneFrame(t); break

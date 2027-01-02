@@ -1,5 +1,6 @@
 {
   "asphalt": ["asphalt", 300, "", "Track approaching headlamps and pull focus to the puddle"],
+  "pillars-evolution": ["pillars-evolution", 300, "?fixed", "Watch the pillars break into a luminous shell and disperse into a spiral galaxy"],
   "breaking-surf": ["breaking-surf", 300, "?fixed", "Ride inside the golden-hour barrel as the neural lip curls overhead"],
   "cascade": ["cascade", 300, "?fixed", "Orbit the collision of the two particle waves"],
   "dune-collapse": ["dune-collapse", 300, "?fixed", "Trigger the dune crest avalanche and track the backlit grain spray"],

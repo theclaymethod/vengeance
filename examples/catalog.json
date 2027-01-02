@@ -102,6 +102,23 @@
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/origami"
     },
     {
+      "id": "pillars-evolution",
+      "title": "Pillars Evolution",
+      "tier": "showcase",
+      "summary": "Scrub through four imagined epochs of a nebula, from a molecular cloud to a new stellar nursery. Change the light, turbulence and shock strength.",
+      "alt": "Amber columns of dust edged in cyan rise against a field of stars.",
+      "thumb": "./examples/thumbs/pillars-evolution.webp",
+      "embed": "./examples/pillars-evolution/",
+      "source": "https://github.com/theclaymethod/relic/tree/main/examples/pillars-evolution",
+      "credits": [
+        {
+          "before": "Simulation data adapted from ",
+          "name": "astro-sim by bcjordan",
+          "url": "https://github.com/bcjordan/astro-sim"
+        }
+      ]
+    },
+    {
       "id": "pillars",
       "title": "Pillars of Creation",
       "tier": "showcase",
