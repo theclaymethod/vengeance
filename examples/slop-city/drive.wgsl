@@ -130,6 +130,14 @@ fn crown(x:f32)->f32{return max(0.,8.5-abs(x))*.02;}
  let warped=code.x==12u || code.x==35u || code.x==40u || code.x==60u || code.x==71u || code.x==82u;
  let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1.,-1.,1.),c.params.w==1.);
  if(!warped && c.params.w!=2. && dot(b.normal,b.world-eye)>0.){b.pos=vec4f(2.,2.,2.,1.);}
+ // Hide intact static proxy of the demolished hero tower cleanly across all passes.
+ if(collapseInfo.origin.w>.5 && code.x!=12u && code.x!=13u){
+  let cd=abs(center.xz-collapseInfo.origin.xz);
+  if(cd.x<collapseInfo.extents.x+2.6 && cd.y<collapseInfo.extents.z+2.6 &&
+     center.y>collapseInfo.origin.y+.4 && center.y<collapseInfo.origin.y+collapseInfo.extents.y+18.){
+   b.pos=vec4f(2.,2.,2.,1.);
+  }
+ }
  b.code=code;
  return b;
 }
@@ -2485,6 +2493,12 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
  }else if(m==71){
   color=array<vec3f,4>(vec3f(.78,.72,.6),vec3f(.66,.2,.11),vec3f(.12,.33,.35),vec3f(.76,.5,.14))[seed%4u];
  }else {color*=.91+.14*grain;}
+ // Relic Mode 2 (1,104 B) dynamic canyon occlusion & stress darkening on adjacent facades & wet asphalt.
+ let cOcc=sampleCollapseOcclusion(p,n);
+ if(m!=21 && m!=24){
+  color*=clamp(1.-cOcc.x*.52-cOcc.y*.45-cOcc.z*.35,.22,1.);
+ }
+ let roadRefl=roadReflection*(1.-cOcc.w*.72);
  if(nightScene()){
   // Use the actual facade, shop recesses, traffic signals and wet road.
   // Warm shop spill on one side of the street, cooler lamps on the other.
@@ -2504,7 +2518,7 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
    night+=select(lamp*2.,emit*1.7,m==24);
   }else if(m==12){
    let streak=exp(-abs(abs(p.x)-5.9)*1.9)*(.65+.35*grain);
-   night+=roadReflection+lamp*(.042+.42*streak)*pool;
+   night+=roadRefl+lamp*(.042+.42*streak)*pool;
   }
   if(district){
    let glow=districtLight(seed);
@@ -2520,7 +2534,7 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
    if(m==21){night=lamp*2.;}
    else if(m==12){
     let asphalt=select(vec3f(.3,.32,.335),vec3f(.145,.146,.148),noir)*relief*relief*(.7+.6*response.w);
-    night=soot*(asphalt+moonlight()*sun)+roadReflection*select(1.12,1.2,noir)+spill*band*select(.2,.14,noir)+
+    night=soot*(asphalt+moonlight()*sun)+roadRefl*select(1.12,1.2,noir)+spill*band*select(.2,.14,noir)+
       lamp*value*(.3+.5*exp(-abs(abs(p.x)-6.6)*1.2))*pool*select(1.2,3.6,noir);
    }else if(m==14 || m==65){
     let patchy=hash(floor(p.xz*.7))*.3+.7*grain;

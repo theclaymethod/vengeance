@@ -1,0 +1,8 @@
+Package {
+    name: "collapse",
+    version: "0.1.0",
+    ffi: Ffi {
+        symbols: ["init_collapse", "step_collapse"],
+        common: Link { ld_flags: ["--export-memory"] }
+    }
+}

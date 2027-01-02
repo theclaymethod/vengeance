@@ -1,5 +1,6 @@
 import { transport } from './transport.js'
 import { cloudSources, cloudBank } from './cloud-bank.js'
+import { collapseSources, createCollapseGPU, findHeroTowers, pickHeroTower, CollapseSim } from './collapse/collapse.js'
 import { peopleBytes, posePeople } from './people.js'
 import { createShutter } from './shutter.js'
 import { splitStorefronts, streetMap, streetSize } from './signage.js'
@@ -171,8 +172,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const indices = []
   for (let i = 0; i < 24; i += 4) indices.push(i, i + 1, i + 2, i + 2, i + 1, i + 3)
   const index = upload(new Uint16Array(indices), U.INDEX)
-  const clouds = await cloudSources()
-  const module = device.createShaderModule({ code: code + '\n' + clouds.code })
+  const [clouds, collapseAssets] = await Promise.all([cloudSources(), collapseSources()])
+  const module = device.createShaderModule({ code: code + '\n' + clouds.code + '\n' + collapseAssets.debrisCode })
   const info = await module.getCompilationInfo()
   for (const m of info.messages) if (m.type === 'error') throw Error(m.lineNum + ' ' + m.message)
   // Expand the four-channel latent mip chain once. The material pass then
@@ -388,6 +389,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     entries: Object.entries(resources).map(([binding, resource]) => ({ binding: Number(binding), resource })),
   })
   const camera = { buffer: passes[0].uniform }
+  const collapseGPU = createCollapseGPU(device, collapseAssets, module, camera, street.createView(), group, tex, upload, lightFormat)
+  const heroTowers = findHeroTowers(forest.city)
+  const collapseSim = new CollapseSim(collapseAssets.wasmModule)
+  const collapsePassGroups = passes.map((p, id) => collapseGPU.makePassGroups(id, p.uniform))
   const distantCity = pipe('skyline', [], 'farWindows', 4)
   const towers = group(distantCity, { 0: camera, 3: sampler, 26: street.createView() })
   const aircraft = pipe('transport', [panel], 'enamel', 4)
@@ -550,11 +555,11 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         ...signage, 4: shadow.createView(), 5: compare, 6: probes.createView(), 7: { buffer: weights }, 8: wrap,
         9: { buffer: traffic }, 22: signMap.createView(), 28: { buffer: parts }, 34: signs,
       })
-      if (hologram) passes[id].hologramGroup = group(hologram, { ...signage, 22: signMap.createView() })
+      if (hologram) passes[id].hologramGroup = group(hologram, { ...signage, 22: signMap.createView(), 46: { buffer: collapseGPU.uniformBuf } })
       if (steam) passes[id].steamGroup = group(steam, signage)
       passes[id].storefrontGroups = storefronts.map(storefront => {
         const resources = { 0: { buffer: uniform }, 3: sampler, 4: shadow.createView(), 5: compare, 6: probes.createView(),
-          7: { buffer: weights }, 8: wrap, 12: tile, 22: signMap.createView(), 26: street.createView() }
+          7: { buffer: weights }, 8: wrap, 12: tile, 22: signMap.createView(), 26: street.createView(), 46: { buffer: collapseGPU.uniformBuf } }
         return device.createBindGroup({
           layout: storefront.getBindGroupLayout(0),
           entries: Object.entries(resources).map(([binding, resource]) => ({ binding: Number(binding), resource })),
@@ -591,6 +596,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
                 { binding: 35, resource: wallDepth },
                 { binding: 36, resource: carProbeViews[pIdx] },
                 { binding: 37, resource: cubeSampler },
+                { binding: 46, resource: { buffer: collapseGPU.uniformBuf } },
+                { binding: 47, resource: collapseGPU.occView },
               )
               return device.createBindGroup({
                 layout: pipeline.getBindGroupLayout(0),
@@ -602,6 +609,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         if (id !== 2 && k < 2) return passes[id].probeGroups[0][k]
         const resources = [{ buffer: uniform }]
         const entries = resources.map((resource, binding) => ({ resource, binding }))
+        if (id === 2 && k === 0) entries.push({ binding: 46, resource: { buffer: collapseGPU.uniformBuf } })
         if (!id && k === 4) entries.push({ binding: 9, resource: { buffer: traffic } })
         // The sky also draws the distant streets, hazed with the shop glow.
         if (id !== 2 && k === 2) entries.push({ binding: 3, resource: sampler }, { binding: 26, resource: street.createView() })
@@ -645,6 +653,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
             35: wallDepth,
             36: carProbeViews[readIdx],
             37: cubeSampler,
+            46: { buffer: collapseGPU.uniformBuf },
+            47: collapseGPU.occView,
           }),
         ),
         storefronts: probeStorefronts.map(sf =>
@@ -659,10 +669,11 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
             12: tile,
             22: signMap.createView(),
             26: street.createView(),
+            46: { buffer: collapseGPU.uniformBuf },
           }),
         ),
         sky: group(probeSky, pSignage),
-        hologram: group(probeHologram, { ...pSignage, 22: signMap.createView() }),
+        hologram: group(probeHologram, { ...pSignage, 22: signMap.createView(), 46: { buffer: collapseGPU.uniformBuf } }),
       }
     })
   }
@@ -741,6 +752,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     }
     poseAirborne(aloft, s.time)
     updateReflections()
+    collapseGPU.uploadSim(collapseSim)
     q.writeBuffer(vehicles, 0, stream)
     q.writeBuffer(points, 0, s.spray, 0, s.n * 4)
     // The water steps at half the display rate, so most frames reuse its map.
@@ -887,7 +899,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           view: (id === 2 ? shadow : targets[id * 2 + 1]).createView(),
           depthClearValue: 1,
           depthLoadOp: 'clear',
-          depthStoreOp: id || exposure || mist ? 'store' : 'discard',
+          depthStoreOp: id || exposure || mist || collapseSim.active ? 'store' : 'discard',
         },
       })
       if (id === 1 && !s.probe) {
@@ -1019,9 +1031,13 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         pass.setVertexBuffer(0, sources)
         pass.draw(42, vents.length / 4)
       }
+      if (!s.probe && collapseSim.active) {
+        collapseGPU.drawDebris(pass, id, collapsePassGroups[id], collapseSim)
+      }
       pass.end()
       if (id === 1 && districtMesh) halveAll(encoder, wetChain)
     }
+    if (collapseSim.active && !s.probe) collapseGPU.drawDust(encoder, targets[1], targets[4])
     if (mist) bank(encoder, targets[1], targets[4])
     if (lensed) {
       const pass = encoder.beginRenderPass({
@@ -1049,5 +1065,16 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     batches[bodies + player].ids.push(cars)
     return models[player]
   }
-  return { draw, carData, nextBody }
+  function demolish(camZ, seed = 42) {
+    const tower = pickHeroTower(heroTowers, camZ)
+    collapseSim.trigger(tower, seed)
+    return tower
+  }
+  function stepCollapse(dt) {
+    collapseSim.step(dt)
+  }
+  function resetCollapse() {
+    collapseSim.reset()
+  }
+  return { draw, carData, nextBody, demolish, stepCollapse, resetCollapse, collapseSim, collapseMeta: { wasmBytes: collapseAssets.wasmBytes, dustBytes: collapseAssets.dustPack.byteLength, occlusionBytes: collapseAssets.occPack.byteLength } }
 }
