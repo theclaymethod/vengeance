@@ -15,18 +15,18 @@ const SMARTY_ENV_ID = '78eeee5d-d941-4f0d-9d1c-8c43f8fef4e3'
 
 const HELP = `Usage:
   relic teacher list [--json]
-  relic teacher bake <spec.json> --out <pack_dir>
-  relic teacher pack <native_artifact> --adapter <name> --out <pack_dir> [--base <base.f32|wgsl>]
+  relic teacher bake [<spec.json>] [--teacher <name>] [--shader <path>] [--recipe <name>] --out <pack_dir>
+  relic teacher pack <native_artifact> --adapter <name> --out <pack_dir> [--base <base.f32|wgsl>] [--recipe <name>]
   relic teacher inspect <pack_dir> [--json]
   relic teacher verify <pack_dir> [--json]
   relic teacher dispatch <spec.json> --host smarty [--out <pack_dir>]
 
 Subcommands:
-  list      Probe installed teacher adapters and host capabilities (Metal, Bloodshot, Physika, Cycles, Warp/Taichi/Genesis, MatDuet, WGSL).
-  bake      Run the adapter specified in <spec.json> and emit an immutable rsp-v1 sample-pack directory.
-  pack      Ingest an existing .vsim, .exr/.rgba, .npy/.f32, .wgsl, or Blender .py artifact into rsp-v1.
-  inspect   Zero-load inspection of manifest headers, digests, split counts, and file sizes.
-  verify    Enforce all rsp-v1 invariants (schema, digests, byte sizes, finite values, non-negative importance, disjoint splits, ref_hi hashes).
+  list      Probe installed teacher adapters and host capabilities (Metal, Self-Distill, Bloodshot, Physika, Cycles, astro-sim, Warp/Taichi/Genesis, MatDuet, WGSL).
+  bake      Run the adapter specified in <spec.json> or --teacher and emit an immutable rsp-v1 sample-pack directory with a relic-provenance-v1 receipt.
+  pack      Ingest an existing .vsim, .exr/.rgba, .npy/.f32, .json, .wgsl, or Blender .py artifact into rsp-v1.
+  inspect   Zero-load inspection of manifest headers, provenance receipt, digests, split counts, and file sizes.
+  verify    Enforce all rsp-v1 invariants (schema, digests, byte sizes, finite values, non-negative importance, disjoint splits, ref_hi hashes, provenance receipt).
   dispatch  Emit a T3 Smarty dispatch manifest (git branch sync + environmentId) without attempting ssh.
 `
 
@@ -35,7 +35,7 @@ function parseArgs(argv) {
   const flags = {}
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i]
-    if (tok === '--json' || tok === '--help' || tok === '-h') {
+    if (tok === '--json' || tok === '--help' || tok === '-h' || tok === '--use-residual-base') {
       flags[tok.replace(/^-+/, '')] = true
     } else if (tok.startsWith('--')) {
       const key = tok.slice(2)
@@ -102,21 +102,38 @@ async function cmdList(flags) {
 
 async function cmdBake(positionals, flags) {
   const specPath = positionals[0]
-  if (!specPath) throw new AdapterError('BAD_ARGS', 'cli', 'Missing <spec.json> argument for `relic teacher bake`')
   const outDir = flags.out
   if (!outDir) throw new AdapterError('BAD_ARGS', 'cli', 'Missing required --out <pack_dir> flag')
 
-  const spec = JSON.parse(await readFile(resolve(specPath), 'utf8'))
-  const adapterName = flags.adapter ?? spec.adapter ?? spec.teacher
+  let spec = {}
+  if (specPath) {
+    spec = JSON.parse(await readFile(resolve(specPath), 'utf8'))
+  } else if (!flags.teacher && !flags.adapter) {
+    throw new AdapterError('BAD_ARGS', 'cli', 'Provide <spec.json> or --teacher <name> for `relic teacher bake`')
+  }
+
+  if (flags.shader) spec.shader = flags.shader
+  if (flags.recipe) spec.recipe = flags.recipe
+  if (flags.samples || flags['num-samples']) spec.num_samples = Number(flags.samples ?? flags['num-samples'])
+  if (flags.seed) spec.seed = Number(flags.seed)
+  if (flags.budget) spec.byte_budget_hint = Number(flags.budget)
+  if (flags.gain) spec.gain = Number(flags.gain)
+  if (flags.spp) spec.spp = Number(flags.spp)
+  if (flags['use-residual-base']) spec.use_residual_base = true
+  if (flags.scene) spec.scene = flags.scene
+  if (flags.script) spec.script = flags.script
+  if (flags.backend) spec.backend = flags.backend
+
+  const adapterName = flags.teacher ?? flags.adapter ?? spec.adapter ?? spec.teacher
   if (!adapterName) {
-    throw new AdapterError('SPEC_INVALID', 'cli', 'Spec must define "adapter" (or "teacher") field')
+    throw new AdapterError('SPEC_INVALID', 'cli', 'Spec must define "adapter" (or "teacher") field, or pass --teacher <name>')
   }
   const adapter = getAdapter(adapterName)
   const res = await adapter.bake(spec, outDir)
   if (flags.json) {
     process.stdout.write(JSON.stringify({ok: true, out_dir: res.outDir, manifest: res.manifest}, null, 2) + '\n')
   } else {
-    process.stdout.write(`Baked rsp-v1 pack -> ${res.outDir} (adapter=${adapter.name}, N=${res.manifest?.num_samples ?? '?'})\n`)
+    process.stdout.write(`Baked rsp-v1 pack -> ${res.outDir} (adapter=${adapter.name}, N=${res.manifest?.num_samples ?? '?'}, sample_sha256=${res.manifest?.provenance?.sample_sha256?.slice(0, 16) ?? 'none'}...)\n`)
   }
   return 0
 }
@@ -124,13 +141,19 @@ async function cmdBake(positionals, flags) {
 async function cmdPack(positionals, flags) {
   const artifactPath = positionals[0]
   if (!artifactPath) throw new AdapterError('BAD_ARGS', 'cli', 'Missing <native_artifact> argument for `relic teacher pack`')
-  if (!flags.adapter) throw new AdapterError('BAD_ARGS', 'cli', 'Missing required --adapter <name> flag')
+  const adapterName = flags.adapter ?? flags.teacher
+  if (!adapterName) throw new AdapterError('BAD_ARGS', 'cli', 'Missing required --adapter <name> flag')
   if (!flags.out) throw new AdapterError('BAD_ARGS', 'cli', 'Missing required --out <pack_dir> flag')
 
-  const adapter = getAdapter(flags.adapter)
+  const adapter = getAdapter(adapterName)
   const opts = {
     base: flags.base,
+    recipe: flags.recipe,
+    backend: flags.backend,
     seed: flags.seed ? Number(flags.seed) : undefined,
+    num_samples: (flags.samples || flags['num-samples']) ? Number(flags.samples ?? flags['num-samples']) : undefined,
+    gain: flags.gain ? Number(flags.gain) : undefined,
+    use_residual_base: Boolean(flags['use-residual-base']),
     feature_dim: flags['feature-dim'] ? Number(flags['feature-dim']) : undefined,
     target_dim: flags['target-dim'] ? Number(flags['target-dim']) : undefined,
     width: flags.width ? Number(flags.width) : undefined,
@@ -140,7 +163,7 @@ async function cmdPack(positionals, flags) {
   if (flags.json) {
     process.stdout.write(JSON.stringify({ok: true, out_dir: res.outDir, manifest: res.manifest}, null, 2) + '\n')
   } else {
-    process.stdout.write(`Packed rsp-v1 pack -> ${res.outDir} (adapter=${adapter.name}, N=${res.manifest?.num_samples ?? '?'})\n`)
+    process.stdout.write(`Packed rsp-v1 pack -> ${res.outDir} (adapter=${adapter.name}, N=${res.manifest?.num_samples ?? '?'}, sample_sha256=${res.manifest?.provenance?.sample_sha256?.slice(0, 16) ?? 'none'}...)\n`)
   }
   return 0
 }
@@ -153,6 +176,14 @@ async function cmdInspect(positionals, flags) {
     process.stdout.write(JSON.stringify(info, null, 2) + '\n')
     return 0
   }
+  const p = info.provenance
+  const provLines = p
+    ? [
+        `Provenance: ${p.schema ?? 'missing'} (recipe=${p.recipe ?? '?'}, backend=${p.backend ?? '?'}, host=${p.host ?? '?'})`,
+        `            sample_sha256=${p.sample_sha256 ?? 'missing'}`,
+        `            source_sha256=${p.source_sha256 ?? 'missing'} | generated_at=${p.generated_at ?? '?'}`,
+      ]
+    : ['Provenance: (missing)']
   process.stdout.write([
     `Pack:       ${info.pack_dir}`,
     `Schema:     ${info.schema} (teacher=${info.teacher}, version=${info.version}, seed=${info.seed})`,
@@ -161,6 +192,7 @@ async function cmdInspect(positionals, flags) {
     `Base:       ${info.analytic_base_id} (${info.analytic_base_sha256?.slice(0, 16)}...)`,
     `Budget:     ${JSON.stringify(info.byte_budget_hint)} B`,
     `Splits:     ${JSON.stringify(info.splits)}`,
+    ...provLines,
     `ref_hi/:    ${info.ref_hi_plates.join(', ') || '(none)'}`,
     `Files:`,
     ...Object.entries(info.files).map(([k, v]) => `  - ${k.padEnd(15)} ${v.exists ? `${v.bytes} B` : 'MISSING'}  sha256=${v.expected_sha256?.slice(0, 16) ?? 'none'}...`),
@@ -176,7 +208,10 @@ async function cmdVerify(positionals, flags) {
     process.stdout.write(JSON.stringify(res, null, 2) + '\n')
   } else if (res.ok) {
     const s = res.summary
-    process.stdout.write(`PASS rsp-v1: ${s.pack_dir} (teacher=${s.teacher}, N=${s.num_samples}, D=${s.feature_dim}->${s.target_dim}, residual_rms=${s.residual_rms}, plates=${s.ref_hi_plates})\n`)
+    const provTag = s.provenance
+      ? `, provenance=${s.provenance.schema}, sample_sha256=${s.provenance.sample_sha256?.slice(0, 16)}...`
+      : ''
+    process.stdout.write(`PASS rsp-v1: ${s.pack_dir} (teacher=${s.teacher}, N=${s.num_samples}, D=${s.feature_dim}->${s.target_dim}, residual_rms=${s.residual_rms}, plates=${s.ref_hi_plates}${provTag})\n`)
   } else {
     process.stderr.write(`FAIL rsp-v1: ${resolve(packDir)} (${res.errors.length} error(s))\n`)
     for (const err of res.errors) process.stderr.write(`  - ${err}\n`)

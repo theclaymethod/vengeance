@@ -1,6 +1,6 @@
 ---
 name: relic-autoresearch
-description: "Run Relic copy-then-ablate Mode 1 + Mode 2 hill-climbs: lock ref_hi parity, bake/pack/verify rsp-v1 offline teachers (physika, bloodshot, cycles, taichi, genesis, warp, sandboxed matduet), sweep the 5-rung INT8 ladder (840–4,920 B), select the highest-quality 60 FPS winner, and capture 1080p60 Before/After Pulse proof."
+description: "Run Relic copy-then-ablate Mode 1 + Mode 2 hill-climbs: lock ref_hi parity, bake/pack/verify rsp-v1 offline teachers (self-distill, astro-sim, physika, bloodshot, cycles, taichi, genesis, warp, sandboxed matduet) with relic-provenance-v1 receipts, sweep the 5-rung INT8 ladder (840–4,920 B), select the highest-quality 60 FPS winner, and capture 1080p60 Before/After Pulse proof."
 ---
 
 # Relic Autoresearch (Mode 1 + Mode 2 Copy-Then-Ablate)
@@ -45,8 +45,9 @@ Every offline teacher communicates via an immutable, SHA-256-verified **`rsp-v1`
 ./relic teacher verify <pack_dir> [--json]
 ./relic teacher dispatch <spec.json> --host smarty [--out <pack_dir>]
 ```
-- **Offline teachers:** `wgsl` (local Metal), `physika` (Metal `.vsim` fluid/cloth/MPM), `bloodshot` (MetalRT path tracing), `cycles` (Blender Metal), `taichi` / `genesis` / `warp` (`.npy`/`.f32` physics; run `genesis` and `taichi` in separate processes), and `matduet` / `diff-bpy` (**sandbox-gated:** untrusted `bpy` requires `RELIC_MATDUET_SANDBOX=1` in a credential-free container—never run on host).
-- **Smarty M5 Pro dispatch:** Never run `ssh smarty`. Use `relic teacher dispatch --host smarty` to emit a T3 dispatch manifest targeting `environmentId: "78eeee5d-d941-4f0d-9d1c-8c43f8fef4e3"` with Git branch sync (`Dummy <-> GitHub <-> Smarty`), then run `bake` + `verify` on Smarty.
+- **Offline teachers:** `wgsl` (local Metal), `self-distill` (heavy/high-SPP or wide-MLP Relic WGSL/Metal teachers distilling down to `840–4,920 B` INT8 on Dummy & Smarty), `astro-sim` (MIT `bcjordan/astro-sim`: `EarthOrbitRecipe`, `KerrWavefrontTracer`, `HLLCSolver`, `ISMTurbulenceRecipe`/`adding_doubling_slab`, `blackbody_bt2020`, `FourierPSFPass`), `physika` (Metal `.vsim` fluid/cloth/MPM), `bloodshot` (MetalRT), `cycles` (Blender Metal), `taichi` / `genesis` / `warp` (`.npy`/`.f32`; run `genesis` and `taichi` in separate processes), and `matduet` / `diff-bpy` (**sandbox-gated:** `RELIC_MATDUET_SANDBOX=1` in a credential-free container).
+- **Provenance honesty receipt:** Every `rsp-v1` manifest embeds `provenance` (`schema: "relic-provenance-v1"` with `teacher`, `recipe`, `seed`, `host`, `backend`, `sample_sha256`, `source_sha256`, `generated_at`), enforced by `relic teacher verify` and surfaced by `relic teacher inspect`.
+- **Smarty M5 Pro dispatch:** Never run `ssh smarty`. Use `relic teacher dispatch --host smarty` (`environmentId: "78eeee5d-d941-4f0d-9d1c-8c43f8fef4e3"`) with Git sync (`Dummy <-> GitHub <-> Smarty`), then run `bake` + `verify` on Smarty.
 - **Mode 2 (`ref_super`) discipline:** Keep `ref_hi` frozen; save solver settings, units, and alignment in `manifest.json`; verify zero split overlap via `relic teacher verify`; train directly on `ref_super` (annealing any `teacher_tiled` warm-start to `0`); score against `ref_hi` and `ref_super` separately.
 
 ## 3. 5-Rung INT8 Ablation Ladder & Ship Selection

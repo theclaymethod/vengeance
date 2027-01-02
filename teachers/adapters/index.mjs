@@ -8,14 +8,18 @@ import {bloodshotAdapter} from './bloodshot.mjs'
 import {cyclesAdapter} from './cycles.mjs'
 import {warpAdapter, taichiAdapter, genesisAdapter} from './python-sim.mjs'
 import {matduetAdapter} from './matduet.mjs'
+import {astroSimAdapter} from './astro-sim.mjs'
+import {selfDistillAdapter} from './self-distill.mjs'
 
 export * from './rspv1.mjs'
 
 export const ADAPTERS = Object.freeze({
   wgsl: wgslAdapter,
+  'self-distill': selfDistillAdapter,
   physika: physikaAdapter,
   bloodshot: bloodshotAdapter,
   cycles: cyclesAdapter,
+  'astro-sim': astroSimAdapter,
   warp: warpAdapter,
   taichi: taichiAdapter,
   genesis: genesisAdapter,

@@ -2,9 +2,13 @@
 import {createHash} from 'node:crypto'
 import {createReadStream} from 'node:fs'
 import {mkdir, readFile, readdir, stat, writeFile} from 'node:fs/promises'
+import os from 'node:os'
 import {basename, join, resolve} from 'node:path'
 
 export const RSP_SCHEMA = 'rsp-v1'
+export const PROVENANCE_SCHEMA = 'relic-provenance-v1'
+
+const isHex64 = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
 
 export const SPLIT_NAMES = Object.freeze({
   0: 'train',
@@ -59,6 +63,67 @@ export async function sha256File(filePath) {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(filePath)) hash.update(chunk)
   return hash.digest('hex')
+}
+
+export function computeSampleSha256(digests) {
+  const hash = createHash('sha256')
+  for (const name of REQUIRED_BINARY_FILES) {
+    hash.update(`${name}:${digests?.[name] ?? ''}\n`)
+  }
+  return hash.digest('hex')
+}
+
+/**
+ * Build a canonical relic-provenance-v1 honesty receipt (modeled on astro-sim's
+ * frame.provenance.to_json()) for every rsp-v1 sidecar manifest.
+ */
+export function buildProvenance({
+  teacher,
+  version = '1.0.0',
+  seed = 42,
+  sample_count,
+  input_dim,
+  output_dim,
+  digests,
+  analytic_base_sha256,
+  provenance = {},
+}) {
+  const extra = provenance && typeof provenance === 'object' ? {...provenance} : {}
+  const inferredRecipe =
+    extra.recipe ??
+    (extra.source_wgsl ? basename(extra.source_wgsl)
+      : extra.source_shader ? basename(extra.source_shader)
+      : extra.source_artifact ? basename(extra.source_artifact)
+      : 'default')
+  const inferredBackend =
+    extra.backend ??
+    (teacher === 'wgsl' || teacher === 'self-distill' ? 'metal' : 'pack')
+  const inferredSourceSha =
+    isHex64(extra.source_sha256)
+      ? extra.source_sha256
+      : (isHex64(analytic_base_sha256) ? analytic_base_sha256 : digests['target.f32'])
+  const sampleSha = computeSampleSha256(digests)
+  const generatedAt =
+    typeof extra.generated_at === 'string' && !Number.isNaN(Date.parse(extra.generated_at))
+      ? extra.generated_at
+      : new Date().toISOString()
+
+  return {
+    ...extra,
+    schema: PROVENANCE_SCHEMA,
+    teacher: String(teacher),
+    teacher_version: String(extra.teacher_version ?? version ?? '1.0.0'),
+    recipe: String(inferredRecipe),
+    seed,
+    host: String(extra.host ?? os.hostname()),
+    backend: String(inferredBackend),
+    sample_count,
+    input_dim,
+    output_dim,
+    sample_sha256: sampleSha,
+    source_sha256: inferredSourceSha,
+    generated_at: generatedAt,
+  }
 }
 
 // Deterministic Halton/radical-inverse low-discrepancy sequence with Cranley-Patterson seed shift.
@@ -253,6 +318,19 @@ export async function writeRspPack(outDir, payload) {
     'splits.bin': sha256Buffer(splitBuf),
   }
 
+  const resolvedBaseSha = analytic_base_sha256 ?? digests['base.f32']
+  const canonicalProvenance = buildProvenance({
+    teacher,
+    version,
+    seed,
+    sample_count: splits.length,
+    input_dim: feature_spec?.dim,
+    output_dim: target_spec?.dim,
+    digests,
+    analytic_base_sha256: resolvedBaseSha,
+    provenance,
+  })
+
   const manifest = {
     schema: RSP_SCHEMA,
     teacher,
@@ -271,7 +349,7 @@ export async function writeRspPack(outDir, payload) {
       ...target_spec,
     },
     analytic_base_id,
-    analytic_base_sha256: analytic_base_sha256 ?? digests['base.f32'],
+    analytic_base_sha256: resolvedBaseSha,
     byte_budget_hint,
     splits: {
       codes: SPLIT_NAMES,
@@ -283,7 +361,7 @@ export async function writeRspPack(outDir, payload) {
       plates: refPlates,
     },
     digests,
-    provenance,
+    provenance: canonicalProvenance,
   }
 
   await writeFile(join(absOut, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
@@ -334,10 +412,9 @@ export async function inspectRspPack(packDir) {
     splits: manifest.splits?.counts ?? null,
     ref_hi_plates: refHiFiles,
     files: fileStats,
+    provenance: manifest.provenance ?? null,
   }
 }
-
-const isHex64 = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
 
 /**
  * Strict rsp-v1 invariant verifier. Returns { ok, errors, summary }.
@@ -378,6 +455,7 @@ export async function verifyRspPack(packDir) {
 
   // 2. Binary file presence, byte sizes, and SHA-256 digests
   const buffers = {}
+  const actualDigests = {}
   for (const name of REQUIRED_BINARY_FILES) {
     const p = join(absDir, name)
     let buf
@@ -388,10 +466,11 @@ export async function verifyRspPack(packDir) {
       continue
     }
     buffers[name] = buf
+    const actual = sha256Buffer(buf)
+    actualDigests[name] = actual
     const expected = manifest.digests?.[name]
     need(isHex64(expected), `manifest.digests["${name}"] must be a 64-char hex SHA-256`)
     if (isHex64(expected)) {
-      const actual = sha256Buffer(buf)
       need(actual === expected, `SHA-256 mismatch for ${name}: expected ${expected}, got ${actual}`)
     }
   }
@@ -536,6 +615,41 @@ export async function verifyRspPack(packDir) {
     }
   }
 
+  // 6. Canonical provenance honesty receipt (relic-provenance-v1)
+  const prov = manifest.provenance
+  need(prov && typeof prov === 'object', 'manifest.provenance must be an object (relic-provenance-v1)')
+  if (prov && typeof prov === 'object') {
+    need(prov.schema === PROVENANCE_SCHEMA,
+      `manifest.provenance.schema must be "${PROVENANCE_SCHEMA}", got ${JSON.stringify(prov.schema)}`)
+    need(typeof prov.teacher === 'string' && prov.teacher === manifest.teacher,
+      `manifest.provenance.teacher (${JSON.stringify(prov.teacher)}) must match manifest.teacher (${JSON.stringify(manifest.teacher)})`)
+    need(typeof prov.teacher_version === 'string' && prov.teacher_version.trim().length > 0,
+      'manifest.provenance.teacher_version must be a non-empty string')
+    need(typeof prov.recipe === 'string' && prov.recipe.trim().length > 0,
+      'manifest.provenance.recipe must be a non-empty string')
+    need(Number.isInteger(prov.seed) && prov.seed === manifest.seed,
+      `manifest.provenance.seed (${prov.seed}) must match manifest.seed (${manifest.seed})`)
+    need(typeof prov.host === 'string' && prov.host.trim().length > 0,
+      'manifest.provenance.host must be a non-empty string')
+    need(typeof prov.backend === 'string' && prov.backend.trim().length > 0,
+      'manifest.provenance.backend must be a non-empty string')
+    need(Number.isInteger(prov.sample_count) && prov.sample_count === N,
+      `manifest.provenance.sample_count (${prov.sample_count}) must match N (${N})`)
+    need(Number.isInteger(prov.input_dim) && prov.input_dim === featDim,
+      `manifest.provenance.input_dim (${prov.input_dim}) must match feature_spec.dim (${featDim})`)
+    need(Number.isInteger(prov.output_dim) && prov.output_dim === targetDim,
+      `manifest.provenance.output_dim (${prov.output_dim}) must match target_spec.dim (${targetDim})`)
+    need(isHex64(prov.sample_sha256), 'manifest.provenance.sample_sha256 must be a 64-char lowercase hex SHA-256')
+    if (isHex64(prov.sample_sha256) && Object.keys(actualDigests).length === REQUIRED_BINARY_FILES.length) {
+      const expectedSampleSha = computeSampleSha256(actualDigests)
+      need(prov.sample_sha256 === expectedSampleSha,
+        `manifest.provenance.sample_sha256 mismatch: expected ${expectedSampleSha}, got ${prov.sample_sha256}`)
+    }
+    need(isHex64(prov.source_sha256), 'manifest.provenance.source_sha256 must be a 64-char lowercase hex SHA-256')
+    need(typeof prov.generated_at === 'string' && !Number.isNaN(Date.parse(prov.generated_at)),
+      'manifest.provenance.generated_at must be a valid ISO-8601 timestamp')
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -548,6 +662,15 @@ export async function verifyRspPack(packDir) {
       splits: observedCounts,
       residual_rms: Number(residualRms.toFixed(6)),
       ref_hi_plates: plates ? Object.keys(plates).length : 0,
+      provenance: prov && typeof prov === 'object' ? {
+        schema: prov.schema ?? null,
+        recipe: prov.recipe ?? null,
+        backend: prov.backend ?? null,
+        host: prov.host ?? null,
+        sample_sha256: prov.sample_sha256 ?? null,
+        source_sha256: prov.source_sha256 ?? null,
+        generated_at: prov.generated_at ?? null,
+      } : null,
     },
   }
 }
