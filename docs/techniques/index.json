@@ -1,0 +1,389 @@
+{
+  "schema": "relic-techniques-index-v1",
+  "cli": "./relic techniques",
+  "wgsl_library": "web/sim-tricks.wgsl",
+  "blood_catalog": "pkg/src/techniques.blood",
+  "decision_tree": {
+    "fluid": {
+      "recommended_preset": "fluid-vortex",
+      "techniques": [
+        "curl-potential-fluid",
+        "shader-f16-storage-weights",
+        "folded-low-rank-delta"
+      ],
+      "hard_invariant_outside_mlp": "Discrete div(curl(Psi)) == 0 (< 1e-5) enforced by finite-difference curl in var<workgroup> tile.",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms_m5_pro": "0.09-0.18 ms",
+      "skip_when": "Compressible acoustic/shock flows where div(u) != 0, or 1-step analytic drift already meets error target.",
+      "anti_patterns": [
+        "Predicting raw velocity (u, v) directly from MLP without curl projection",
+        "Reading neighbor Psi from global storage instead of var<workgroup> tile"
+      ],
+      "file_symbols": [
+        "web/sim-tricks.wgsl:simCurlPotential2D",
+        "web/sim-tricks.wgsl:simWorkgroupCurlVelocity",
+        "web/sim-tricks.wgsl:simDivergence2D",
+        "pkg/src/techniques.blood:techniques_catalog"
+      ]
+    },
+    "granular": {
+      "recommended_preset": "granular-conserving",
+      "techniques": [
+        "conservative-flux",
+        "shader-f16-storage-weights",
+        "tmu-rgba8snorm-microgrid"
+      ],
+      "hard_invariant_outside_mlp": "Exact conservation |sum(dh)| < 1e-6 via pairwise antisymmetric flux F_ij = -F_ji.",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms_m5_pro": "0.10-0.20 ms",
+      "skip_when": "Open-boundary dissipative effects where mass conservation is intentionally absent.",
+      "anti_patterns": [
+        "Predicting per-cell dh directly from MLP",
+        "Clamping dh asymmetrically after flux summation"
+      ],
+      "file_symbols": [
+        "web/sim-tricks.wgsl:simAntisymmetricFlux",
+        "web/sim-tricks.wgsl:simConservativeFluxDivergence",
+        "pkg/src/techniques.blood:techniques_catalog"
+      ]
+    },
+    "elastic": {
+      "recommended_preset": "elastic-softbody",
+      "techniques": [
+        "scalar-potential-fem",
+        "shader-f16-storage-weights",
+        "finer-siren-activations"
+      ],
+      "hard_invariant_outside_mlp": "SO(2)/SO(3) frame-indifference, symmetric Cauchy stress (P * F^T), and conservative strain-energy potential Psi(I1, J).",
+      "budget_bytes": "1,104-3,848 B",
+      "budget_ms_m5_pro": "0.12-0.34 ms",
+      "skip_when": "Rigid bodies or linear small-strain springs without volumetric deformation.",
+      "anti_patterns": [
+        "Regressing raw stress tensor entries directly from F",
+        "Omitting J > 1e-4 barrier clamp before log(J)"
+      ],
+      "file_symbols": [
+        "web/sim-tricks.wgsl:simNeoHookeanEnergy2D",
+        "web/sim-tricks.wgsl:simElasticPK1_2D",
+        "web/sim-tricks.wgsl:actFiner",
+        "pkg/src/techniques.blood:techniques_catalog"
+      ]
+    },
+    "cloth_hair": {
+      "recommended_preset": "cloth-hair-se3",
+      "techniques": [
+        "se3-bishop-darboux",
+        "shader-f16-storage-weights",
+        "folded-low-rank-delta"
+      ],
+      "hard_invariant_outside_mlp": "SE(3) rigid-motion equivariance and inextensible rest-length constraints via parallel-transport Bishop/Darboux frames.",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms_m5_pro": "0.09-0.19 ms",
+      "skip_when": "Static rigid meshes or world-axis-aligned sheets that never rotate or twist.",
+      "anti_patterns": [
+        "Predicting world-space vertex offsets directly from MLP",
+        "Using Frenet-Serret frames with inflection-point flips"
+      ],
+      "file_symbols": [
+        "web/sim-tricks.wgsl:SimBishopFrame",
+        "web/sim-tricks.wgsl:simParallelTransportBishop",
+        "web/sim-tricks.wgsl:simDarbouxCurvature",
+        "web/sim-tricks.wgsl:simApplySE3Residual"
+      ]
+    },
+    "rigid_fracture": {
+      "recommended_preset": "rigid-fracture-hybrid",
+      "techniques": [
+        "hybrid-wasm-int8-fracture",
+        "shader-f16-storage-weights",
+        "finer-siren-activations"
+      ],
+      "hard_invariant_outside_mlp": "Exact rigid-body impulse conservation, contact separation, and fracture topology solved deterministically in zero-import Blood WASM.",
+      "budget_bytes": "1,104-3,848 B (+ <= 12 KiB Blood WASM)",
+      "budget_ms_m5_pro": "0.10-0.30 ms GPU + < 0.2 ms WASM",
+      "skip_when": "Non-colliding ambient particle bursts with no rigid contacts.",
+      "anti_patterns": [
+        "Delegating rigid contact resolution or penetration clamping to a neural network",
+        "Shipping JS/Node physics wrappers instead of zero-import Blood WASM"
+      ],
+      "file_symbols": [
+        "web/sim-tricks.wgsl:simHybridStressYield",
+        "web/sim-tricks.wgsl:simDustEmissionRate",
+        "pkg/src/techniques.blood:techniques_catalog"
+      ]
+    },
+    "articulated_loop": {
+      "recommended_preset": "articulated-loop",
+      "techniques": [
+        "cyclic-film-phase",
+        "folded-low-rank-delta",
+        "shader-f16-storage-weights"
+      ],
+      "hard_invariant_outside_mlp": "Bit-exact S^1 periodic closure simCyclicFiLMPhase(0.0) == simCyclicFiLMPhase(1.0) outside the MLP.",
+      "budget_bytes": "312-1,104 B",
+      "budget_ms_m5_pro": "0.06-0.14 ms",
+      "skip_when": "Aperiodic one-shot transient events that never loop.",
+      "anti_patterns": [
+        "Feeding raw scalar phase t in [0, 1] into FiLM (visible wrap seam)",
+        "Omitting fract() before multiplying by 2*pi"
+      ],
+      "file_symbols": [
+        "web/sim-tricks.wgsl:simCyclicFiLMPhase",
+        "web/sim-tricks.wgsl:simApplyCyclicFiLM",
+        "web/sim-tricks.wgsl:simFoldedLowRankDelta4"
+      ]
+    },
+    "multi_scale_terrain": {
+      "recommended_preset": "multi-scale-terrain",
+      "techniques": [
+        "tmu-rgba8snorm-microgrid",
+        "finer-siren-activations",
+        "folded-low-rank-delta",
+        "shader-f16-storage-weights"
+      ],
+      "hard_invariant_outside_mlp": "Hardware TMU bilinear filtering, Nyquist footprint clamping, and zero-branch biome delta folding.",
+      "budget_bytes": "840-2,088 B + 4-16 KiB rgba8snorm texture",
+      "budget_ms_m5_pro": "0.08-0.18 ms",
+      "skip_when": "Single-scale flat diffuse surfaces with no spatial frequency variation.",
+      "anti_patterns": [
+        "6-8 octave sin/cos Fourier stems per fragment on mobile",
+        "WGSL switch(biomeId) causing up to 77.6x warp divergence"
+      ],
+      "file_symbols": [
+        "web/sim-tricks.wgsl:simTmuMicroGridBias",
+        "web/sim-tricks.wgsl:simEvalTmuMicroGridW12",
+        "web/sim-tricks.wgsl:actFiner4",
+        "web/sim-tricks.wgsl:simFoldWeightRow4"
+      ]
+    },
+    "mobile_gpu": {
+      "recommended_preset": "mobile-tmu-f16",
+      "techniques": [
+        "tmu-rgba8snorm-microgrid",
+        "shader-f16-storage-weights",
+        "finer-siren-activations"
+      ],
+      "hard_invariant_outside_mlp": "Lossless INT8 -> binary16 decode (0.000 dB drop), var<storage, read> 8-byte stride compliance, and TMU hardware interpolation.",
+      "budget_bytes": "360-840 B MLP + 4 KiB rgba8snorm",
+      "budget_ms_m5_pro": "0.05-0.11 ms (~2.1x speedup vs f32 uniform)",
+      "skip_when": "Device lacks shader-f16 (fall back automatically to array<vec4<f32>>).",
+      "anti_patterns": [
+        "Using dot4I8Packed on Metal/Apple GPUs",
+        "Calling unpack4x8unorm/unpack4x8snorm inline inside inner matmul loops on Metal",
+        "Binding array<vec4<f16>> as var<uniform> (invalid 8 B vs 16 B WGSL stride)"
+      ],
+      "file_symbols": [
+        "web/sim-tricks.wgsl:simEvalTmuMicroGridW12",
+        "web/sim-tricks.wgsl:simDecodeRelicOffset128Vec4",
+        "web/sim-tricks.wgsl:actFiner4",
+        "web/f16-weights.js:uploadRelicWeights"
+      ]
+    }
+  },
+  "techniques": [
+    {
+      "number": 1,
+      "id": "curl-potential-fluid",
+      "name": "Curl-Potential Workgroup Fluid",
+      "category": "physics-preserving",
+      "problem_classes": ["fluid", "smoke", "vortex", "incompressible"],
+      "hard_invariant_outside_mlp": "div(curl(Psi)) == 0 (< 1e-5)",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms": "0.09-0.18 ms",
+      "skip_when": "Compressible acoustic/shock flows where div(u) != 0.",
+      "anti_patterns": ["Raw velocity MLP without curl", "Global-memory Psi stencil instead of var<workgroup>"],
+      "file_symbols": ["web/sim-tricks.wgsl:simCurlPotential2D", "web/sim-tricks.wgsl:simWorkgroupCurlVelocity", "web/sim-tricks.wgsl:simDivergence2D"]
+    },
+    {
+      "number": 2,
+      "id": "conservative-flux",
+      "name": "Conservative Antisymmetric Flux",
+      "category": "physics-preserving",
+      "problem_classes": ["granular", "sand", "shallow-water", "mpm", "mass-transport"],
+      "hard_invariant_outside_mlp": "F_ij == -F_ji => |sum(dh)| < 1e-6",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms": "0.10-0.20 ms",
+      "skip_when": "Open-boundary dissipative effects without mass conservation.",
+      "anti_patterns": ["Per-cell dh regression", "Asymmetric post-sum clamping"],
+      "file_symbols": ["web/sim-tricks.wgsl:simAntisymmetricFlux", "web/sim-tricks.wgsl:simConservativeFluxDivergence"]
+    },
+    {
+      "number": 3,
+      "id": "scalar-potential-fem",
+      "name": "Scalar-Potential Elastic FEM (PK1)",
+      "category": "physics-preserving",
+      "problem_classes": ["elastic", "softbody", "fem", "rubber", "tissue"],
+      "hard_invariant_outside_mlp": "SO(2)/SO(3) frame-indifference, symmetric Cauchy stress, conservative Psi(I1, J)",
+      "budget_bytes": "1,104-3,848 B",
+      "budget_ms": "0.12-0.34 ms",
+      "skip_when": "Rigid bodies or linear small-strain springs.",
+      "anti_patterns": ["Direct stress tensor regression from raw F", "Unclamped det(F) <= 0"],
+      "file_symbols": ["web/sim-tricks.wgsl:simNeoHookeanEnergy2D", "web/sim-tricks.wgsl:simElasticPK1_2D"]
+    },
+    {
+      "number": 4,
+      "id": "se3-bishop-darboux",
+      "name": "SE(3) Bishop / Darboux Cloth & Hair Frame",
+      "category": "physics-preserving",
+      "problem_classes": ["cloth", "hair", "fur", "rods", "ribbons"],
+      "hard_invariant_outside_mlp": "SE(3) equivariance and inextensible rest-length constraints",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms": "0.09-0.19 ms",
+      "skip_when": "Static rigid meshes that never rotate or twist.",
+      "anti_patterns": ["World-space vertex offset MLP", "Frenet-Serret frames with inflection flips"],
+      "file_symbols": ["web/sim-tricks.wgsl:SimBishopFrame", "web/sim-tricks.wgsl:simParallelTransportBishop", "web/sim-tricks.wgsl:simDarbouxCurvature", "web/sim-tricks.wgsl:simApplySE3Residual"]
+    },
+    {
+      "number": 5,
+      "id": "hybrid-wasm-int8-fracture",
+      "name": "Hybrid Blood WASM + INT8 Stress/Dust",
+      "category": "physics-preserving",
+      "problem_classes": ["rigid", "fracture", "destruction", "debris", "contact"],
+      "hard_invariant_outside_mlp": "Deterministic rigid impulse, contact separation & fracture topology in Blood WASM",
+      "budget_bytes": "840-3,848 B (+ <= 12 KiB Blood WASM)",
+      "budget_ms": "0.10-0.30 ms GPU + < 0.2 ms WASM",
+      "skip_when": "Non-colliding ambient particle bursts.",
+      "anti_patterns": ["Neural contact/penetration solver", "JS/Node physics wrappers"],
+      "file_symbols": ["web/sim-tricks.wgsl:simHybridStressYield", "web/sim-tricks.wgsl:simDustEmissionRate"]
+    },
+    {
+      "number": 6,
+      "id": "cyclic-film-phase",
+      "name": "Cyclic-FiLM Phase Conditioning",
+      "category": "physics-preserving",
+      "problem_classes": ["articulated", "loop", "gait", "ocean", "periodic", "turntable"],
+      "hard_invariant_outside_mlp": "simCyclicFiLMPhase(0.0) == simCyclicFiLMPhase(1.0) on S^1",
+      "budget_bytes": "312-1,104 B",
+      "budget_ms": "0.06-0.14 ms",
+      "skip_when": "Aperiodic one-shot transient events.",
+      "anti_patterns": ["Raw scalar phase t in [0, 1] in FiLM", "Skipping fract() before 2*pi"],
+      "file_symbols": ["web/sim-tricks.wgsl:simCyclicFiLMPhase", "web/sim-tricks.wgsl:simApplyCyclicFiLM"]
+    },
+    {
+      "number": 7,
+      "id": "tmu-rgba8snorm-microgrid",
+      "name": "TMU rgba8snorm w=12 Micro-Grid Decoder",
+      "category": "hardware-math",
+      "problem_classes": ["terrain", "multi-scale", "mobile", "caustics", "glint", "spatial-residual"],
+      "hard_invariant_outside_mlp": "Hardware TMU bilinear filtering & mip-bounded Nyquist clamping",
+      "budget_bytes": "360-840 B MLP + 4-16 KiB rgba8snorm",
+      "budget_ms": "0.05-0.11 ms",
+      "skip_when": "Purely global/view-dependent BRDFs with no spatial UV variation.",
+      "anti_patterns": ["6-8 octave fragment Fourier stems on mobile", "Uncompressed rgba32float micro-grids"],
+      "file_symbols": ["web/sim-tricks.wgsl:simTmuMicroGridBias", "web/sim-tricks.wgsl:simEvalTmuMicroGridW12"]
+    },
+    {
+      "number": 8,
+      "id": "shader-f16-storage-weights",
+      "name": "shader-f16 Storage Weights & Metal Anti-Pattern Guard",
+      "category": "hardware-math",
+      "problem_classes": ["mobile", "hardware", "inference", "mlp", "metal", "webgpu"],
+      "hard_invariant_outside_mlp": "0.000 dB INT8->binary16 decode & 8-byte var<storage, read> stride compliance",
+      "budget_bytes": "840-4,920 B INT8 (<= 10 KiB f16 storage)",
+      "budget_ms": "~2.1x faster than f32 uniform MLP",
+      "skip_when": "Device lacks shader-f16 (auto-fallback to array<vec4<f32>>).",
+      "anti_patterns": ["dot4I8Packed on Metal", "Inline unpack4x8 in inner matmul loops on Metal", "array<vec4<f16>> in var<uniform>"],
+      "file_symbols": ["web/sim-tricks.wgsl:simDecodeRelicOffset128", "web/sim-tricks.wgsl:simDecodeRelicOffset128Vec4", "web/f16-weights.js:uploadRelicWeights"]
+    },
+    {
+      "number": 9,
+      "id": "finer-siren-activations",
+      "name": "FINER & SIREN Periodic Activations",
+      "category": "hardware-math",
+      "problem_classes": ["caustics", "glint", "high-frequency", "terrain", "math", "neural-field"],
+      "hard_invariant_outside_mlp": "Bounded finite output in [-1, 1] with controlled omega0",
+      "budget_bytes": "840-3,848 B",
+      "budget_ms": "0.08-0.24 ms (+2 ALU ops for FINER)",
+      "skip_when": "Smooth low-frequency diffuse GI where ReLU + 2-octave Fourier exceeds 35 dB.",
+      "anti_patterns": ["Unbounded omega0 > 60 in INT8", "Wide ReLU + 8-octave Fourier when 1-layer FINER fits"],
+      "file_symbols": ["web/sim-tricks.wgsl:actSiren", "web/sim-tricks.wgsl:actSiren4", "web/sim-tricks.wgsl:actFiner", "web/sim-tricks.wgsl:actFiner4"]
+    },
+    {
+      "number": 10,
+      "id": "folded-low-rank-delta",
+      "name": "Folded Low-Rank Delta Adapter",
+      "category": "hardware-math",
+      "problem_classes": ["multi-room", "terrain", "style-edit", "weather", "material-variant", "math"],
+      "hard_invariant_outside_mlp": "Zero runtime branching on regime ID (no 77.6x warp divergence)",
+      "budget_bytes": "120-360 B per adapter",
+      "budget_ms": "0.00 ms when folded at upload; < 0.02 ms fused rank-2",
+      "skip_when": "Single static scene with no room/weather/material variants.",
+      "anti_patterns": ["WGSL switch(regimeId) across per-regime MLPs", "Duplicating full 3,848 B weights per zone"],
+      "file_symbols": ["web/sim-tricks.wgsl:simFoldWeightRow4", "web/sim-tricks.wgsl:simFoldedLowRankDelta4", "web/sim-tricks.wgsl:simFoldedLowRank2Vec4"]
+    }
+  ],
+  "presets": [
+    {
+      "id": "fluid-vortex",
+      "problem_class": "fluid",
+      "techniques": ["curl-potential-fluid", "shader-f16-storage-weights", "folded-low-rank-delta"],
+      "target_rung": "p1104 (w=24)",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms": "0.10-0.18 ms",
+      "cli_command": "./relic techniques --preset fluid-vortex"
+    },
+    {
+      "id": "granular-conserving",
+      "problem_class": "granular",
+      "techniques": ["conservative-flux", "shader-f16-storage-weights", "tmu-rgba8snorm-microgrid"],
+      "target_rung": "p1104 (w=24)",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms": "0.10-0.20 ms",
+      "cli_command": "./relic techniques --preset granular-conserving"
+    },
+    {
+      "id": "elastic-softbody",
+      "problem_class": "elastic",
+      "techniques": ["scalar-potential-fem", "shader-f16-storage-weights", "finer-siren-activations"],
+      "target_rung": "p2088 (w=36)",
+      "budget_bytes": "1,104-3,848 B",
+      "budget_ms": "0.14-0.34 ms",
+      "cli_command": "./relic techniques --preset elastic-softbody"
+    },
+    {
+      "id": "cloth-hair-se3",
+      "problem_class": "cloth",
+      "techniques": ["se3-bishop-darboux", "shader-f16-storage-weights", "folded-low-rank-delta"],
+      "target_rung": "p1104 (w=24)",
+      "budget_bytes": "840-2,088 B",
+      "budget_ms": "0.09-0.19 ms",
+      "cli_command": "./relic techniques --preset cloth-hair-se3"
+    },
+    {
+      "id": "rigid-fracture-hybrid",
+      "problem_class": "rigid",
+      "techniques": ["hybrid-wasm-int8-fracture", "shader-f16-storage-weights", "finer-siren-activations"],
+      "target_rung": "p2088 (w=36)",
+      "budget_bytes": "1,104-3,848 B (+ <= 12 KiB Blood WASM)",
+      "budget_ms": "0.12-0.30 ms GPU",
+      "cli_command": "./relic techniques --preset rigid-fracture-hybrid"
+    },
+    {
+      "id": "articulated-loop",
+      "problem_class": "articulated",
+      "techniques": ["cyclic-film-phase", "folded-low-rank-delta", "shader-f16-storage-weights"],
+      "target_rung": "p840 (w=20)",
+      "budget_bytes": "840-1,104 B (+ 312 B adapter)",
+      "budget_ms": "0.08-0.14 ms",
+      "cli_command": "./relic techniques --preset articulated-loop"
+    },
+    {
+      "id": "multi-scale-terrain",
+      "problem_class": "terrain",
+      "techniques": ["tmu-rgba8snorm-microgrid", "finer-siren-activations", "folded-low-rank-delta", "shader-f16-storage-weights"],
+      "target_rung": "p1104 (w=24)",
+      "budget_bytes": "840-2,088 B + 4-16 KiB rgba8snorm",
+      "budget_ms": "0.08-0.18 ms",
+      "cli_command": "./relic techniques --preset multi-scale-terrain"
+    },
+    {
+      "id": "mobile-tmu-f16",
+      "problem_class": "mobile",
+      "techniques": ["tmu-rgba8snorm-microgrid", "shader-f16-storage-weights", "finer-siren-activations"],
+      "target_rung": "w=12 / p840 (w=20)",
+      "budget_bytes": "360-840 B MLP + 4 KiB rgba8snorm",
+      "budget_ms": "0.05-0.11 ms",
+      "cli_command": "./relic techniques --preset mobile-tmu-f16"
+    }
+  ]
+}

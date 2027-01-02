@@ -24,6 +24,7 @@ priv const HELP:str = """
     Each completed search captures its saved winner with Pulse (requires node, pulse and Chrome WebGPU).
     relic watch [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
     relic teacher <list|bake|pack|inspect|verify|dispatch> [options]
+    relic techniques [--class CLASS | --preset NAME | --list-presets | QUERY] [--json]
     relic verify [--out dist | --all | --zoom-sweep <url>]
     Run relic init in an empty directory, then relic bake and relic verify.
     Budget is 1024..8192 bytes. Grid spacing is 1..32 pixels.
@@ -147,6 +148,7 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,relic.Blas }
     let a = std.os.args()
     if a.is_empty() { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
     let cmd = a[0]
+    if cmd == "techniques" { return relic.techniques_cli(a)? }
     let root = home()?
     if cmd == "teacher" { return teacher(root,a)? }
     if cmd == "verify" && a.len() >= 2 && a[1] == "--zoom-sweep" { return zoom_sweep(root,a)? }
@@ -155,7 +157,7 @@ priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,relic.Blas }
         if a.len() != 1 { return usage("init takes no options. Run it in the new project directory") }
         return init(root)?
     }
-    if cmd != "bake" && cmd != "verify" && cmd != "watch" && cmd != "autoresearch" { return usage("Choose init, bake, autoresearch, teacher, watch or verify") }
+    if cmd != "bake" && cmd != "verify" && cmd != "watch" && cmd != "autoresearch" { return usage("Choose init, bake, autoresearch, teacher, techniques, watch or verify") }
     std.sys.Fs.make_dir_all(".scratch")?
     if cmd == "watch" { return execute(a,root)? }
     // Native and browser replay exchange target-named files even for different --out paths.

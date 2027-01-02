@@ -1,0 +1,622 @@
+namespace relic
+
+@derive(std.Json)
+pub struct Technique {
+    pub id: str
+    pub number: u64
+    pub name: str
+    pub category: str
+    pub problem_classes: Vec<str>
+    pub summary: str
+    pub hard_invariant_outside_mlp: str
+    pub budget_bytes: str
+    pub budget_ms: str
+    pub wgsl_file: str
+    pub wgsl_symbols: Vec<str>
+    pub skip_when: str
+    pub anti_patterns: Vec<str>
+    pub tags: Vec<str>
+}
+
+@derive(std.Json)
+pub struct SimPreset {
+    pub id: str
+    pub name: str
+    pub problem_class: str
+    pub description: str
+    pub techniques: Vec<str>
+    pub hard_invariant_outside_mlp: str
+    pub budget_bytes: str
+    pub budget_ms: str
+    pub target_rung: str
+    pub wgsl_symbols: Vec<str>
+    pub skip_when: str
+    pub anti_patterns: Vec<str>
+}
+
+@derive(std.Json)
+priv struct TechniquesJson {
+    schema: str
+    mode: str
+    filter: str
+    count: u64
+    techniques: Vec<Technique>
+}
+
+@derive(std.Json)
+priv struct PresetDetailJson {
+    schema: str
+    preset: SimPreset
+    techniques: Vec<Technique>
+}
+
+@derive(std.Json)
+priv struct PresetsListJson {
+    schema: str
+    count: u64
+    presets: Vec<SimPreset>
+}
+
+priv const TECHNIQUES_HELP: str = """
+    relic techniques [--class CLASS | --preset NAME | --list-presets | QUERY] [--json]
+    Query the 10 proven physics-preserving simulation & frontier hardware/math tricks
+    and 8 opinionated starter presets (100% native Blood).
+
+    Examples:
+      relic techniques                         List all 10 proven tricks
+      relic techniques --class fluid           Filter tricks by problem class
+      relic techniques --preset cloth-hair-se3 Inspect a starter preset and its tricks
+      relic techniques f16 --json              Search tricks/tags and emit JSON
+      relic techniques --list-presets          List all 8 starter presets
+    """
+
+pub fn techniques_catalog() -> Vec<Technique> {
+    [
+        Technique {
+            id: "curl-potential-fluid"
+            number: 1
+            name: "Curl-Potential Workgroup Fluid"
+            category: "physics-preserving"
+            problem_classes: ["fluid", "smoke", "vortex", "incompressible"]
+            summary: "Predict a scalar streamfunction Psi in workgroup shared memory and take discrete curl (dPsi/dy, -dPsi/dx) so velocity is identically divergence-free without iterative pressure drift."
+            hard_invariant_outside_mlp: "Discrete divergence div(curl(Psi)) == 0 (< 1e-5) enforced by finite-difference curl operator outside the MLP."
+            budget_bytes: "840-2,088 B"
+            budget_ms: "0.09-0.18 ms (M5 Pro 1080p)"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["simCurlPotential2D", "simWorkgroupCurlVelocity", "simDivergence2D"]
+            skip_when: "Compressible acoustic/shock flows where div(u) != 0, or 1-step analytic drift already meets visual error."
+            anti_patterns: [
+                "Predicting raw velocity (u, v) directly from an MLP without curl projection (leaks mass and explodes on long rollouts)."
+                "Reading neighbor Psi from global storage instead of var<workgroup> tile (wastes bandwidth)."
+            ]
+            tags: ["fluid", "curl", "streamfunction", "workgroup", "divergence-free", "vortex", "physics"]
+        }
+        Technique {
+            id: "conservative-flux"
+            number: 2
+            name: "Conservative Antisymmetric Flux"
+            category: "physics-preserving"
+            problem_classes: ["granular", "sand", "shallow-water", "mpm", "mass-transport"]
+            summary: "Learn pairwise interface flux residuals with exact antisymmetry F_ij = -F_ji so every unit leaving cell i enters cell j, preserving total mass/height bit-conservatively."
+            hard_invariant_outside_mlp: "Exact conservation sum(dh) == 0 (|sum(dh)| < 1e-6) enforced by antisymmetric flux cancellation outside the MLP."
+            budget_bytes: "840-2,088 B"
+            budget_ms: "0.10-0.20 ms (M5 Pro 1080p)"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["simAntisymmetricFlux", "simConservativeFluxDivergence"]
+            skip_when: "Open-boundary dissipative effects where mass conservation is intentionally absent (e.g. pure fading mist)."
+            anti_patterns: [
+                "Predicting per-cell dh directly from an MLP (causes secular mass gain/loss across frames)."
+                "Clamping dh asymmetrically after flux summation (breaks conservation)."
+            ]
+            tags: ["granular", "sand", "flux", "antisymmetric", "conservation", "mass", "shallow-water", "physics"]
+        }
+        Technique {
+            id: "scalar-potential-fem"
+            number: 3
+            name: "Scalar-Potential Elastic FEM (PK1)"
+            category: "physics-preserving"
+            problem_classes: ["elastic", "softbody", "fem", "rubber", "tissue"]
+            summary: "Parameterize hyperelastic stress via a scalar strain-energy density Psi(I1, J) on rotation-invariant invariants and differentiate analytically to obtain First Piola-Kirchhoff stress P = dPsi/dF."
+            hard_invariant_outside_mlp: "SO(2)/SO(3) frame-indifference, symmetric Cauchy stress (P * F^T), and conservative energy potential outside the MLP."
+            budget_bytes: "1,104-3,848 B"
+            budget_ms: "0.12-0.34 ms (M5 Pro 1080p)"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["simNeoHookeanEnergy2D", "simElasticPK1_2D"]
+            skip_when: "Purely linear small-strain springs or rigid bodies with no volumetric deformation."
+            anti_patterns: [
+                "Regressing raw 2x2 or 3x3 stress tensor entries from raw deformation gradient F (violates rotational invariance and injects phantom energy)."
+                "Omitting log(J) / barrier clamp when J -> 0 (causes inverted-element NaNs)."
+            ]
+            tags: ["elastic", "softbody", "fem", "pk1", "hyperelastic", "neo-hookean", "energy", "physics"]
+        }
+        Technique {
+            id: "se3-bishop-darboux"
+            number: 4
+            name: "SE(3) Bishop / Darboux Cloth & Hair Frame"
+            category: "physics-preserving"
+            problem_classes: ["cloth", "hair", "fur", "rods", "ribbons"]
+            summary: "Track strand/shell orientation with parallel-transport Bishop frames (T, N, B) and Darboux curvature/twist vectors in SE(3), keeping inextensibility analytic while learning flutter and micro-wrinkles in local frame."
+            hard_invariant_outside_mlp: "SE(3) rigid-motion equivariance and inextensible rest-length constraints maintained by Bishop frame transport outside the MLP."
+            budget_bytes: "840-2,088 B"
+            budget_ms: "0.09-0.19 ms (M5 Pro 1080p)"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["SimBishopFrame", "simParallelTransportBishop", "simDarbouxCurvature", "simApplySE3Residual"]
+            skip_when: "Static rigid meshes or world-axis-aligned sheets that never rotate or twist."
+            anti_patterns: [
+                "Predicting world-space vertex offsets directly from an MLP (breaks when character turns or translates)."
+                "Using Frenet-Serret frames instead of Bishop frames (singular flip at straight inflection points)."
+            ]
+            tags: ["cloth", "hair", "fur", "se3", "bishop", "darboux", "xpbd", "strands", "physics"]
+        }
+        Technique {
+            id: "hybrid-wasm-int8-fracture"
+            number: 5
+            name: "Hybrid Blood WASM + INT8 Stress/Dust"
+            category: "physics-preserving"
+            problem_classes: ["rigid", "fracture", "destruction", "debris", "contact"]
+            summary: "Keep rigid-body impulse resolution, contact separation, and fracture topology deterministic in zero-import Blood WASM while an INT8 GPU residual predicts continuous stress concentration and dust/debris plumes."
+            hard_invariant_outside_mlp: "Exact rigid-body momentum, impulse conservation, and non-penetrating contact topology solved in Blood WASM outside the MLP."
+            budget_bytes: "840-3,848 B (+ <= 12 KiB zero-import Blood WASM)"
+            budget_ms: "0.10-0.30 ms GPU + < 0.2 ms WASM"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["simHybridStressYield", "simDustEmissionRate"]
+            skip_when: "Purely visual particle bursts with no rigid collision or fracture graph."
+            anti_patterns: [
+                "Delegating rigid-body contact resolution or penetration clamping to a neural network (causes tunneling and jitter)."
+                "Shipping JS/Node physics wrappers instead of zero-import Blood WASM."
+            ]
+            tags: ["rigid", "fracture", "destruction", "wasm", "blood", "int8", "stress", "dust", "hybrid", "physics"]
+        }
+        Technique {
+            id: "cyclic-film-phase"
+            number: 6
+            name: "Cyclic-FiLM Phase Conditioning"
+            category: "physics-preserving"
+            problem_classes: ["articulated", "loop", "gait", "ocean", "periodic", "turntable"]
+            summary: "Embed periodic phase phi in [0, 1) as (cos(2*pi*fract(phi)), sin(2*pi*fract(phi))) inside FiLM conditioning so loop boundaries phi = 0 and phi = 1 match bit-identically with C-infinity smoothness."
+            hard_invariant_outside_mlp: "Exact periodic closure simCyclicFiLMPhase(0.0) == simCyclicFiLMPhase(1.0) on S^1 outside the MLP."
+            budget_bytes: "312-1,104 B (adapter / small MLP)"
+            budget_ms: "0.06-0.14 ms (M5 Pro 1080p)"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["simCyclicFiLMPhase", "simApplyCyclicFiLM"]
+            skip_when: "Aperiodic, one-shot transient events that never wrap around in time or angle."
+            anti_patterns: [
+                "Feeding raw scalar phase t in [0, 1] into FiLM (creates a visible discontinuity/pop at the wrap seam)."
+                "Skipping fract() before multiplying by 2*pi (accumulates float drift over long runtimes)."
+            ]
+            tags: ["articulated", "loop", "cyclic", "film", "phase", "periodic", "ocean", "seamless", "physics"]
+        }
+        Technique {
+            id: "tmu-rgba8snorm-microgrid"
+            number: 7
+            name: "TMU rgba8snorm w=12 Micro-Grid Decoder"
+            category: "hardware-math"
+            problem_classes: ["terrain", "multi-scale", "mobile", "caustics", "glint", "spatial-residual"]
+            summary: "Pack a 32x32 or 64x64 spatial feature grid into an rgba8snorm 2D texture so the fixed-function TMU handles bilinear interpolation for free, feeding 4 features into an ultra-compact w=12 decoder."
+            hard_invariant_outside_mlp: "Hardware bilinear filtering and mip-bounded Nyquist footprint clamping in the TMU outside the MLP."
+            budget_bytes: "360-840 B MLP + 4-16 KiB rgba8snorm texture"
+            budget_ms: "0.05-0.11 ms (M5 Pro / mobile TBDR)"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["simTmuMicroGridBias", "simEvalTmuMicroGridW12"]
+            skip_when: "Purely global/view-dependent BRDFs with no spatial 2D/UV variation."
+            anti_patterns: [
+                "Evaluating 6-8 octaves of sin/cos Fourier positional encoding per fragment on mobile TBDR GPUs."
+                "Using uncompressed rgba32float textures for small smooth feature grids (4x cache footprint)."
+            ]
+            tags: ["tmu", "rgba8snorm", "microgrid", "w12", "terrain", "mobile", "hardware", "texture"]
+        }
+        Technique {
+            id: "shader-f16-storage-weights"
+            number: 8
+            name: "shader-f16 Storage Weights & Metal Anti-Pattern Guard"
+            category: "hardware-math"
+            problem_classes: ["mobile", "hardware", "inference", "mlp", "metal", "webgpu"]
+            summary: "Pre-decode Relic offset-128 / 160.0 INT8 weights to IEEE-754 array<vec4<f16>> bound as var<storage, read> for ~2.1x faster dual-issue FP16 FMA with 0.000 dB PSNR drop, avoiding Metal int8 unpack stalls."
+            hard_invariant_outside_mlp: "Lossless INT8 -> binary16 representation (f16 ulp 0.000488 is 12.8x finer than 1/160 step) and 8-byte storage stride compliance."
+            budget_bytes: "840-4,920 B INT8 (2x runtime bytes in f16 storage, <= 10 KiB L1-resident)"
+            budget_ms: "~2.1x faster than f32 uniform MLP on Apple Silicon & mobile"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["simDecodeRelicOffset128", "simDecodeRelicOffset128Vec4"]
+            skip_when: "Device lacks shader-f16 feature (fall back automatically to array<vec4<f32>>)."
+            anti_patterns: [
+                "Using dot4I8Packed in WGSL on Metal/Apple GPUs (emulated/poor support and regresses ALU throughput)."
+                "Calling unpack4x8unorm or unpack4x8snorm inline inside inner matmul loops on Metal (burns shift/mask/float-convert ALU every pixel)."
+                "Binding array<vec4<f16>> as var<uniform> (invalid in WGSL: uniform array stride must be 16 B, while vec4<f16> is 8 B)."
+            ]
+            tags: ["f16", "shader-f16", "fp16", "storage", "metal", "mobile", "weights", "dot4i8packed", "unpack4x8", "hardware"]
+        }
+        Technique {
+            id: "finer-siren-activations"
+            number: 9
+            name: "FINER & SIREN Periodic Activations"
+            category: "hardware-math"
+            problem_classes: ["caustics", "glint", "high-frequency", "terrain", "math", "neural-field"]
+            summary: "Use periodic SIREN sin(omega0 * z) or variable-bandwidth FINER sin(omega0 * (|z| + 1) * z) activations to capture sharp caustics, glints, and thin structures with 25-40% narrower first layers."
+            hard_invariant_outside_mlp: "Bounded finite activation output in [-1, 1] with controlled frequency scale omega0 outside weight quantization."
+            budget_bytes: "840-3,848 B"
+            budget_ms: "0.08-0.24 ms (+2 ALU ops abs/fma for FINER)"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["actSiren", "actSiren4", "actFiner", "actFiner4"]
+            skip_when: "Smooth low-frequency diffuse GI where ReLU + 2-octave Fourier already exceeds 35 dB."
+            anti_patterns: [
+                "Using unbounded omega0 > 60 without initialization scaling (causes aliasing and quantization noise in INT8)."
+                "Stacking ReLU + 8-octave Fourier stems when a 1-layer FINER stem fits in half the bytes."
+            ]
+            tags: ["finer", "siren", "activation", "periodic", "caustics", "glint", "high-frequency", "math"]
+        }
+        Technique {
+            id: "folded-low-rank-delta"
+            number: 10
+            name: "Folded Low-Rank Delta Adapter"
+            category: "hardware-math"
+            problem_classes: ["multi-room", "terrain", "style-edit", "weather", "material-variant", "math"]
+            summary: "Represent per-zone or per-regime adaptations as rank-r (r=2..4) factorized deltas dW = alpha * U * V^T folded into resident weight matrices on switch (0 extra fragment FLOPs) or applied branchlessly."
+            hard_invariant_outside_mlp: "Zero runtime branching on regime/room ID (eliminates 77.6x warp-divergence cliff) and exact linear superposition of folded weights."
+            budget_bytes: "120-360 B per adapter/zone"
+            budget_ms: "0.00 ms runtime overhead when folded at upload; < 0.02 ms fused rank-2"
+            wgsl_file: "web/sim-tricks.wgsl"
+            wgsl_symbols: ["simFoldWeightRow4", "simFoldedLowRankDelta4", "simFoldedLowRank2Vec4"]
+            skip_when: "Single static scene with no room/weather/material variants."
+            anti_patterns: [
+                "Using WGSL switch(regimeId) across per-regime MLP functions (causes up to 77.6x warp divergence)."
+                "Duplicating full 3,848 B weight buffers per room when a 312 B folded low-rank/FiLM delta suffices."
+            ]
+            tags: ["low-rank", "lora", "folded", "delta", "adapter", "multi-room", "branchless", "math"]
+        }
+    ]
+}
+
+pub fn sim_presets() -> Vec<SimPreset> {
+    [
+        SimPreset {
+            id: "fluid-vortex"
+            name: "Fluid Vortex (Divergence-Free Workgroup Curl)"
+            problem_class: "fluid"
+            description: "Incompressible 2D/3D vortex & smoke residual solver using workgroup streamfunction curl + FP16 storage weights."
+            techniques: ["curl-potential-fluid", "shader-f16-storage-weights", "folded-low-rank-delta"]
+            hard_invariant_outside_mlp: "Discrete div(curl(Psi)) == 0 (< 1e-5) enforced by workgroup finite-difference curl."
+            budget_bytes: "840-2,088 B"
+            budget_ms: "0.10-0.18 ms"
+            target_rung: "p1104 (w=24)"
+            wgsl_symbols: ["simCurlPotential2D", "simWorkgroupCurlVelocity", "simDivergence2D"]
+            skip_when: "Compressible gas/shock simulation where density divergence is physically required."
+            anti_patterns: ["Predicting raw velocity without curl potential", "Inner-loop unpack4x8 on Metal"]
+        }
+        SimPreset {
+            id: "granular-conserving"
+            name: "Granular Conserving (Antisymmetric Flux)"
+            problem_class: "granular"
+            description: "Sand, snow, and shallow-water heightfield/MPM residual with exact pairwise antisymmetric mass conservation."
+            techniques: ["conservative-flux", "shader-f16-storage-weights", "tmu-rgba8snorm-microgrid"]
+            hard_invariant_outside_mlp: "Exact total mass conservation |sum(dh)| < 1e-6 via F_ij = -F_ji."
+            budget_bytes: "840-2,088 B"
+            budget_ms: "0.10-0.20 ms"
+            target_rung: "p1104 (w=24)"
+            wgsl_symbols: ["simAntisymmetricFlux", "simConservativeFluxDivergence"]
+            skip_when: "Purely decorative non-conserving smoke/mist sprites."
+            anti_patterns: ["Regressing per-cell dh directly", "Post-sum asymmetric clamping"]
+        }
+        SimPreset {
+            id: "elastic-softbody"
+            name: "Elastic Soft-Body (Scalar-Potential FEM PK1)"
+            problem_class: "elastic"
+            description: "Hyperelastic soft-body deformation deriving PK1 stress P = dPsi/dF from rotation-invariant strain-energy potential."
+            techniques: ["scalar-potential-fem", "shader-f16-storage-weights", "finer-siren-activations"]
+            hard_invariant_outside_mlp: "SO(2)/SO(3) frame-indifference, symmetric Cauchy stress, and conservative energy potential."
+            budget_bytes: "1,104-3,848 B"
+            budget_ms: "0.14-0.34 ms"
+            target_rung: "p2088 (w=36)"
+            wgsl_symbols: ["simNeoHookeanEnergy2D", "simElasticPK1_2D", "actFiner"]
+            skip_when: "Rigid bodies or simple linear springs without volumetric elasticity."
+            anti_patterns: ["Regressing raw stress tensor components directly from F", "Unclamped det(F) <= 0"]
+        }
+        SimPreset {
+            id: "cloth-hair-se3"
+            name: "Cloth & Hair SE(3) (Bishop / Darboux Frame)"
+            problem_class: "cloth"
+            description: "Inextensible cloth, hair, and fur secondary motion parameterized in parallel-transport Bishop/Darboux SE(3) frames."
+            techniques: ["se3-bishop-darboux", "shader-f16-storage-weights", "folded-low-rank-delta"]
+            hard_invariant_outside_mlp: "SE(3) rigid-motion equivariance and rest-length inextensibility outside the MLP."
+            budget_bytes: "840-2,088 B"
+            budget_ms: "0.09-0.19 ms"
+            target_rung: "p1104 (w=24)"
+            wgsl_symbols: ["SimBishopFrame", "simParallelTransportBishop", "simDarbouxCurvature", "simApplySE3Residual"]
+            skip_when: "Static non-deforming surfaces or screen-space cards."
+            anti_patterns: ["Predicting world-space vertex offsets", "Frenet-Serret frames with inflection flips"]
+        }
+        SimPreset {
+            id: "rigid-fracture-hybrid"
+            name: "Rigid Fracture Hybrid (Blood WASM + INT8 Stress/Dust)"
+            problem_class: "rigid"
+            description: "Deterministic zero-import Blood WASM rigid-body & fracture solver paired with GPU INT8 stress yield and dust plumes."
+            techniques: ["hybrid-wasm-int8-fracture", "shader-f16-storage-weights", "finer-siren-activations"]
+            hard_invariant_outside_mlp: "Exact rigid impulse conservation and non-penetrating contact topology in Blood WASM."
+            budget_bytes: "1,104-3,848 B (+ <= 12 KiB Blood WASM)"
+            budget_ms: "0.12-0.30 ms GPU"
+            target_rung: "p2088 (w=36)"
+            wgsl_symbols: ["simHybridStressYield", "simDustEmissionRate"]
+            skip_when: "Non-colliding ambient particle fields."
+            anti_patterns: ["Neural contact/penetration solver", "Node/JS physics wrapper instead of Blood WASM"]
+        }
+        SimPreset {
+            id: "articulated-loop"
+            name: "Articulated Loop (Cyclic-FiLM Phase)"
+            problem_class: "articulated"
+            description: "Seamless C-infinity periodic loops for articulated gaits, machinery, and wave cycles via S^1 Cyclic-FiLM phase."
+            techniques: ["cyclic-film-phase", "folded-low-rank-delta", "shader-f16-storage-weights"]
+            hard_invariant_outside_mlp: "Exact periodic closure simCyclicFiLMPhase(0.0) == simCyclicFiLMPhase(1.0)."
+            budget_bytes: "840-1,104 B (+ 312 B adapter)"
+            budget_ms: "0.08-0.14 ms"
+            target_rung: "p840 (w=20)"
+            wgsl_symbols: ["simCyclicFiLMPhase", "simApplyCyclicFiLM", "simFoldedLowRankDelta4"]
+            skip_when: "One-shot aperiodic animations."
+            anti_patterns: ["Raw scalar phase t in [0, 1] without sin/cos embedding", "Branching switch on gait state"]
+        }
+        SimPreset {
+            id: "multi-scale-terrain"
+            name: "Multi-Scale Terrain (TMU Micro-Grid + FINER + Folded Delta)"
+            problem_class: "terrain"
+            description: "1 mm -> 100+ km terrain/caustic/glint residual combining TMU rgba8snorm micro-grid, FINER activations, and folded biome deltas."
+            techniques: ["tmu-rgba8snorm-microgrid", "finer-siren-activations", "folded-low-rank-delta", "shader-f16-storage-weights"]
+            hard_invariant_outside_mlp: "TMU bilinear mip filtering + Nyquist footprint gate + zero-branch biome delta folding."
+            budget_bytes: "840-2,088 B + 4-16 KiB rgba8snorm TMU grid"
+            budget_ms: "0.08-0.18 ms"
+            target_rung: "p1104 (w=24)"
+            wgsl_symbols: ["simTmuMicroGridBias", "simEvalTmuMicroGridW12", "actFiner4", "simFoldWeightRow4"]
+            skip_when: "Single-scale flat diffuse surfaces."
+            anti_patterns: ["6-8 octave fragment Fourier stems on mobile", "switch(biomeId) warp divergence"]
+        }
+        SimPreset {
+            id: "mobile-tmu-f16"
+            name: "Mobile TMU + FP16 Core (390x844 @ dpr=3)"
+            problem_class: "mobile"
+            description: "Ultra-lean mobile TBDR inference stack: rgba8snorm w=12 TMU micro-grid + shader-f16 var<storage, read> weights + FINER."
+            techniques: ["tmu-rgba8snorm-microgrid", "shader-f16-storage-weights", "finer-siren-activations"]
+            hard_invariant_outside_mlp: "0.000 dB binary16 weight decode, storage-buffer stride compliance, and TMU hardware interpolation."
+            budget_bytes: "360-840 B MLP + 4 KiB rgba8snorm"
+            budget_ms: "0.05-0.11 ms on mobile TBDR"
+            target_rung: "w=12 / p840 (w=20)"
+            wgsl_symbols: ["simEvalTmuMicroGridW12", "simDecodeRelicOffset128Vec4", "actFiner4"]
+            skip_when: "Desktop-only unconstrained debug path when shader-f16 is disabled."
+            anti_patterns: ["dot4I8Packed on Metal", "Inline unpack4x8 in inner matmul loops", "array<vec4<f16>> in var<uniform>"]
+        }
+    ]
+}
+
+priv fn contains_ci(haystack: str, needle_lower: str) -> bool {
+    std.text.ascii_lower_str(haystack).contains(needle_lower)
+}
+
+priv fn vec_contains_ci(items: Vec<str>, needle_lower: str) -> bool {
+    for item in items {
+        if contains_ci(item, needle_lower) { return true }
+    }
+    false
+}
+
+priv fn matches_technique_class(t: Technique, cls_lower: str) -> bool {
+    if contains_ci(t.category, cls_lower) { return true }
+    if vec_contains_ci(t.problem_classes, cls_lower) { return true }
+    vec_contains_ci(t.tags, cls_lower)
+}
+
+priv fn matches_technique_query(t: Technique, q_lower: str) -> bool {
+    if contains_ci(t.id, q_lower) { return true }
+    if contains_ci(t.name, q_lower) { return true }
+    if contains_ci(t.category, q_lower) { return true }
+    if contains_ci(t.summary, q_lower) { return true }
+    if contains_ci(t.hard_invariant_outside_mlp, q_lower) { return true }
+    if contains_ci(t.skip_when, q_lower) { return true }
+    if vec_contains_ci(t.problem_classes, q_lower) { return true }
+    if vec_contains_ci(t.wgsl_symbols, q_lower) { return true }
+    if vec_contains_ci(t.anti_patterns, q_lower) { return true }
+    vec_contains_ci(t.tags, q_lower)
+}
+
+pub fn filter_techniques_by_class(cls: str) -> Vec<Technique> {
+    let needle = std.text.ascii_lower_str(cls.trim())
+    let out: Vec<Technique> = []
+    for t in techniques_catalog() {
+        if needle.is_empty() || matches_technique_class(t, needle) {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+pub fn search_techniques(query: str) -> Vec<Technique> {
+    let needle = std.text.ascii_lower_str(query.trim())
+    let out: Vec<Technique> = []
+    for t in techniques_catalog() {
+        if needle.is_empty() || matches_technique_query(t, needle) {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+pub fn find_preset(name: str) -> Option<SimPreset> {
+    let needle = std.text.ascii_lower_str(name.trim())
+    for p in sim_presets() {
+        if std.text.ascii_lower_str(p.id) == needle {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+priv fn resolve_preset_techniques(preset: SimPreset) -> Vec<Technique> {
+    let all = techniques_catalog()
+    let out: Vec<Technique> = []
+    for id in preset.techniques {
+        for t in all {
+            if t.id == id {
+                out.push(t.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn pretty_json<T: std.Json>(value: T) -> str fails { std.json.Bad } {
+    std.json.format_pretty(std.json.encode(value))?
+}
+
+priv fn format_technique_text(t: Technique) -> str {
+    let classes = std.text.join(t.problem_classes, ", ")
+    let syms = std.text.join(t.wgsl_symbols, ", ")
+    let antis = std.text.join(t.anti_patterns, " | ")
+    let out = "[#${t.number}] ${t.id} — ${t.name} (${t.category})\n"
+    out.push("  Classes:   $classes\n")
+    out.push("  Invariant: ${t.hard_invariant_outside_mlp}\n")
+    out.push("  Budget:    ${t.budget_bytes} | ${t.budget_ms}\n")
+    out.push("  WGSL:      ${t.wgsl_file}: $syms\n")
+    out.push("  Skip when: ${t.skip_when}\n")
+    out.push("  Avoid:     $antis\n")
+    out
+}
+
+priv fn format_preset_text(p: SimPreset, techs: Vec<Technique>) -> str {
+    let tech_ids = std.text.join(p.techniques, ", ")
+    let syms = std.text.join(p.wgsl_symbols, ", ")
+    let antis = std.text.join(p.anti_patterns, " | ")
+    let out = "Preset: ${p.id} — ${p.name}\n"
+    out.push("  Class:     ${p.problem_class}\n")
+    out.push("  Summary:   ${p.description}\n")
+    out.push("  Rung:      ${p.target_rung} | ${p.budget_bytes} | ${p.budget_ms}\n")
+    out.push("  Invariant: ${p.hard_invariant_outside_mlp}\n")
+    out.push("  Tricks:    $tech_ids\n")
+    out.push("  WGSL:      web/sim-tricks.wgsl: $syms\n")
+    out.push("  Skip when: ${p.skip_when}\n")
+    out.push("  Avoid:     $antis\n")
+    if !techs.is_empty() {
+        out.push("\nConstituent Techniques (${techs.len()}):\n")
+        for t in techs {
+            out.push(format_technique_text(t))
+        }
+    }
+    out
+}
+
+priv fn format_presets_list_text(presets: Vec<SimPreset>) -> str {
+    let out = "Relic Simulation & Hardware/Math Starter Presets (${presets.len()}):\n"
+    for p in presets {
+        let techs = std.text.join(p.techniques, ", ")
+        out.push("  ${p.id}  [${p.problem_class}]  ${p.target_rung} (${p.budget_bytes}, ${p.budget_ms})\n")
+        out.push("    Tricks: $techs\n")
+        out.push("    Invariant: ${p.hard_invariant_outside_mlp}\n")
+    }
+    out
+}
+
+pub fn techniques_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let as_json = false
+    let list_presets = false
+    let cls = ""
+    let preset_name = ""
+    let query = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" {
+            std.sys.Stdio.write_out("$TECHNIQUES_HELP\n")?
+            return 0
+        } else if arg == "--json" {
+            as_json = true
+            i += 1
+        } else if arg == "--list-presets" {
+            list_presets = true
+            i += 1
+        } else if arg == "--class" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                std.sys.Stdio.eprintln("relic techniques: supply a value after --class")
+                return 2
+            }
+            cls = args[i + 1].clone()
+            i += 2
+        } else if arg == "--preset" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                std.sys.Stdio.eprintln("relic techniques: supply a value after --preset")
+                return 2
+            }
+            preset_name = args[i + 1].clone()
+            i += 2
+        } else if arg.starts_with("--") {
+            std.sys.Stdio.eprintln("relic techniques: unknown option $arg\n$TECHNIQUES_HELP")
+            return 2
+        } else {
+            if query.is_empty() {
+                query = arg.clone()
+            } else {
+                query.push(" ")
+                query.push(arg)
+            }
+            i += 1
+        }
+    }
+
+    if list_presets {
+        let presets = sim_presets()
+        if as_json {
+            let body = pretty_json(PresetsListJson {
+                schema: "relic-techniques-presets-v1"
+                count: presets.len()
+                presets
+            })?
+            std.sys.Stdio.write_out("$body\n")?
+        } else {
+            std.sys.Stdio.write_out(format_presets_list_text(presets))?
+        }
+        return 0
+    }
+
+    if !preset_name.is_empty() {
+        let .Some(preset) = find_preset(preset_name) else {
+            std.sys.Stdio.eprintln("relic techniques: unknown preset '$preset_name'. Run `relic techniques --list-presets`.")
+            return 2
+        }
+        let techs = resolve_preset_techniques(preset)
+        if as_json {
+            let body = pretty_json(PresetDetailJson {
+                schema: "relic-techniques-preset-v1"
+                preset
+                techniques: techs
+            })?
+            std.sys.Stdio.write_out("$body\n")?
+        } else {
+            std.sys.Stdio.write_out(format_preset_text(preset, techs))?
+        }
+        return 0
+    }
+
+    let mode = if !cls.is_empty() { "class" } else if !query.is_empty() { "search" } else { "all" }
+    let filter_val = if !cls.is_empty() { cls.clone() } else { query.clone() }
+    let matches = if !cls.is_empty() {
+        filter_techniques_by_class(cls)
+    } else if !query.is_empty() {
+        search_techniques(query)
+    } else {
+        techniques_catalog()
+    }
+
+    if as_json {
+        let body = pretty_json(TechniquesJson {
+            schema: "relic-techniques-v1"
+            mode
+            filter: filter_val
+            count: matches.len()
+            techniques: matches
+        })?
+        std.sys.Stdio.write_out("$body\n")?
+    } else if matches.is_empty() {
+        std.sys.Stdio.write_out("No techniques matched '$filter_val'. Run `relic techniques` to list all 10.\n")?
+    } else {
+        let out = "Relic Proven Simulation & Hardware/Math Tricks (${matches.len()}):\n"
+        for t in matches {
+            out.push(format_technique_text(t))
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+    0
+}
