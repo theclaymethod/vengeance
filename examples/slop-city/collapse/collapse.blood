@@ -22,17 +22,18 @@ fn hash_signed(n: u32) -> f32 {
     hash01(n) * 2.0 - 1.0
 }
 
-// Fast polynomial sin/cos for angle in [0, 2*pi) (no libm imports)
+// Fast polynomial sin/cos for x in [-pi, 2.5*pi] (folded to [-pi/2, pi/2], no libm imports)
 fn sin_approx(x: f32) -> f32 {
     let pi: f32 = 3.14159265
-    let b = if x > pi { x - 6.28318530 } else { x }
-    let b2 = b * b
-    b * (1.0 - b2 * (0.16666667 - b2 * 0.00833333))
+    let a = if x > pi { x - 6.28318530 } else { x }
+    if a > 1.57079633 { a = pi - a }
+    if a < -1.57079633 { a = -pi - a }
+    let a2 = a * a
+    a * (1.0 - a2 * (0.16666667 - a2 * 0.00833333))
 }
 
 fn cos_approx(x: f32) -> f32 {
-    let y = x + 1.57079633
-    sin_approx(if y > 6.28318530 { y - 6.28318530 } else { y })
+    sin_approx(x + 1.57079633)
 }
 
 fn integrate3(mut buf: [f32], pos: u64, vel: u64, h: f32) {
@@ -43,12 +44,14 @@ fn damp3(mut buf: [f32], o: u64, s: f32) {
     for k in 0..3 { buf[o + k] *= s }
 }
 
-fn relax_pair(mut buf: [f32], a: u64, b: u64, max_diff: f32) {
+// Antisymmetric face-flux transport between adjacent cells (strictly conservative: F_{i+1/2} = -F_{i+1/2})
+fn flux_face(mut buf: [f32], a: u64, b: u64, max_diff: f32) {
     let diff = buf[a] - buf[b]
-    if diff > max_diff {
-        let flow = (diff - max_diff) * 0.22
-        buf[a] -= flow
-        buf[b] += flow
+    let excess = absf(diff) - max_diff
+    if excess > 0.0 {
+        let flux = if diff > 0.0 { excess * 0.24 } else { -excess * 0.24 }
+        buf[a] -= flux
+        buf[b] += flux
     }
 }
 
@@ -67,12 +70,13 @@ fn talus_sample(buf: [f32], ox: f32, oz: f32, span_x: f32, span_z: f32, wx: f32,
 fn talus_deposit(mut buf: [f32], ox: f32, oz: f32, span_x: f32, span_z: f32, wx: f32, wz: f32, amount: f32) {
     let idx = talus_cell(ox, oz, span_x, span_z, wx, wz)
     if idx == 0 { return }
-    buf[idx] = minf(12.5, buf[idx] + amount * 0.44)
     let side = amount * 0.14
-    buf[idx - 1] = minf(12.5, buf[idx - 1] + side)
-    buf[idx + 1] = minf(12.5, buf[idx + 1] + side)
-    buf[idx - 32] = minf(12.5, buf[idx - 32] + side)
-    buf[idx + 32] = minf(12.5, buf[idx + 32] + side)
+    buf[idx] += amount * 0.44
+    buf[idx - 1] += side
+    buf[idx + 1] += side
+    buf[idx - 32] += side
+    buf[idx + 32] += side
+    buf[24] += amount
 }
 
 fn spawn_floor_debris(mut buf: [f32], floor_idx: u64, fx: f32, fy: f32, fz: f32, hw: f32, hd: f32, tilt_x: f32, tilt_z: f32, seed: u32) {
@@ -204,7 +208,7 @@ pub fn step_collapse(mut buf: [f32], dt: f32) -> i32 {
     let d = buf[5]
     let floors = clampf(buf[6], 1.0, 16.0).to_u64()
     let story_h = h / (floors.to_f32())
-    let slab_thick: f32 = 0.62
+    let half_t: f32 = 0.42
     let tx = buf[16]
     let tz = buf[17]
     let seed = buf[21].to_u32()
@@ -233,7 +237,7 @@ pub fn step_collapse(mut buf: [f32], dt: f32) -> i32 {
             buf[20] += (tz * target_tilt - buf[20]) * minf(1.0, 2.2 * h_step)
         }
 
-        // 1) Shear-frame + plastic-hinge floor slab solver
+        // 1) Shear-frame + plastic-hinge floor slab solver with 4-corner rigid impulse resolution
         let pancaked: u64 = 0
         for i in 0..floors {
             let o = 32 + i * 16
@@ -252,11 +256,10 @@ pub fn step_collapse(mut buf: [f32], dt: f32) -> i32 {
                 buf[o + 13] = minf(1.0, buf[o + 13] + h_step * (2.4 + 0.35 * fi))
             }
 
-            // Check support from story below
             let floor_below_y = if i == 0 {
                 base_y + talus_sample(buf, ox, oz, span_x, span_z, buf[o + 0], buf[o + 2]) * 0.45
             } else {
-                buf[32 + (i - 1) * 16 + 1] + slab_thick
+                buf[32 + (i - 1) * 16 + 1] + half_t * 2.0
             }
 
             let stress = buf[o + 13]
@@ -281,7 +284,6 @@ pub fn step_collapse(mut buf: [f32], dt: f32) -> i32 {
                     0.0
                 }
                 buf[o + 4] -= (g - col_resist) * h_step
-                // Lateral eccentric drift during buckling
                 let tilt_mag = absf(buf[o + 6]) + absf(buf[o + 8])
                 buf[o + 3] += tx * tilt_mag * 5.2 * h_step
                 buf[o + 5] += tz * tilt_mag * 5.2 * h_step
@@ -292,43 +294,129 @@ pub fn step_collapse(mut buf: [f32], dt: f32) -> i32 {
                 buf[o + 7] += buf[o + 10] * h_step
                 buf[o + 8] = clampf(buf[o + 8] + buf[o + 11] * h_step, -0.78, 0.78)
 
-                // Progressive pancake impact check
-                if buf[o + 1] <= floor_below_y {
-                    let impact_v = -buf[o + 4]
-                    buf[o + 1] = floor_below_y
-                    if impact_v > 2.4 {
-                        // Inelastic pancake impulse + dust surge & rubble deposition
-                        buf[o + 4] = impact_v * 0.06
-                        buf[o + 3] *= 0.42
-                        buf[o + 5] *= 0.42
-                        buf[o + 9] *= 0.35
-                        buf[o + 11] *= 0.35
+                // Precompute lower slab top plane (when i > 0; slab yaw ry == 0)
+                let bx: f32 = 0.0
+                let bz: f32 = 0.0
+                let b_hw: f32 = 0.0
+                let b_hd: f32 = 0.0
+                let top_cx: f32 = 0.0
+                let top_cy: f32 = base_y
+                let top_cz: f32 = 0.0
+                let bnx: f32 = 0.0
+                let bny: f32 = 1.0
+                let bnz: f32 = 0.0
+                if i > 0 {
+                    let b = 32 + (i - 1) * 16
+                    bx = buf[b + 0]
+                    bz = buf[b + 2]
+                    b_hw = buf[b + 14]
+                    b_hd = buf[b + 15]
+                    let cbx = cos_approx(buf[b + 6])
+                    let sbx = sin_approx(buf[b + 6])
+                    let cbz = cos_approx(buf[b + 8])
+                    let sbz = sin_approx(buf[b + 8])
+                    bnx = -cbx * sbz
+                    bny = maxf(0.25, cbx * cbz)
+                    bnz = sbx
+                    top_cx = bx + bnx * half_t
+                    top_cy = buf[b + 1] + bny * half_t
+                    top_cz = bz + bnz * half_t
+                }
+
+                // 4-corner rigid impulse + angular toppling torque resolution
+                let crx = cos_approx(buf[o + 6])
+                let srx = sin_approx(buf[o + 6])
+                let crz = cos_approx(buf[o + 8])
+                let srz = sin_approx(buf[o + 8])
+                let hw = buf[o + 14]
+                let hd = buf[o + 15]
+                let ix = (hd * hd + half_t * half_t) * 0.3333333
+                let iz = (hw * hw + half_t * half_t) * 0.3333333
+                let px = buf[o + 0]
+                let py = buf[o + 1]
+                let pz = buf[o + 2]
+                let vx = buf[o + 3]
+                let vy = buf[o + 4]
+                let vz = buf[o + 5]
+                let ox_v = buf[o + 9]
+                let oz_v = buf[o + 11]
+
+                let max_pen: f32 = 0.0
+                let max_impact_v: f32 = 0.0
+                let hit_any: bool = false
+                for c in 0..4 {
+                    let lx = if (c & 1) == 0 { -hw } else { hw }
+                    let lz = if c < 2 { -hd } else { hd }
+                    let p1y = -half_t * crx - lz * srx
+                    let rz_w = -half_t * srx + lz * crx
+                    let rx_w = lx * crz - p1y * srz
+                    let ry_w = lx * srz + p1y * crz
+                    let wx = px + rx_w
+                    let wy = py + ry_w
+                    let wz = pz + rz_w
+
+                    let g_y = base_y + talus_sample(buf, ox, oz, span_x, span_z, wx, wz) * 0.45
+                    let surf_y = if i > 0 && absf(wx - bx) <= b_hw * 1.15 && absf(wz - bz) <= b_hd * 1.15 {
+                        maxf(g_y, top_cy - (bnx * (wx - top_cx) + bnz * (wz - top_cz)) / bny)
+                    } else {
+                        g_y
+                    }
+
+                    let pen = surf_y - wy
+                    if pen > 0.0 {
+                        hit_any = true
+                        if pen > max_pen { max_pen = pen }
+                        let v_cy = vy + oz_v * rx_w - ox_v * rz_w
+                        if v_cy < 0.0 {
+                            if -v_cy > max_impact_v { max_impact_v = -v_cy }
+                            let k_n = 1.0 + (rz_w * rz_w) / ix + (rx_w * rx_w) / iz
+                            let rest: f32 = if -v_cy > 2.4 { 0.06 } else { 0.0 }
+                            let jn = -(1.0 + rest) * v_cy / k_n
+                            vy += jn
+                            ox_v = clampf(ox_v - (rz_w * jn) / ix, -5.5, 5.5)
+                            oz_v = clampf(oz_v + (rx_w * jn) / iz, -5.5, 5.5)
+                            let fric = maxf(0.45, 1.0 - 0.12 * jn)
+                            vx *= fric
+                            vz *= fric
+                        }
+                    }
+                }
+
+                // Exact positional projection guarantees 0.000 m slab-corner clipping
+                if max_pen > 0.0 { py += max_pen }
+
+                if hit_any {
+                    if max_impact_v > 2.4 {
                         buf[13] += 1.0
-                        buf[12] = minf(1.0, buf[12] + clampf(impact_v * 0.06, 0.12, 0.45))
-                        // Drive pyroclastic base-surge outward & upward
-                        buf[9] = minf(56.0, buf[9] + 2.4 + impact_v * 0.22)
-                        buf[10] = minf(h * 1.15, buf[10] + 2.1 + impact_v * 0.18)
+                        buf[12] = minf(1.0, buf[12] + clampf(max_impact_v * 0.06, 0.12, 0.45))
+                        buf[9] = minf(56.0, buf[9] + 2.4 + max_impact_v * 0.22)
+                        buf[10] = minf(h * 1.15, buf[10] + 2.1 + max_impact_v * 0.18)
                         buf[11] = minf(1.0, buf[11] + 0.16)
-                        // Deposit concrete rubble into 32x32 talus heightmap
-                        talus_deposit(mut buf, ox, oz, span_x, span_z, buf[o + 0], buf[o + 2], 1.65 + impact_v * 0.09)
-                        talus_deposit(mut buf, ox, oz, span_x, span_z, buf[o + 0] + tx * buf[o + 14] * 0.65, buf[o + 2] + tz * buf[o + 15] * 0.65, 1.15)
-                        // Propagate overload downward if story below hasn't yielded yet
+                        talus_deposit(mut buf, ox, oz, span_x, span_z, px, pz, 1.65 + max_impact_v * 0.09)
+                        talus_deposit(mut buf, ox, oz, span_x, span_z, px + tx * hw * 0.65, pz + tz * hd * 0.65, 1.15)
                         if i > 0 {
-                            let below = 32 + (i - 1) * 16
-                            buf[below + 13] = 1.0
+                            buf[32 + (i - 1) * 16 + 13] = 1.0
                         }
                     } else {
-                        buf[o + 4] = 0.0
-                        buf[o + 3] *= 0.82
-                        buf[o + 5] *= 0.82
-                        buf[o + 9] *= 0.75
-                        buf[o + 11] *= 0.75
-                        if absf(buf[o + 3]) + absf(buf[o + 5]) < 0.85 && (i == 0 || buf[32 + (i - 1) * 16 + 12] >= 2.0) {
+                        vx *= 0.88
+                        vz *= 0.88
+                        ox_v *= 0.84
+                        oz_v *= 0.84
+                        if absf(vx) + absf(vy) + absf(vz) < 0.75 && absf(ox_v) + absf(oz_v) < 0.25 && (i == 0 || buf[32 + (i - 1) * 16 + 12] >= 2.0) {
+                            vy = 0.0
+                            ox_v = 0.0
+                            oz_v = 0.0
                             buf[o + 12] = 2.5
                             pancaked += 1
                         }
                     }
                 }
+                buf[o + 1] = py
+                buf[o + 3] = vx
+                buf[o + 4] = vy
+                buf[o + 5] = vz
+                buf[o + 9] = ox_v
+                buf[o + 11] = oz_v
             }
         }
 
@@ -408,20 +496,20 @@ pub fn step_collapse(mut buf: [f32], dt: f32) -> i32 {
         buf[8] = if pancaked >= floors { 3.0 } else { 2.0 }
     }
 
-    // 4) Angle-of-repose relaxation on the 32x32 rubble talus heightmap (1 pass per frame)
-    let cell_size = (span_x + span_z) / 62.0
-    let max_diff = cell_size * 0.6745
+    // 4) Strictly conservative antisymmetric face-flux transport on 32x32 talus heightmap
+    // F_{i+1/2} = -F_{i+1/2}, dh = -div(F), 34 deg angle of repose (tan 34 deg = 0.6745085), zero-flux boundaries
+    let max_diff_x = (span_x / 31.0) * 0.6745085
+    let max_diff_z = (span_z / 31.0) * 0.6745085
     let max_h: f32 = 0.0
-    for gz in 1..31 {
-        for gx in 1..31 {
-            let idx = 3744 + gz * 32 + gx
-            let hc = buf[idx]
-            if hc > max_h { max_h = hc }
-            if hc < 0.05 { continue }
-            relax_pair(mut buf, idx, idx - 1, max_diff)
-            relax_pair(mut buf, idx, idx + 1, max_diff)
-            relax_pair(mut buf, idx, idx - 32, max_diff)
-            relax_pair(mut buf, idx, idx + 32, max_diff)
+    for _pass in 0..2 {
+        for gz in 0..32 {
+            let row = 3744 + gz * 32
+            for gx in 0..32 {
+                let idx = row + gx
+                if gx < 31 { flux_face(mut buf, idx, idx + 1, max_diff_x) }
+                if gz < 31 { flux_face(mut buf, idx, idx + 32, max_diff_z) }
+                if _pass == 1 && buf[idx] > max_h { max_h = buf[idx] }
+            }
         }
     }
     buf[23] = max_h
