@@ -2,17 +2,19 @@
 // Concatenated after dune.wgsl (which provides @group(0) @binding(0) DUNE_W and eval_dune_field).
 
 struct Params {
-  cam_pos:    vec4f, // xyz = camera world pos, w = time (s)
-  cam_right:  vec4f, // xyz = right, w = tan_half_fov * aspect
-  cam_up:     vec4f, // xyz = up, w = tan_half_fov
-  cam_fwd:    vec4f, // xyz = forward, w = aspect
-  sun_dir:    vec4f, // xyz = normalized sun direction, w = wind_phase
-  view_proj:  mat4x4f,
+  cam_pos:      vec4f, // xyz = camera world pos, w = time (s)
+  cam_right:    vec4f, // xyz = right, w = tan_half_fov * aspect
+  cam_up:       vec4f, // xyz = up, w = tan_half_fov
+  cam_fwd:      vec4f, // xyz = forward, w = aspect
+  sun_dir:      vec4f, // xyz = normalized sun direction, w = wind_phase
+  view_proj:    mat4x4f,
   // Up to 3 active footsteps/avalanches: (z_center, tau_age, strength, heal_factor)
-  steps:      array<vec4f, 3>,
-  extents:    vec4f, // x = grid_half_x (28.0), y = grid_half_z (28.0), z = dpr, w = dt_sim
-  chladni:    vec4f, // x = m, y = n, z = sign_mn, w = quake_amp (0..1)
-  quake_fx:   vec4f, // x = shock_radius, y = shock_amp, z = mode_shock, w = sim_reset
+  steps:        array<vec4f, 3>,
+  extents:      vec4f, // x = grid_half_x (28.0), y = grid_half_z (28.0), z = dpr, w = dt_sim
+  chladni:      vec4f, // x = m, y = n, z = sign_mn, w = quake_amp (0..1)
+  quake_fx:     vec4f, // x = shock_radius, y = shock_amp, z = mode_shock, w = sim_reset
+  scale_fx:     vec4f, // x = fly (0..1), y = cam_alt (m), z = regional_scale (m), w = mode_blend (0..1)
+  chladni_prev: vec4f, // x = prev_m, y = prev_n, z = prev_sign, w = regional_shock_radius (m)
 }
 
 struct Grain {
@@ -86,35 +88,44 @@ fn field_uv_to_world(uv: vec2f) -> vec2f {
   );
 }
 
-// Smoothly stretch outer 6% of the 256x256 mesh out to [-140, 140]m desert apron
-fn grid_uv_to_world_apron(grid_uv: vec2f) -> vec2f {
-  let s = grid_uv * 2.0 - 1.0;
-  let inner = 0.88;
-  let ax = abs(s.x);
-  let az = abs(s.y);
-  let ex = max(ax - inner, 0.0) / (1.0 - inner);
-  let ez = max(az - inner, 0.0) / (1.0 - inner);
-  let wx = sign(s.x) * (min(ax, inner) / inner * P.extents.x + ex * ex * 112.0);
-  let wz = sign(s.y) * (min(az, inner) / inner * P.extents.y + ez * ez * 112.0);
-  return vec2f(wx, wz);
+// Radial logarithmic horizon-spanning terrain mesh:
+// 0 .. 16,146 m (16+ km radius, 32+ km diameter) with dense 0.2m close-up resolution and zero square corners.
+// At high altitude, smoothly recenters ahead of the camera so foreground megadunes stay ultra-dense!
+fn grid_uv_to_world_radial(grid_uv: vec2f) -> vec2f {
+  let theta = grid_uv.x * 6.28318530718;
+  let v = grid_uv.y;
+  let fly = P.scale_fx.x;
+  let reg_t = smoothstep(0.35, 0.85, fly);
+
+  // Close-up: dense around 0..35m (hero dune); Aerial: dense around 0..4,500m (foreground megadunes)
+  let r_close = 2.2 * (exp(8.9 * v) - 1.0) + 18.0 * v;
+  let r_aerial = 18.0 * (exp(6.82 * v) - 1.0) + 420.0 * v;
+  let r = mix(r_close, r_aerial, reg_t);
+
+  // Center at origin up close; smoothly shift to camera foreground focus at kilometer altitude
+  let fwd_xz = normalize(vec2f(P.cam_fwd.x, P.cam_fwd.z) + vec2f(1e-5, 0.0));
+  let aerial_center = vec2f(P.cam_pos.x, P.cam_pos.z) + fwd_xz * 1400.0;
+  let center = mix(vec2f(0.0), aerial_center, reg_t);
+  return center + vec2f(cos(theta) * r, sin(theta) * r);
 }
 
 // ---------------------------------------------------------------------------
-// 2D Chladni Standing-Wave Eigenmode Field
+// 2D Chladni Standing-Wave Eigenmode Field (Meso & Kilometer Regional Scales)
 // Z(x, z) = cos(m * pi * u) * cos(n * pi * v) + sign * cos(n * pi * u) * cos(m * pi * v)
 // ---------------------------------------------------------------------------
+fn eval_chladni_mode(uv: vec2f, mode: vec3f) -> f32 {
+  return cos(mode.x * PI * uv.x) * cos(mode.y * PI * uv.y)
+       + mode.z * cos(mode.y * PI * uv.x) * cos(mode.x * PI * uv.y);
+}
+
 fn chladni_z(xz: vec2f) -> f32 {
   let uv = xz / PLATE_HALF;
-  let m = P.chladni.x;
-  let n = P.chladni.y;
-  let s = P.chladni.z;
-  return cos(m * PI * uv.x) * cos(n * PI * uv.y)
-       + s * cos(n * PI * uv.x) * cos(m * PI * uv.y);
+  return eval_chladni_mode(uv, P.chladni.xyz);
 }
 
 fn chladni_plate_mask(xz: vec2f) -> f32 {
-  let a = max(abs(xz.x), abs(xz.y)) / PLATE_HALF;
-  return 1.0 - smoothstep(0.84, 1.04, a);
+  let r = length(xz) / PLATE_HALF;
+  return 1.0 - smoothstep(0.72, 0.98, r);
 }
 
 // Smooth, crisp nodal attraction potential: minimum along Z = 0, clean slope into ridges
@@ -132,6 +143,23 @@ fn chladni_grad_potential(xz: vec2f) -> vec2f {
   let pz1 = chladni_potential(xz + vec2f(0.0, e));
   let pz0 = chladni_potential(xz - vec2f(0.0, e));
   return vec2f(px1 - px0, pz1 - pz0) / (2.0 * e);
+}
+
+fn regional_chladni_z(xz: vec2f) -> f32 {
+  let uv = xz / max(P.scale_fx.z, 100.0);
+  // Gentle large-scale Sahara wind-drift warp so kilometer megadunes feel organically sculpted
+  let warp = vec2f(
+    sin(uv.y * 1.15 + 0.4) * 0.045 + cos(uv.x * 0.65 - uv.y * 0.75) * 0.022,
+    cos(uv.x * 1.05 - 0.3) * 0.045 + sin(uv.x * 0.75 + uv.y * 0.60) * 0.022,
+  );
+  let p = uv + warp;
+  let z_cur = eval_chladni_mode(p, P.chladni.xyz);
+  let mb = P.scale_fx.w;
+  if (mb < 0.999) {
+    let z_prev = eval_chladni_mode(p, P.chladni_prev.xyz);
+    return mix(z_prev, z_cur, mb);
+  }
+  return z_cur;
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +343,64 @@ fn step_chladni(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 // ---------------------------------------------------------------------------
+// Regional Multi-Kilometer Sahara Dune Sea & Chladni Megadune Standing Waves
+// ---------------------------------------------------------------------------
+fn sahara_sea_height(xz: vec2f) -> f32 {
+  let p = xz * 0.0014;
+  let w1 = sin(p.x * 2.1 + p.y * 1.3 + sin(p.y * 1.7) * 0.8);
+  let w2 = sin(p.x * 4.3 - p.y * 2.6 + cos(p.x * 1.9) * 0.7);
+  let r1 = 1.0 - sqrt(w1 * w1 + 0.04);
+  let r2 = 1.0 - sqrt(w2 * w2 + 0.06);
+  let undul = (fbm2(p * 1.6 + vec2f(3.1, 7.4)) - 0.5) * 28.0;
+  return r1 * 42.0 + r2 * 18.0 + undul - 16.0;
+}
+
+// Returns vec2f(height_m, nodal_crest_factor)
+fn regional_chladni_megadunes(xz: vec2f) -> vec2f {
+  let z = regional_chladni_z(xz);
+  // Smooth C-infinity crest shaping (zero sawtooth kinks!) with windward/leeward slip-face asymmetry
+  let asym = 1.0 + 0.26 * (z / sqrt(z * z + 0.06));
+  let az = sqrt(z * z + 0.016) * asym;
+
+  // Sculpted Chladni nodal megadune ridges (smooth razor crest along Z = 0)
+  let ridge_sharp = exp(-az * 2.10);
+  let ridge_broad = 1.0 - clamp(sqrt(az * az + 0.03) * 0.72, 0.0, 1.0);
+  let primary_h = ridge_sharp * 82.0 + ridge_broad * 48.0;
+
+  // Secondary wind-carved Sahara crest ribs along megadune flanks (smooth C-infinity)
+  let p_sec = xz * 0.0034;
+  let sec_wave = sin(p_sec.x * 2.6 + p_sec.y * 1.8 + z * 2.0 + sin(p_sec.y * 1.4) * 0.85);
+  let sec_ridge = (1.0 - sqrt(sec_wave * sec_wave + 0.09)) * 12.0 * (0.30 + 0.70 * ridge_broad);
+
+  // Broad regional basin undulation
+  let macro_undul = sin(xz.x * 0.00050 + 0.6) * cos(xz.y * 0.00045 - 0.3) * 20.0;
+
+  // Kilometer-scale expanding seismic shockwave ring
+  let r = length(xz);
+  let reg_shock_r = P.chladni_prev.w;
+  var shock_h = 0.0;
+  if (P.quake_fx.y > 0.01 && reg_shock_r > 1.0) {
+    let dr = r - reg_shock_r;
+    shock_h = P.quake_fx.y * exp(-(dr * dr) / (280.0 * 280.0)) * sin(dr * 0.025) * 18.0;
+  }
+
+  let h = primary_h + sec_ridge + macro_undul + shock_h - 34.0;
+  let nodal_crest = clamp(exp(-az * az * 6.5), 0.0, 1.0);
+  return vec2f(h, nodal_crest);
+}
+
+fn regional_eval(xz: vec2f) -> vec2f {
+  let quake = P.chladni.w;
+  let h_sea = sahara_sea_height(xz);
+  if (quake < 0.005) {
+    return vec2f(h_sea, 0.0);
+  }
+  let rc = regional_chladni_megadunes(xz);
+  let q = smoothstep(0.0, 1.0, quake);
+  return vec2f(mix(h_sea, rc.x, q), rc.y * q);
+}
+
+// ---------------------------------------------------------------------------
 // Heightfield Query Helpers (Shared by Mesh, Shadows, Grains & Spray)
 // ---------------------------------------------------------------------------
 fn sample_chladni_field(xz: vec2f) -> vec4f {
@@ -327,38 +413,52 @@ fn sample_chladni_field(xz: vec2f) -> vec4f {
   return textureSampleLevel(chladni_in, field_smp, clamp(uv, vec2f(0.002), vec2f(0.998)), 0.0);
 }
 
-// Fast height query for shadow raymarching & grain collisions
+// Fast multi-scale height query for mesh, shadow raymarching & grain collisions
 fn total_height_fast(xz: vec2f) -> f32 {
-  let uv = world_to_field_uv(xz);
-  let edge_fade = (1.0 - smoothstep(0.88, 1.0, abs(xz.x) / P.extents.x))
-                * (1.0 - smoothstep(0.88, 1.0, abs(xz.y) / P.extents.y));
+  let r = length(xz);
+  let fly = P.scale_fx.x;
 
-  let h_base = base_dune_height(xz);
-  var h_terrain = h_base;
-  if (edge_fade > 0.001) {
+  let reg_spatial = smoothstep(24.0, 155.0, r);
+  let reg_alt = smoothstep(0.36, 0.84, fly);
+  let reg_w = max(reg_spatial, reg_alt);
+
+  var h_regional = 0.0;
+  if (reg_w > 0.001) {
+    h_regional = regional_eval(xz).x;
+  }
+
+  let meso_w = (1.0 - smoothstep(18.0, 32.0, r)) * (1.0 - reg_alt);
+  var h_meso = -2.5;
+  if (meso_w > 0.001) {
+    let h_base = base_dune_height(xz);
+    let uv = world_to_field_uv(xz);
     let ch = textureSampleLevel(chladni_in, field_smp, clamp(uv, vec2f(0.002), vec2f(0.998)), 0.0);
-    h_terrain = mix(h_base, H_FLOOR + ch.x, edge_fade);
+    let edge_fade = 1.0 - smoothstep(19.0, 27.5, r);
+    h_meso = mix(h_base, H_FLOOR + ch.x, edge_fade);
 
     let aval_weight = (1.0 - smoothstep(0.15, 0.55, P.chladni.w)) * edge_fade;
     if (aval_weight > 0.001) {
       let fld = textureSampleLevel(field_tex, field_smp, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0);
-      h_terrain += (fld.x + fld.y) * aval_weight;
+      h_meso += (fld.x + fld.y) * aval_weight;
     }
+  } else if (reg_w < 0.999) {
+    h_meso = base_dune_height(xz);
   }
-  return h_terrain;
+
+  return mix(h_meso, h_regional, reg_w);
 }
 
 fn total_height_at(xz: vec2f) -> f32 {
   var h = total_height_fast(xz);
   let quake = P.chladni.w;
-  if (quake > 0.01 || P.quake_fx.y > 0.01) {
+  let fly = P.scale_fx.x;
+  if ((quake > 0.01 || P.quake_fx.y > 0.01) && fly < 0.75) {
     let r_c = length(xz);
-    let edge_fade = (1.0 - smoothstep(0.88, 1.0, abs(xz.x) / P.extents.x))
-                  * (1.0 - smoothstep(0.88, 1.0, abs(xz.y) / P.extents.y));
+    let edge_fade = (1.0 - smoothstep(19.0, 27.5, r_c)) * (1.0 - smoothstep(0.35, 0.75, fly));
     let shock_ring = P.quake_fx.y * exp(-pow((r_c - P.quake_fx.x) / 3.0, 2.0))
                    * sin((r_c - P.quake_fx.x) * 2.2) * 0.20 * edge_fade;
     let z_val = chladni_z(xz);
-    let vib_ripple = sin(P.cam_pos.w * 32.0 + r_c * 3.0) * z_val * quake * 0.025 * chladni_plate_mask(xz);
+    let vib_ripple = sin(P.cam_pos.w * 32.0 + r_c * 3.0) * z_val * quake * 0.025 * chladni_plate_mask(xz) * edge_fade;
     h += shock_ring + vib_ripple;
   }
   return h;
@@ -540,21 +640,23 @@ fn eval_sky(rd: vec3f) -> vec3f {
   let y = max(rd.y, 0.0);
   let sun_cos = max(dot(rd, sun), 0.0);
 
-  let zenith = vec3f(0.025, 0.065, 0.24);
-  let mid_sky = vec3f(0.14, 0.22, 0.48);
-  let horizon = vec3f(1.02, 0.56, 0.26);
+  // Rayleigh deep twilight-indigo zenith -> warm dusty cobalt -> golden-amber Sahara horizon
+  let zenith = vec3f(0.022, 0.062, 0.24);
+  let mid_sky = vec3f(0.14, 0.21, 0.45);
+  let horizon = vec3f(1.04, 0.56, 0.26);
+  let dust_belt = vec3f(0.76, 0.42, 0.24);
 
-  var col = mix(horizon, mid_sky, smoothstep(0.0, 0.20, y));
-  col = mix(col, zenith, smoothstep(0.12, 0.55, y));
+  var col = mix(horizon, mid_sky, smoothstep(0.0, 0.14, y));
+  col = mix(col, zenith, smoothstep(0.09, 0.46, y));
 
-  let mie = pow(sun_cos, 5.0) * vec3f(1.05, 0.52, 0.20) * 0.48
-          + pow(sun_cos, 36.0) * vec3f(1.5, 0.84, 0.40) * 0.72
-          + smoothstep(0.9980, 0.9994, sun_cos) * vec3f(4.5, 3.2, 1.8);
-  col += mie;
+  // Continuous Mie desert dust forward-scattering glow (zero discontinuity across rd.y = 0)
+  let mie = pow(sun_cos, 4.0) * vec3f(1.05, 0.52, 0.22) * 0.42
+          + pow(sun_cos, 32.0) * vec3f(1.50, 0.84, 0.40) * 0.62
+          + smoothstep(0.9980, 0.9994, sun_cos) * vec3f(4.2, 3.0, 1.7);
+  col += mie * (0.42 + 0.58 * exp(-abs(rd.y) * 5.5));
 
-  if (rd.y < 0.0) {
-    col = mix(horizon * 0.78, vec3f(0.24, 0.16, 0.24), smoothstep(0.0, -0.18, rd.y));
-  }
+  // Smooth C1 blend below horizon (no hard line at rd.y = 0!)
+  col = mix(col, dust_belt, smoothstep(0.015, -0.18, rd.y) * 0.55);
   return col;
 }
 
@@ -576,20 +678,12 @@ fn sky_fs(in: SkyOut) -> @location(0) vec4f {
     + P.cam_up.xyz * (ndc.y * P.cam_up.w)
   );
   var col = eval_sky(rd);
-
-  let hdir = normalize(vec2f(rd.x, rd.z) + vec2f(1e-5, 0.0));
-  let h_ridge = -0.004 + 0.009 * sin(hdir.x * 2.4 + hdir.y * 1.6) + 0.004 * cos(hdir.x * 4.7 - hdir.y * 2.9);
-  if (rd.y < h_ridge) {
-    let haze_dune = mix(vec3f(0.62, 0.36, 0.26), vec3f(0.24, 0.17, 0.28), smoothstep(h_ridge, -0.14, rd.y));
-    col = mix(col, haze_dune, smoothstep(h_ridge, h_ridge - 0.014, rd.y) * 0.72);
-  }
-
-  col = aces_tonemap(col * 0.96);
+  col = aces_tonemap(col * 0.98);
   return vec4f(pow(col, vec3f(1.0 / 2.2)), 1.0);
 }
 
 // ---------------------------------------------------------------------------
-// Hero Dune & Chladni Desert Mesh Render Pass
+// Hero Dune & Multi-Kilometer Chladni Sahara Mesh Render Pass
 // ---------------------------------------------------------------------------
 struct DuneVertOut {
   @builtin(position) clip_pos: vec4f,
@@ -599,7 +693,7 @@ struct DuneVertOut {
 
 @vertex
 fn dune_vs(@location(0) grid_uv: vec2f) -> DuneVertOut {
-  let xz = grid_uv_to_world_apron(grid_uv);
+  let xz = grid_uv_to_world_radial(grid_uv);
   let h = total_height_at(xz);
   let wp = vec3f(xz.x, h, xz.y);
   var o: DuneVertOut;
@@ -609,20 +703,21 @@ fn dune_vs(@location(0) grid_uv: vec2f) -> DuneVertOut {
   return o;
 }
 
-// Crisp heightfield raymarch self-shadow (8 fast steps -> ~2x faster at 1080p, razor-sharp shadows!)
+// Multi-scale heightfield raymarch self-shadow (10 steps, adapts from 12m close-up to 680m megadunes)
 fn dune_shadow(wp: vec3f, sun: vec3f, dist: f32) -> f32 {
-  let aerial_scale = mix(1.0, 1.85, smoothstep(22.0, 52.0, dist));
-  var t = 0.12 * aerial_scale;
+  let cam_alt = P.scale_fx.y;
+  let scale_m = mix(1.0, 38.0, smoothstep(24.0, 320.0, max(cam_alt, dist * 0.25)));
+  var t = 0.14 * scale_m;
   var vis = 1.0;
-  for (var i = 0; i < 8; i++) {
+  for (var i = 0; i < 10; i++) {
     let sp = wp + sun * t;
     let h = total_height_fast(sp.xz);
     let diff = sp.y - h;
-    if (diff < -0.006) {
+    if (diff < -0.008 * scale_m) {
       return 0.0;
     }
-    vis = min(vis, clamp(diff / (0.10 * t + 0.03), 0.0, 1.0));
-    t += (0.24 + 0.28 * f32(i)) * aerial_scale;
+    vis = min(vis, clamp(diff / (0.11 * t + 0.03 * scale_m), 0.0, 1.0));
+    t += (0.26 + 0.34 * f32(i)) * scale_m;
   }
   return smoothstep(0.0, 1.0, vis);
 }
@@ -662,25 +757,50 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
   let sun = normalize(P.sun_dir.xyz);
   let V = normalize(P.cam_pos.xyz - wp);
   let dist = length(P.cam_pos.xyz - wp);
+  let r_world = length(wp.xz);
   let quake = P.chladni.w;
+  let fly = P.scale_fx.x;
 
-  let in_basin = step(0.0, in.field_uv.x) * step(in.field_uv.x, 1.0)
-               * step(0.0, in.field_uv.y) * step(in.field_uv.y, 1.0);
-  let aval_w = (1.0 - smoothstep(0.15, 0.55, quake)) * in_basin;
-  let fld = textureSampleLevel(field_tex, field_smp, clamp(in.field_uv, vec2f(0.0), vec2f(1.0)), 0.0) * aval_w;
+  // Logarithmic distance/altitude regime gating (zero pop, zero shimmer)
+  let reg_spatial = smoothstep(24.0, 155.0, r_world);
+  let reg_alt = smoothstep(0.36, 0.84, fly);
+  let reg_w = max(reg_spatial, reg_alt);
+  let meso_mask = (1.0 - smoothstep(18.0, 30.0, r_world)) * (1.0 - reg_alt);
+
+  let aval_w = (1.0 - smoothstep(0.15, 0.55, quake)) * meso_mask;
+  var fld = vec4f(0.0);
+  if (aval_w > 0.001) {
+    fld = textureSampleLevel(field_tex, field_smp, clamp(in.field_uv, vec2f(0.0), vec2f(1.0)), 0.0) * aval_w;
+  }
   let dh_bed = fld.x;
   let h_flow = fld.y;
   let v_flow = fld.z;
   let spray  = fld.w;
 
-  let ch = sample_chladni_field(wp.xz);
-  let ch_h = ch.x;
-  let ch_energy = ch.y * in_basin;
-  let ch_nodal = ch.z * in_basin;
-  let ch_flux = ch.w * in_basin;
+  var ch_h = 2.0;
+  var ch_energy = 0.0;
+  var ch_nodal = 0.0;
+  var ch_flux = 0.0;
+  if (meso_mask > 0.001) {
+    let ch = sample_chladni_field(wp.xz);
+    ch_h = ch.x;
+    ch_energy = ch.y * meso_mask;
+    ch_nodal = ch.z * meso_mask;
+    ch_flux = ch.w * meso_mask;
+  }
 
-  // Macro surface normal via central differences on smooth total heightfield
-  let eps = mix(0.065, 0.22, smoothstep(18.0, 52.0, dist));
+  // Regional kilometer-scale Chladni crest/trough descriptors
+  var reg_nodal = 0.0;
+  var reg_trough = 0.0;
+  if (reg_w > 0.001 && quake > 0.005) {
+    let rz = abs(regional_chladni_z(wp.xz));
+    reg_nodal = exp(-rz * rz * 7.0) * quake * reg_w;
+    reg_trough = smoothstep(0.35, 1.35, rz) * quake * reg_w;
+  }
+  let nodal_total = max(ch_nodal, reg_nodal);
+
+  // Footprint-matched macro surface normal via central differences (zero aliasing from 10m to 16km)
+  let eps = clamp(dist * 0.0028, 0.06, 6.5);
   let hx1 = total_height_fast(wp.xz + vec2f(eps, 0.0));
   let hx0 = total_height_fast(wp.xz - vec2f(eps, 0.0));
   let hz1 = total_height_fast(wp.xz + vec2f(0.0, eps));
@@ -690,8 +810,8 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
   let lc = dune_local_coords(wp.xz);
   let d = lc.x;
 
-  // Fade ripples smoothly on outer aerial desert apron so no aliased stripes appear
-  let ripple_dist_fade = 1.0 - smoothstep(18.0, 44.0, dist);
+  // Close-range aeolian ripples (smoothly gated out past 18..42m)
+  let ripple_dist_fade = (1.0 - smoothstep(18.0, 42.0, dist)) * (1.0 - reg_alt);
   let windward_mask = mix(1.0 - smoothstep(-0.18, 0.16, d), 0.55 * ch_nodal + 0.15, quake);
   let flow_mask = clamp(h_flow * 7.5 + abs(dh_bed) * 4.5 + ch_flux * 0.35, 0.0, 1.0);
   let ripple_amp = (0.056 * windward_mask + 0.005 * (1.0 - windward_mask)) * (1.0 - 0.85 * flow_mask) * ripple_dist_fade;
@@ -701,7 +821,7 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
 
   // 12-step Parallax Occlusion Mapping (POM) for silky wind-carved sand ripples up close
   let v_ts = vec3f(dot(V, T), dot(V, B), max(dot(V, macro_n), 0.26));
-  let pom_fade = 1.0 - smoothstep(10.0, 28.0, dist);
+  let pom_fade = (1.0 - smoothstep(10.0, 28.0, dist)) * (1.0 - reg_alt);
   let pom_scale = ripple_amp * 1.25 * pom_fade;
   var p_uv = wp.xz;
   var h_cur = 1.0;
@@ -732,12 +852,28 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
     r_grad = vec2f(rx - r0, rz - r0) / r_eps;
   }
 
-  // Flowing avalanche grain striations
-  let advect_p = vec2f(lc.x * 6.5 - P.cam_pos.w * (1.8 + v_flow * 2.2), lc.y * 14.0);
-  let flow_streak = (vnoise(advect_p) - 0.5) * 0.45 + (vnoise(advect_p * 2.7) - 0.5) * 0.25;
-  let flow_grad = vec2f(flow_streak * 0.25, (vnoise(advect_p + vec2f(0.0, 0.12)) - vnoise(advect_p)) * 1.4);
+  // Flowing avalanche grain striations (close-up only)
+  var flow_streak = 0.0;
+  var flow_grad = vec2f(0.0);
+  if (flow_mask > 0.005) {
+    let advect_p = vec2f(lc.x * 6.5 - P.cam_pos.w * (1.8 + v_flow * 2.2), lc.y * 14.0);
+    flow_streak = (vnoise(advect_p) - 0.5) * 0.45 + (vnoise(advect_p * 2.7) - 0.5) * 0.25;
+    flow_grad = vec2f(flow_streak * 0.25, (vnoise(advect_p + vec2f(0.0, 0.12)) - vnoise(advect_p)) * 1.4);
+  }
 
-  // Subtle high-frequency Chladni acoustic standing-wave shimmer on vibrating antinodes
+  // Subtle macro wind-carved sand ribs on kilometer megadunes (band-limited via fwidth)
+  let fw_xz = max(length(fwidth(wp.xz)), 0.01);
+  let macro_rib_vis = reg_w * (1.0 - smoothstep(8.0, 26.0, fw_xz));
+  var macro_rib_grad = vec2f(0.0);
+  if (macro_rib_vis > 0.01) {
+    let mp = wp.xz * 0.042;
+    let warp_m = sin(mp.y * 0.4 + mp.x * 0.18) * 1.6;
+    let mphase = mp.x * 1.45 + mp.y * 0.85 + warp_m;
+    let dm = cos(mphase) * 0.055 * macro_rib_vis;
+    macro_rib_grad = vec2f(dm * 1.45, dm * 0.85);
+  }
+
+  // Subtle high-frequency Chladni acoustic standing-wave shimmer on vibrating antinodes (meso)
   var shimmer_grad = vec2f(0.0);
   if (ch_energy > 0.02) {
     let z_val = chladni_z(wp.xz);
@@ -750,8 +886,8 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
 
   let N = normalize(
     macro_n
-    - T * (r_grad.x * ripple_amp * 3.1 + flow_grad.x * flow_mask * 0.45 + gn.x + shimmer_grad.x)
-    - B * (r_grad.y * ripple_amp * 3.1 + flow_grad.y * flow_mask * 0.55 + gn.y + shimmer_grad.y)
+    - T * (r_grad.x * ripple_amp * 3.1 + flow_grad.x * flow_mask * 0.45 + gn.x + shimmer_grad.x + macro_rib_grad.x)
+    - B * (r_grad.y * ripple_amp * 3.1 + flow_grad.y * flow_mask * 0.55 + gn.y + shimmer_grad.y + macro_rib_grad.y)
   );
 
   var pom_shadow = 1.0;
@@ -764,29 +900,30 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
     pom_shadow = clamp(1.0 - occ * 1.95, 0.48, 1.0);
   }
 
-  // Exact heightfield self-shadow
+  // Exact multi-scale heightfield self-shadow
   let ndl_macro = dot(macro_n, sun);
   var shadow = 0.0;
   if (ndl_macro > -0.02) {
-    shadow = dune_shadow(wp + macro_n * 0.025, sun, dist) * pom_shadow;
+    let bias = mix(0.025, 0.85, reg_w);
+    shadow = dune_shadow(wp + macro_n * bias, sun, dist) * pom_shadow;
   }
 
   // Sahara/Namib iron-oxide quartz sand albedo
   let sand_base = vec3f(0.86, 0.48, 0.22);
   let sand_sheared = vec3f(0.95, 0.58, 0.29);
   let sand_scarp = vec3f(0.56, 0.28, 0.15);
-  let sand_crest_dry = vec3f(0.98, 0.67, 0.36);
-  let sand_antinode = vec3f(0.42, 0.21, 0.13);
+  let sand_crest_dry = vec3f(0.99, 0.69, 0.36);
+  let sand_antinode = vec3f(0.42, 0.21, 0.14);
 
-  let crest_band = exp(-d * d * 2.8) * (1.0 - smoothstep(0.15, 0.65, quake));
+  let crest_band = exp(-d * d * 2.8) * (1.0 - smoothstep(0.15, 0.65, quake)) * meso_mask;
   var albedo = mix(sand_base, sand_crest_dry, crest_band * 0.55);
   albedo = mix(albedo, sand_scarp, clamp(max(-dh_bed, 0.0) * 3.2, 0.0, 0.65));
   albedo = mix(albedo, sand_sheared, clamp(h_flow * 4.2, 0.0, 0.78));
 
-  // Chladni sand-depth contrast: swept antinodes darken, piled nodal ridges glow golden!
-  let swept_floor = (1.0 - smoothstep(0.45, 1.75, ch_h)) * quake * in_basin;
-  albedo = mix(albedo, sand_antinode, swept_floor * 0.80);
-  albedo = mix(albedo, sand_crest_dry, clamp(ch_nodal * 0.82, 0.0, 0.85));
+  // Chladni sand-depth contrast: swept antinode troughs darken to deep terracotta-ochre, piled nodal crests glow golden!
+  let swept_floor = (1.0 - smoothstep(0.45, 1.75, ch_h)) * quake * meso_mask;
+  albedo = mix(albedo, sand_antinode, clamp(swept_floor * 0.80 + reg_trough * 0.62, 0.0, 0.82));
+  albedo = mix(albedo, sand_crest_dry, clamp(nodal_total * 0.82, 0.0, 0.86));
 
   let ripple_ao = mix(1.0, 0.78 + 0.22 * r0, windward_mask * (1.0 - flow_mask) * ripple_dist_fade);
   albedo *= ripple_ao;
@@ -814,35 +951,51 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
   let F_schlick = 0.04 + 0.96 * pow(1.0 - vdh, 5.0);
   let spec_broad = D_ggx * F_schlick * 0.28 / max(ndv + ndl, 0.08);
 
-  let glint = quartz_glints(wp, N, V, sun) * (1.0 + 1.8 * flow_mask + 1.6 * ch_nodal);
+  let glint = quartz_glints(wp, N, V, sun) * (1.0 + 1.8 * flow_mask + 1.6 * ch_nodal) * (1.0 - reg_alt);
   let direct = (albedo * (oren / PI) + vec3f(spec_broad) + vec3f(1.3, 0.86, 0.48) * glint * 1.65) * sun_col * ndl * shadow;
 
-  // Deep Indigo-Violet Zenith Skylight + Warm Desert Bounce
+  // Deep Indigo-Violet Zenith Skylight + Warm Desert Bounce (rich violet-ochre shadow troughs!)
   let sky_fac = 0.5 + 0.5 * N.y;
-  let sky_shadow = mix(vec3f(0.075, 0.072, 0.21), vec3f(0.16, 0.19, 0.44), sky_fac);
+  let sky_shadow = mix(vec3f(0.085, 0.068, 0.22), vec3f(0.17, 0.19, 0.44), sky_fac);
   let bounce_fac = clamp(0.32 - 0.52 * N.y + 0.42 * max(-dot(N, sun), 0.0), 0.0, 1.0);
-  let bounce = vec3f(0.42, 0.20, 0.10) * bounce_fac * 0.34;
+  let bounce = vec3f(0.44, 0.21, 0.10) * bounce_fac * 0.36;
 
-  // Avalanche tongue & luminous Chladni nodal crest rim-scatter
+  // Avalanche tongue & luminous Chladni nodal crest rim-scatter (both meso & kilometer megadunes)
   let tongue_edge = smoothstep(0.055, 0.22, h_flow);
   let flow_striation = 0.72 + 0.48 * flow_streak;
   let tongue_sheen = vec3f(0.56, 0.29, 0.16) * tongue_edge * flow_striation * (0.38 + 0.62 * max(dot(N, normalize(vec3f(-0.4, 0.75, 0.3))), 0.0));
 
-  let rim_view = pow(1.0 - ndv, 2.4) * (0.35 + 0.65 * pow(max(dot(V, -sun), 0.0), 1.4));
-  let crest_rim = vec3f(1.65, 0.82, 0.32) * rim_view * (crest_band * 0.85 + tongue_edge * 0.55 + ch_nodal * 1.15) * (0.35 + 0.65 * shadow);
+  let rim_view = pow(1.0 - ndv, 2.3) * (0.38 + 0.62 * pow(max(dot(V, -sun), 0.0), 1.35));
+  let crest_rim = vec3f(1.70, 0.86, 0.34) * rim_view * (crest_band * 0.85 + tongue_edge * 0.55 + nodal_total * 1.05) * (0.35 + 0.65 * shadow);
 
   let tongue_glow = vec3f(1.15, 0.60, 0.24) * spray * tongue_edge * (0.16 + 0.38 * pow(max(dot(V, -sun), 0.0), 1.6));
-  let quake_shimmer_glow = vec3f(1.05, 0.58, 0.24) * ch_nodal * (0.14 + 0.22 * max(ndl, 0.0)) * (0.4 + 0.6 * shadow);
+  let quake_shimmer_glow = vec3f(1.05, 0.58, 0.24) * nodal_total * (0.10 + 0.20 * max(ndl, 0.0)) * (0.4 + 0.6 * shadow);
 
   var col = direct + albedo * (sky_shadow + bounce) + tongue_sheen + crest_rim + tongue_glow + quake_shimmer_glow;
 
-  // Golden-hour aerial perspective
-  let fog_start = mix(10.0, 58.0, smoothstep(20.0, 48.0, length(P.cam_pos.xyz)));
-  let fog_k = mix(0.00045, 0.00022, smoothstep(20.0, 48.0, length(P.cam_pos.xyz)));
+  // Multi-kilometer Rayleigh/Mie Sahara golden-hour aerial perspective + seamless horizon dissolve
+  let rd_view = normalize(wp - P.cam_pos.xyz);
+  let sky_match = eval_sky(vec3f(rd_view.x, max(rd_view.y, -0.02), rd_view.z));
+  let sun_fwd = pow(max(dot(rd_view, sun), 0.0), 4.0);
+  let warm_haze = mix(sky_match * 0.94, vec3f(1.02, 0.56, 0.28), 0.18 + 0.24 * sun_fwd);
+
+  // Adaptive aerial perspective: crystal clear close-up, rich contrast in foreground/midground,
+  // warm dusty Sahara layers across 2.5..15 km dissolving invisibly into the horizon
+  let cam_alt = P.scale_fx.y;
+  let aerial_t = smoothstep(25.0, 260.0, cam_alt);
+  let fog_dist_scale = mix(0.00026, 0.000105, aerial_t);
+  let fog_start = mix(18.0, 2200.0, aerial_t);
   let d_fog = max(dist - fog_start, 0.0);
-  let fog_t = 1.0 - exp(-d_fog * d_fog * fog_k);
-  let fog_col = eval_sky(normalize(wp - P.cam_pos.xyz)) * 0.90;
-  col = mix(col, fog_col, clamp(fog_t, 0.0, 0.80));
+  let height_att = exp(-max(wp.y + 30.0, 0.0) * 0.0020);
+  var fog_t = 1.0 - exp(-d_fog * fog_dist_scale * (0.62 + 0.38 * height_att));
+
+  // Guaranteed seamless dissolve to sky horizon before radial mesh outer rim (centered on camera at altitude)
+  let fwd_xz = normalize(vec2f(P.cam_fwd.x, P.cam_fwd.z) + vec2f(1e-5, 0.0));
+  let mesh_center = mix(vec2f(0.0), vec2f(P.cam_pos.x, P.cam_pos.z) + fwd_xz * 1400.0, smoothstep(0.35, 0.85, fly));
+  let r_mesh = length(wp.xz - mesh_center);
+  let horizon_dissolve = smoothstep(10500.0, 15200.0, r_mesh);
+  fog_t = max(clamp(fog_t, 0.0, 0.96), horizon_dissolve);
+  col = mix(col, warm_haze, fog_t);
 
   col = aces_tonemap(col * 1.02);
   return vec4f(pow(col, vec3f(1.0 / 2.2)), 1.0);
@@ -904,7 +1057,7 @@ fn grains_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
 
   o.color = mix(shadow_tint, ochre * 1.12, lit) + glint_col + back_glow;
 
-  let near_vis = 1.0 - smoothstep(82.0, 118.0, dist);
+  let near_vis = (1.0 - smoothstep(68.0, 125.0, dist)) * (1.0 - smoothstep(0.32, 0.65, P.scale_fx.x));
   let quake = P.chladni.w;
   let role_vis = select(smoothstep(0.02, 0.35, quake) + smoothstep(18.0, 32.0, dist), 1.0, iid < 20480u);
   o.alpha = clamp(role_vis, 0.0, 1.0) * near_vis * mix(0.58, 0.88, airborne);
