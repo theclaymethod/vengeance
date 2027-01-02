@@ -4,7 +4,7 @@ struct Vertex { p: vec3f, front: u32, n: vec3f, back: u32, t: vec3f, rest: u32, 
 struct Sheet { cols: u32, rows: u32, wrap: u32, probes: u32, silk: f32, pad: f32, span: vec2f }
 @group(0) @binding(0) var<uniform> sheet: Sheet;
 @group(0) @binding(1) var<storage, read> points: array<vec4f>;
-@group(0) @binding(2) var<storage, read> probes: array<u32>;
+@group(0) @binding(2) var<storage, read> probeData: array<u32>;
 @group(0) @binding(3) var<storage, read_write> mesh: array<Vertex>;
 struct Pose { at: vec2f, turn: vec2f, silk: vec4f, velvet: vec4f }
 @group(0) @binding(4) var<uniform> pose: Pose;
@@ -41,7 +41,7 @@ fn probe(c: vec2f, side: u32) -> vec4f {
     let x = select(min(b.x + o.x, cols - 1u), (b.x + o.x) % cols, sheet.wrap == 1u);
     let y = min(b.y + o.y, rows - 1u);
     let w = select(1.0 - f.x, f.x, o.x == 1u) * select(1.0 - f.y, f.y, o.y == 1u);
-    sum += unpack4x8unorm(probes[sheet.probes + side * cols * rows + y * cols + x]) * w;
+    sum += unpack4x8unorm(probeData[sheet.probes + side * cols * rows + y * cols + x]) * w;
   }
   return sum;
 }

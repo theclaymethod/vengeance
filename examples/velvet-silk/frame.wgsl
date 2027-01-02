@@ -3,7 +3,7 @@
 @group(2) @binding(1) var<storage, read_write> bounceOut: array<f32>;
 @group(2) @binding(2) var<storage, read_write> glowOut: array<Glow>;
 @group(2) @binding(3) var groundOut: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(4) var<storage, read> probes: array<u32>;
+@group(2) @binding(4) var<storage, read> skyProbes: array<u32>;
 @group(2) @binding(5) var<storage, read> lain: array<vec4f>;
 
 @compute @workgroup_size(64) fn gather(@builtin(global_invocation_id) g: vec3u) {
@@ -21,7 +21,7 @@
     let k = i + 9216u - count;
     // Shade and red light leave the stone with the cloth that cast them.
     let now = lain[k];
-    textureStore(groundOut, vec2u(k % 96u, k / 96u), vec4f(mix(1.0, unpack4x8unorm(probes[i]).w, now.x) * (1.0 - 0.6 * now.y), max(value, 0.0) * now.x, 0.0, 1.0));
+    textureStore(groundOut, vec2u(k % 96u, k / 96u), vec4f(mix(1.0, unpack4x8unorm(skyProbes[i]).w, now.x) * (1.0 - 0.6 * now.y), max(value, 0.0) * now.x, 0.0, 1.0));
   }
 }
 @compute @workgroup_size(8, 8) fn illuminate(@builtin(global_invocation_id) g: vec3u) {

@@ -96,22 +96,27 @@ export async function createWind(device, code, home, grain, {STEP = 1 / 960, pha
       speed += (target - speed) * (1 - Math.exp(-2.5 * dt))
       calm = target > 0 ? 0 : calm + dt
       if (this.still || !dt) return
-      clock += dt
+      let step = STEP, steps = 0, simDt = 0
+      if (blast) {
+        steps = Math.max(1, Math.ceil(dt / STEP - 1e-6))
+        step = dt / steps
+        spare = 0
+        simDt = dt
+      } else {
+        spare += dt
+        steps = Math.floor(spare / STEP + 1e-6)
+        if (maxSubsteps > 0 && steps > maxSubsteps) steps = maxSubsteps
+        spare -= steps * STEP
+        if (maxSubsteps > 0 && spare > maxSubsteps * STEP) spare = maxSubsteps * STEP
+        simDt = steps * STEP
+      }
+      due = steps
+      if (!simDt) return
+      clock += simDt
       const gust = blast?.gust ?? 1 + 0.38 * Math.sin(clock * 1.15) + 0.26 * Math.sin(clock * 2.63 + 1.3)
       const heading = blast?.heading ?? -0.30 + 0.34 * Math.sin(clock * 0.71 + 0.6) + 0.16 * Math.sin(clock * 1.93)
       const flow = [Math.cos(heading), Math.sin(heading), 0.16].map(v => v * speed * gust)
-      flow.forEach((v, i) => { drift[i] += v * dt })
-      let step = STEP
-      if (blast) {
-        due = Math.ceil(dt / STEP - 1e-6)
-        step = dt / due
-        spare = 0
-      } else {
-        spare += dt
-        due = Math.floor(spare / STEP + 1e-6)
-        spare -= due * STEP
-        if (maxSubsteps > 0 && due > maxSubsteps) due = maxSubsteps
-      }
+      flow.forEach((v, i) => { drift[i] += v * simDt })
       device.queue.writeBuffer(air, 0, new Float32Array([...drift, step, ...flow, speed]))
     },
     // `cast` refreshes the contact shade the cloth throws on its stone.

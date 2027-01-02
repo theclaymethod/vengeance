@@ -64,7 +64,7 @@ function sync(force=false){
 function resize(){
   const mobile=!cinema&&(innerWidth<=768||matchMedia('(pointer: coarse)').matches)
   const ratio=mobile?Math.min(devicePixelRatio,0.8):Math.min(devicePixelRatio,2,Math.sqrt(3686400/(innerWidth*innerHeight)))
-  P.size(Math.round(innerWidth*ratio),Math.round(innerHeight*ratio),+(Q.get('rs')||1))
+  P.size(Math.max(1,Math.round(innerWidth*ratio)),Math.max(1,Math.round(innerHeight*ratio)),+(Q.get('rs')||1))
   snap=true
 }
 resize()
@@ -410,10 +410,10 @@ sync()
 if(!manual){
   let last
   function loop(now){
+    requestAnimationFrame(loop)
     const dt=last?Math.min(.08,(now-last)*.001):0
     last=now
     if(!document.hidden&&(!scene||Q.has('animate')))step(dt)
-    requestAnimationFrame(loop)
   }
   requestAnimationFrame(loop)
 }
