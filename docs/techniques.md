@@ -107,3 +107,19 @@ No neural shader ships unless it clears all five rungs of the ablation gate:
 | 5 | Microfacet Glint & POM Grazing Residual | `1,400–2,800 B` | Clamped POM + macro GGX | Band-limited glint + horizon AO | Tangent frame + $\log_2 \sigma_p$ | Cycles, Bloodshot, WGSL |
 | 6 | Subspace Secondary-Motion / Whitewater | `1,800–4,600 B` | JONSWAP FFT / coarse rig | Foam transport + fine wrinkles | Subspace latent + crest Jacobian | Physika `.vsim`, Taichi, Genesis |
 | 7 | High Pass Automotive & Wet-Road Residual *(Pilot #7, combines #1 & #5)* | `840–2,800 B` | Single-lobe GGX + flat Fresnel + smooth asphalt | Dual-lobe clearcoat, `0.6 mm` flake glint, paint flop, local probe bounce, overhead light ribbon, 97% puddle flatness | `(nv, theta_h, phi_d, wetness/lod)` | `teachers/pilots/07-highpass-automotive.wgsl` (Slop City, `asphalt`, `the-relay`, `maverick`) |
+
+---
+
+## 4. Verified Smarty M5 Pro 7-Pilot Benchmark Ledger (`2027-01-01`)
+
+Executed sequentially under isolated single-GPU timing on **Smarty (`Apple M5 Pro`, 20 GPU cores, Metal 4 + Chrome 159 WebGPU)** across all 5 INT8 rungs (`840 → 1,104 → 2,088 → 3,848 → 4,920 B`, **35/35 rungs**). All 35 rungs achieved **bit-exact `∞ dB` Metal ↔ WebGPU parity**, **`0` WebGL contexts**, and **`0` console errors**.
+
+| Pilot | Mode 1 Winner (Compact) | Mode 2 Winner (Quality Knee) | Held-out PSNR / SSIM (M1 → M2) | WebGPU Dense → Neural (M1 / M2) | Speedup Dense / Same-Grid (M1 \| M2) | Parity / WebGL |
+| --- | --- | --- | --- | --- | --- | --- |
+| **01-hybrid-brdf** | **840 B** (`w=20`) | **3,848 B** (`w=52`) | 53.09 dB / 0.9964 → **55.56 dB / 0.9980** | 1.028 → **0.104 ms** / 0.689 → 0.346 ms | **9.87×** / 0.86× \| 1.99× / 0.28× | ∞ dB / 0 |
+| **02-film-gi-radiance** | **840 B** (`w=20`) | **3,848 B** (`w=52`) | 28.20 dB / 0.8155 → **30.68 dB / 0.8729** | 9.074 → **0.092 ms** / 8.085 → 0.337 ms | **98.42×** / **3.74×** \| 24.01× / **1.02×** | ∞ dB / 0 |
+| **03-solver-surrogate** | **1,104 B** (`w=24`) | **4,920 B** (`w=60`) | 51.10 dB / 0.9996 → **53.87 dB / 0.9997** | 0.948 → **0.160 ms** / 0.466 → 0.465 ms | **5.94×** / 0.67× \| 1.00× / 0.23× | ∞ dB / 0 |
+| **04-caustic-dispersion** | **1,104 B** (`w=24`) | **2,088 B** (`w=36`) *(4,920 B: 45.69 dB)* | 38.80 dB / 0.9634 → **42.32 dB / 0.9865** | 5.160 → **0.132 ms** / 3.340 → **0.173 ms** | **39.23×** / **1.68×** \| **19.27×** / 0.86× | ∞ dB / 0 |
+| **05-glint-pom-grazing** | **840 B** (`w=20`) | **2,088 B** (`w=36`) *(3,848 B SSIM: 0.7235)* | 32.08 dB / 0.6856 → **32.57 dB / 0.7129** | 21.320 → **0.093 ms** / 20.371 → **0.168 ms** | **229.99×** / **8.73×** \| **121.03×** / **4.82×** | ∞ dB / 0 |
+| **06-subspace-secondary** | **1,104 B** (`w=24`) | **3,848 B** (`w=52`) *(4,920 B: 31.71 dB)* | 27.62 dB / 0.9290 → **30.60 dB / 0.9642** | 0.481 → **0.097 ms** / 0.481 → 0.337 ms | **4.97×** / 0.82× \| 1.43× / 0.28× | ∞ dB / 0 |
+| **07-highpass-automotive** | **1,104 B** (`w=24`) | **3,848 B** (`w=52`) | 30.59 dB / 0.7478 → **30.98 dB / 0.7503** | 1.801 → **0.111 ms** / 1.028 → 0.338 ms | **16.16×** / 0.79× \| 3.04× / 0.29× | ∞ dB / 0 |
