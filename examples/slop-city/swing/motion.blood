@@ -4,7 +4,9 @@
 // cable load in local g 27, bottom compression 28, launch extension 29,
 // wingsuit blend 30, flight clock 31, time since the jump 32, dive 33, flare 34,
 // heading 35, plane origin 36..38, wing bank 39, fabric vertex count 40,
-// trailing leg lag & rate 41..42, free arm lag & rate 43..44, smoothed lead side 45.
+// trailing leg lag & rate 41..42, free arm lag & rate 43..44, smoothed lead side 45,
+// airborne trick style 46 (0=front-flip, 1=corkscrew twist, 2=apex arch),
+// dive-to-build-energy accumulator 47.
 fn vector(a: [f64], i: u64) -> math.DVec3 {
     math.DVec3.new(a[i], a[i + 1], a[i + 2])
 }
@@ -17,24 +19,31 @@ fn spring(mut a: [f64], i: u64, target: f64, omega: f64, h: f64) {
 // Returns 1 at a natural release. Cutting the line never adds an impulse.
 @export("advance")
 pub fn advance(mut a: [f64], h: f64, steer: f64, pump: f64, dive: f64, hold: f64) -> i32 {
-    if a.len() < 30 { return -1 }
+    if a.len() < 48 { return -1 }
     let p = vector(a, 0)
     let anchor = vector(a, 6)
     let attached = a[9] > 0.0
-    if attached && hold == 0.0 && dive == 0.0 && p.y > 6.0 && a[26] >= 1.0 {
+    if attached && hold == 0.0 && dive == 0.0 && p.y > 5.0 && a[26] >= 0.85 {
         a[26] = 0.0
+        a[46] = if a[46] >= 2.0 { 0.0 } else { a[46] + 1.0 }
     }
-    a[26] = std.num.min(1.0, a[26] + h / 0.61)
+    a[26] = std.num.min(1.0, a[26] + h / 0.68)
     // Zip the wings shut while the body swings upright.
     a[30] = std.num.max(0.0, a[30] - h / 0.75)
     let held = attached && hold > 0.0
     a[14] += (steer - a[14]) * (1.0 - std.f64.exp(-11.0 * h))
     let edge = std.num.max(0.0, p.x.abs() - 5.0)
     let inward = if p.x > 0.0 { -6.0 } else { 6.0 }
-    let vx = a[3] + (a[14] * 17.0 - a[3] * 2.1 - p.x * 3.2 + inward * edge * edge) * h
-    // Same acceleration on both sides of the apex. A cut preserves the tangent.
-    let gravity = if dive > 0.0 { 49.0 } else { 27.0 }
-    let v = math.DVec3.new(vx, a[4] - gravity * h, a[5] * (1.0 - 0.028 * h))
+    let vx = a[3] + (a[14] * 17.5 - a[3] * 2.05 - p.x * 3.1 + inward * edge * edge) * h
+    // Dive-to-build-energy: steeper gravity + aerodynamic tuck builds downward speed
+    // that converts smoothly into forward tangential speed on web catch.
+    let gravity = if dive > 0.0 { 52.0 } else { 27.0 }
+    let dive_push = if !held && dive > 0.0 { 3.2 * h } else { 0.0 }
+    let v = math.DVec3.new(vx, a[4] - gravity * h, a[5] * (1.0 - 0.026 * h) + dive_push)
+    if !held {
+        let descent = std.num.clamp((-v.y - 3.0) / 14.0 + dive * 0.65, 0.0, 1.0)
+        a[47] = std.num.clamp(a[47] + (descent * 1.65 - 0.32 * (1.0 - descent)) * h, 0.0, 1.0)
+    }
     let force: f64 = 0.0
     if held {
         a[13] += h
@@ -44,53 +53,89 @@ pub fn advance(mut a: [f64], h: f64, steer: f64, pump: f64, dive: f64, hold: f64
         a[17] = dir.y
         a[18] = dir.z
         let range = line.length()
+        // High-tension web catch with 140 ms vertical drop cushion: soften initial
+        // cable engagement so the hero dips visibly into the line as tension ramps.
+        let catch_t = std.num.clamp(a[13] / 0.14, 0.0, 1.0)
+        let engage = catch_t * catch_t * (3.0 - 2.0 * catch_t)
+        let catch_gain = 0.18 + 0.82 * engage
+        let dip = if v.y < 0.0 { (1.0 - engage) * std.num.min(2.6, -v.y * 0.22) } else { 0.0 }
         let rescue = std.num.clamp(10.0 - p.y - std.num.min(0.0, v.y) * 0.45, 0.0, 14.0)
         let reel = std.num.clamp(line.z * 0.12, 0.0, 1.0) * (2.2 + rescue)
-        a[12] = std.num.max(6.0, std.num.min(range, a[12]) - reel * h)
+        a[12] = std.num.max(5.8, std.num.min(range, a[12] + dip * h) - reel * engage * h)
         // Radial spring with a one-sided damper. Reduce lateral pull for street steering.
-        force = std.num.clamp((range - a[12]) * 390.0 + 30.0 * (reel - v.dot(dir)), 0.0, 155.0)
-        v = v.add(math.DVec3.new(dir.x * 0.35, dir.y, dir.z).scale(force * h))
-        // Do work along the arc only when the cable carries weight.
-        let bottom = std.num.clamp(1.0 - line.z.abs() / 10.0, 0.0, 1.0)
-        let grip = std.num.min(1.0, force / 40.0)
+        let max_force = 165.0 * (0.28 + 0.72 * engage)
+        force = std.num.clamp(((range - a[12]) * 395.0 + 30.0 * (reel * engage - v.dot(dir))) * catch_gain, 0.0, max_force)
+        v = v.add(math.DVec3.new(dir.x * 0.34, dir.y, dir.z).scale(force * h))
+        // Do work along the arc only when the cable carries weight, transferring
+        // stored dive energy into forward tangential slingshot speed through nadir.
+        let bottom = std.num.clamp(1.0 - line.z.abs() / 11.0, 0.0, 1.0)
+        let grip = std.num.min(1.0, force / 38.0)
         let tangent = math.DVec3.new(0.0, -dir.z, dir.y).normalize_or_zero()
-        v = v.add(tangent.scale(grip * bottom * (16.0 + pump * 20.0) * h))
+        let dive_transfer = a[47] * grip * (0.45 + 0.55 * bottom)
+        v = v.add(tangent.scale((grip * bottom * (17.5 + pump * 21.0) + dive_transfer * 30.0) * h))
+        a[47] = std.num.max(0.0, a[47] - (0.85 + 1.45 * bottom) * h)
+        // Smooth swing-assist floor cushion so low dives skim close to traffic
+        // and asphalt without stalling or face-planting.
+        if p.y < 7.2 {
+            let skim = std.num.clamp((7.2 - p.y) / 4.8, 0.0, 1.0)
+            let skim2 = skim * skim
+            v = math.DVec3.new(
+                v.x,
+                v.y + skim2 * (23.0 + std.num.max(0.0, -v.y) * 2.5) * h,
+                v.z + skim * 6.5 * h
+            )
+        }
     }
     a[27] = force / 27.0
-    a[15] += (std.num.min(1.0, a[27] / 3.5) - a[15]) * h * 22.0
+    a[15] += (std.num.min(1.0, a[27] / 3.4) - a[15]) * h * 22.0
     a[3] = v.x
     a[4] = v.y
-    a[5] = std.num.clamp(v.z, 6.0, 36.0)
+    a[5] = std.num.clamp(v.z, 6.0, 39.0)
     for i in 0..3 { a[i] += a[i + 3] * h }
     if a[0].abs() > 7.5 {
         a[0] = std.num.clamp(a[0], -7.5, 7.5)
         a[3] *= -0.18
     }
-    // Release on the upswing. At speed the same trailing angle arrives sooner.
+    // Release on the upswing (~33-40 deg past nadir). At top speed the optimal
+    // trailing angle arrives slightly earlier for a sweeping parabolic arc.
     let passed = a[2] - anchor.z
-    let rising = v.y > 2.0 && passed > std.num.clamp((anchor.y - a[1]) * 0.57, 7.0, 13.0)
-    let release = held && (rising || passed > 14.0 || a[13] > 2.1 || a[1] > anchor.y - 1.0)
+    let drop = std.num.max(4.0, anchor.y - a[1])
+    let release_ratio = 0.78 - 0.12 * std.num.clamp(a[5] / 36.0, 0.0, 1.0)
+    let rising = a[4] > 2.4 && passed > std.num.clamp(drop * release_ratio, 7.5, 14.5)
+    let release = held && (rising || passed > 16.0 || a[13] > 2.2 || a[1] > anchor.y - 1.0)
+    let speed = std.num.clamp(a[5] / 32.0, 0.0, 1.0)
+    let phase = std.num.clamp(passed / 8.5, -1.0, 1.0)
+    let compress = a[15] * (1.0 - phase.abs()) * speed
+    let comp_rate = if compress > a[28] { 18.0 } else if held { 3.8 } else { 9.5 }
+    a[28] += (compress - a[28]) * h * comp_rate
+    // Whip-boost release proportional to nadir compression, launching into an
+    // expressive airborne transition.
+    if release && rising {
+        let whip_boost = std.num.clamp(a[28], 0.0, 1.0) * (4.2 + pump * 2.2)
+        a[5] = std.num.clamp(a[5] + whip_boost * 0.85, 6.0, 39.0)
+        a[4] += whip_boost * 0.75
+        if a[1] > 4.5 && a[26] >= 0.85 {
+            a[26] = 0.0
+            a[46] = if a[46] >= 2.0 { 0.0 } else { a[46] + 1.0 }
+        }
+    }
     let load = if held && !release { 1.0 } else { 0.0 }
     a[19] += (load - a[19]) * h * 19.0
-    let speed = std.num.clamp(v.z / 30.0, 0.0, 1.0)
-    let phase = std.num.clamp(passed / 8.0, -1.0, 1.0)
-    let compress = a[15] * (1.0 - phase.abs()) * speed
-    a[28] += (compress - a[28]) * h * 18.0
-    let launch = (1.0 - load) * std.num.clamp(v.y / 9.0, 0.0, 1.0)
+    let launch = (1.0 - load) * std.num.clamp(a[4] / 9.5, 0.0, 1.0)
     a[29] += (launch - a[29]) * h * 14.0
-    let lean = std.num.clamp(a[3] * 0.055 + a[14] * 0.25 + a[16] * a[15] * 0.34, -0.8, 0.8)
-    let flight = std.num.clamp(0.46 + speed * 0.24 - v.y * 0.058 + dive * 0.55, -0.45, 1.48)
-    let pitch = flight + (0.06 - 0.75 * phase - flight) * a[15]
+    let lean = std.num.clamp(a[3] * 0.062 + a[14] * 0.28 + a[16] * a[15] * 0.42, -0.88, 0.88)
+    let flight = std.num.clamp(0.42 + speed * 0.24 - a[4] * 0.068 + dive * 0.62, -0.45, 1.56)
+    let pitch = flight + (0.04 - 0.78 * phase - flight) * a[15]
     spring(mut a, 20, lean, 12.0, h)
     spring(mut a, 22, pitch, 16.0, h)
-    spring(mut a, 24, std.num.clamp(v.y * 0.044 + a[28] * 0.65, -0.55, 0.74), 11.0, h)
+    spring(mut a, 24, std.num.clamp(a[4] * 0.046 + a[28] * 0.72, -0.58, 0.82), 11.0, h)
     // Asymmetric limb lag: trailing leg and free arm run on slower springs than
     // the torso pitch/bank so limbs whip and trail naturally through each arc.
     let target_side = if a[10] != 0.0 { a[10] } else if a[45] == 0.0 { 1.0 } else { a[45] }
     if a[45] == 0.0 { a[45] = target_side }
     a[45] += (target_side - a[45]) * (1.0 - std.f64.exp(-6.5 * h))
-    spring(mut a, 41, std.num.clamp(a[24] * 0.82 - a[23] * 0.17 - a[15] * 0.24, -0.82, 0.74), 7.0, h)
-    spring(mut a, 43, std.num.clamp(-a[23] * 0.24 - a[21] * 0.2 + a[28] * 0.34 - a[29] * 0.26, -0.68, 0.68), 7.6, h)
+    spring(mut a, 41, std.num.clamp(a[24] * 0.82 - a[23] * 0.19 - a[15] * 0.3, -0.88, 0.74), 6.8, h)
+    spring(mut a, 43, std.num.clamp(-a[23] * 0.26 - a[21] * 0.22 + a[28] * 0.38 - a[29] * 0.28, -0.74, 0.74), 7.2, h)
     if release { 1 } else { 0 }
 }
 
@@ -290,19 +335,35 @@ pub fn pose(mut a: [f64], mut out: [f32], mut cloth: [f32]) -> i32 {
     let teal = math.Vec3.new(0.025, 0.48, 0.51)
     let run = std.num.clamp(2.0 - p.y, 0.0, 1.0)
     let roll = a[26]
-    let curl = std.f64.sin(3.14159265 * roll)
+    let air_free = (1.0 - a[19]) * (1.0 - run)
+    let trick = std.f64.sin(3.14159265 * roll) * air_free
+    let flip_w = if a[46] < 0.5 { 1.0 } else { 0.0 }
+    let twist_w = if a[46] >= 0.5 && a[46] < 1.5 { 1.0 } else { 0.0 }
+    let arch_w = if a[46] >= 1.5 { 1.0 } else { 0.0 }
+    let curl = trick * flip_w
+    let twist = trick * twist_w
+    let arch = trick * arch_w
     let brace = a[15] * a[19]
     let whip = a[28]
-    let launch = a[29] * (1.0 - curl)
+    let launch = a[29] * (1.0 - trick)
     let fall = std.num.clamp(-v.y / 12.0, 0.0, 1.0) * (1.0 - brace)
+    let swan = std.num.clamp((-v.y - 3.0) / 11.0, 0.0, 1.0) * air_free * (1.0 - trick * 0.7)
     let lead_side = if a[45] != 0.0 { a[45] } else if a[10] != 0.0 { a[10] } else { 1.0 }
-    let angle = a[22] + 6.28318530718 * roll * roll * (3.0 - 2.0 * roll)
-    let yaw = std.f64.atan2(v.x, v.z) * 0.76 + a[10] * a[19] * 0.19 + (1.0 - a[19]) * lead_side * 0.12 * (1.0 - run)
+    let spin_t = roll * roll * (3.0 - 2.0 * roll)
+    let angle = a[22] + 6.28318530718 * spin_t * flip_w + 0.38 * twist - 0.5 * arch + 0.24 * swan
+    let yaw = std.f64.atan2(v.x, v.z) * 0.76 + a[10] * (a[19] * 0.16 + brace * 0.24) + (1.0 - a[19]) * lead_side * 0.14 * (1.0 - run)
     let (sy, cy) = std.f64.sin_cos(yaw)
     let (sa, ca) = std.f64.sin_cos(angle)
     let up = math.DVec3.new(a[20] * cy + sa * sy, ca, sa * cy - a[20] * sy).normalize_or_zero()
     let right = up.cross(math.DVec3.new(ca * sy, -sa, ca * cy)).normalize_or_zero()
     let forward = right.cross(up)
+    if twist_w > 0.5 && air_free > 0.01 && roll < 0.999 {
+        let (sc, cc) = std.f64.sin_cos(6.28318530718 * spin_t * lead_side * air_free)
+        let r0 = right
+        let f0 = forward
+        right = r0.scale(cc).add(f0.scale(sc))
+        forward = f0.scale(cc).sub(r0.scale(sc))
+    }
     // Prone along the flight path, chest to the ground, rolled into the turn.
     let path = std.f64.atan2(-v.y, std.f64.sqrt(v.x * v.x + v.z * v.z))
     let nose = path * 0.72 - 0.04 - 0.34 * flare + 0.16 * dive
@@ -350,7 +411,13 @@ pub fn pose(mut a: [f64], mut out: [f32], mut cloth: [f32]) -> i32 {
         let stride = s * std.f64.sin(a[11] * 15.0) * run
         bone(mut out, mut i, f.at(s * 0.129, 0.58, 0.043), f.at(s * 0.136, 0.65, 0.048), 0.033, 0.035, teal)
         bone(mut out, mut i, f.at(s * 0.11, -0.107, 0.0), f.at(s * 0.144, 0.055, 0.0), 0.045, 0.031, copper)
-        let shoulder = f.at(0.221 * s, 0.35, 0.0)
+        let near = a[10] == s
+        let lead_w = std.num.clamp(0.5 + 0.5 * s * lead_side, 0.0, 1.0)
+        let trail_w = 1.0 - lead_w
+        let lift = if near { a[19] } else { 0.0 }
+        let opp_brace = if near { 0.0 } else { brace }
+        // Pull the anchor-side shoulder high into the web line under peak cable tension.
+        let shoulder = f.at(0.221 * s, 0.35 + (0.058 + 0.032 * whip) * lift - 0.02 * opp_brace, 0.025 * lift)
         // Hands: on the door frame, then spread, swept back to dive, forward to flare.
         let reach = math.DVec3.new(s * (0.76 - 0.2 * dive + 0.05 * flare), 0.05 - 0.2 * dive + 0.22 * flare, -0.02 + 0.07 * flare)
         let grab = math.DVec3.new(s * 0.34, 0.5, 0.34)
@@ -358,22 +425,25 @@ pub fn pose(mut a: [f64], mut out: [f32], mut cloth: [f32]) -> i32 {
         let flap = 0.012 * std.f64.sin(a[11] * 23.0 + s * 1.7) * exit
         let wing_hand = f.at(spot.x, spot.y, spot.z + flap)
         let wing_elbow = shoulder.lerp(wing_hand, 0.5).add(f.up.scale(0.04 + 0.06 * (1.0 - exit)))
-        let near = a[10] == s
-        let lead_w = std.num.clamp(0.5 + 0.5 * s * lead_side, 0.0, 1.0)
-        let trail_w = 1.0 - lead_w
-        let lift = if near { a[19] } else { 0.0 }
         let air = 1.0 - run
-        let spread = 0.54 - 0.24 * run - 0.25 * curl + 0.21 * fall - 0.18 * brace - 0.14 * lead_w * air + 0.09 * trail_w * air
-        // Asymmetric arm lag: leading arm reaches ahead/up into the line while the
-        // free arm sweeps back and trails behind torso pitch and bank inertia.
+        let spread = 0.52 - 0.24 * run - 0.3 * curl + 0.28 * arch + 0.24 * opp_brace - 0.16 * swan
+            + 0.18 * fall * (1.0 - swan) - 0.15 * lead_w * air + 0.1 * trail_w * air
+            - 0.22 * twist * lead_w + 0.24 * twist * trail_w
+        // Asymmetric arm lag: anchor-side arm stretches up the line while the free arm
+        // sweeps wide/back for counterbalance; airborne poses cycle flip, corkscrew, arch, swan dive.
         let arm_lag = a[43]
         let free = f.at(
-            s * spread - trail_w * a[20] * 0.14,
-            0.12 - 0.24 * run - 0.18 * brace + 0.16 * fall + (0.26 * lead_w - 0.16 * trail_w + 0.24 * arm_lag * trail_w) * air,
-            -0.22 + stride * 0.35 - 0.24 * brace + 0.49 * curl + (0.28 * lead_w - 0.24 * trail_w - 0.3 * arm_lag * trail_w) * air
+            s * spread - trail_w * a[20] * 0.16,
+            0.12 - 0.24 * run - 0.24 * opp_brace + 0.14 * fall * (1.0 - swan) - 0.14 * curl
+                + 0.2 * arch - 0.34 * swan
+                + (0.28 * lead_w - 0.16 * trail_w + 0.26 * arm_lag * trail_w) * air
+                + (0.14 * lead_w - 0.18 * trail_w) * twist,
+            -0.22 + stride * 0.35 - 0.36 * opp_brace + 0.54 * curl - 0.36 * arch - 0.42 * swan
+                + (0.28 * lead_w - 0.24 * trail_w - 0.32 * arm_lag * trail_w) * air
+                + (0.26 * lead_w - 0.32 * trail_w) * twist
         )
-        if near { free = free.lerp(f.at(s * 0.34, 0.79, 0.45), launch) }
-        let aimed = shoulder.add(vector(a, 6).sub(shoulder).normalize_or_zero().scale(0.665 - 0.14 * whip))
+        if near { free = free.lerp(f.at(s * 0.34, 0.82, 0.48), launch) }
+        let aimed = shoulder.add(vector(a, 6).sub(shoulder).normalize_or_zero().scale(0.665 - 0.11 * whip))
         let hand = free.lerp(aimed, lift)
         if hand.distance(shoulder) > 0.669 {
             hand = shoulder.add(hand.sub(shoulder).normalize_or_zero().scale(0.669))
@@ -404,22 +474,27 @@ pub fn pose(mut a: [f64], mut out: [f32], mut cloth: [f32]) -> i32 {
             }
         }
         let hip = f.at(0.102 * s, -0.085, 0.0)
-        // Asymmetric leg lag: fold the leading knee up first while the trailing leg
-        // stretches and whips behind on the slower lag spring.
-        let bias = lead_w * (0.22 + 0.18 * brace + 0.12 * fall) - trail_w * 0.07
-        let tuck = air * std.num.clamp(0.08 + 0.48 * curl + 0.32 * whip + bias - 0.22 * launch, 0.0, 0.7)
-        let lag_kick = a[41] - 0.24 - 0.18 * brace
-        let lead_kick = a[24] + 0.16
+        // Nadir power-tuck + expressive airborne legs: leading knee tucks sharply
+        // up toward the chest while the trailing leg extends and whips behind on lag.
+        let bias = lead_w * (0.26 + 0.28 * brace + 0.34 * whip + 0.28 * arch + 0.26 * twist + 0.1 * fall)
+            - trail_w * (0.08 + 0.16 * brace + 0.14 * whip + 0.1 * arch)
+        let tuck = air * std.num.clamp(
+            0.08 + 0.58 * curl + 0.18 * whip + bias - 0.22 * launch - 0.26 * swan,
+            0.02,
+            0.78
+        )
+        let lag_kick = a[41] - 0.28 - 0.26 * brace - 0.22 * arch - 0.18 * twist - 0.18 * swan
+        let lead_kick = a[24] + 0.22 + 0.18 * whip + 0.16 * arch + 0.14 * twist - 0.14 * swan
         let kick = lead_kick * lead_w + lag_kick * trail_w
         let foot = f.at(
-            0.17 * s - trail_w * a[20] * 0.08,
-            -0.91 + tuck + stride.abs() * 0.12 + kick.abs() * 0.19,
-            (-0.18 + kick - 0.22 * launch) * air + stride * 0.39
+            0.17 * s - trail_w * a[20] * 0.09 + lead_w * s * (0.04 * brace + 0.04 * arch),
+            -0.91 + tuck + stride.abs() * 0.12 + kick.abs() * 0.17,
+            (-0.18 + kick - 0.22 * launch + 0.18 * curl) * air + stride * 0.39
         )
         if foot.distance(hip) > 0.92 {
             foot = hip.add(foot.sub(hip).normalize_or_zero().scale(0.92))
         }
-        let knee = joint(hip, foot, forward.add(right.scale(s * 0.28)), 0.461)
+        let knee = joint(hip, foot, forward.add(right.scale(s * (0.28 + 0.16 * lead_w * (brace + whip)))), 0.461)
         if morph > 0.0 {
             let stance = math.DVec3.new(s * 0.17, -0.34, 0.36).lerp(math.DVec3.new(s * (0.19 - 0.07 * dive), -0.5, 0.01), exit)
             let sole_at = math.DVec3.new(s * 0.15, -0.74, 0.1).lerp(math.DVec3.new(s * (0.31 - 0.14 * dive), -0.93, -0.03 - 0.1 * flare), exit)

@@ -92,7 +92,7 @@ export class Swing {
           range * 0.3 -
           13 * alignment -
           Math.min(22, height - y) * 0.48 -
-          (Math.sign(wall.x) === (steer || -this.side) ? 5 : 0)
+          (Math.sign(wall.x) === (steer || -this.side) ? 6.5 : 0)
         if (score < best) {
           best = score
           this.anchor = point
@@ -131,7 +131,9 @@ export class Swing {
       if (!hold) this.anchor = null
       if (this.anchor && (release || !visible(this.p, this.anchor, this.walls))) {
         this.anchor = null
-        this.cooldown = 0.46
+        // Let the hero arc through the airborne flip/twist/arch transition before
+        // shooting the next web, scaling air-time slightly with nadir compression.
+        this.cooldown = 0.52 + 0.14 * clamp(state[28], 0, 1)
       }
       let floor = 1
       if (this.p[1] < 7) {
@@ -156,19 +158,28 @@ export class Swing {
         this.v[2] += Math.min(0, 10 - this.v[2]) * (1 - Math.exp(-4 * h))
         if (hold) this.v[1] = 10
       }
-      // Spring the camera offsets, not the world position. A fast turn or
-      // catch leads the lens briefly without letting the player leave frame.
-      const speed = clamp((Math.hypot(...this.v) - 10) / 21, 0, 1)
+      // Dynamic Insomniac-style chase camera offsets (zeroed automatically by gpu.js
+      // under prefers-reduced-motion):
+      // - trail: horizontal lag behind lateral motion + slight arc breathing room
+      // - lift: vertical lag + nadir compression dip + low-angle street-skim framing
+      // - zoom: speed + G-load + apex launch FOV breathing & subtle pullback
+      // - roll: smooth bank-following roll lagging behind the hero's body bank
+      const speed = clamp((Math.hypot(...this.v) - 10) / 22, 0, 1)
+      const gLoad = clamp(state[27] / 3.4, 0, 1)
+      const compress = clamp(state[28], 0, 1)
+      const launch = clamp(state[29], 0, 1)
+      const lowSkim = clamp((8.5 - this.p[1]) / 6.0, 0, 1)
       const target = [
-        clamp(this.v[0] * 0.115, -1.4, 1.4),
-        clamp(-this.v[1] * 0.079, -1.35, 1.35),
-        speed,
-        state[20] * 0.1 + this.side * state[15] * 0.038,
+        clamp(this.v[0] * 0.13 + this.side * state[15] * 0.28, -1.75, 1.75),
+        clamp(-this.v[1] * 0.082 - compress * 0.34 - lowSkim * lowSkim * 0.85, -1.45, 1.35),
+        clamp(speed * 0.82 + compress * 0.34 + launch * 0.24 + gLoad * 0.14, 0, 1.35),
+        clamp(state[20] * 0.135 + this.side * state[15] * 0.052, -0.17, 0.17),
       ]
+      const omegas = [8.5, 9.0, 5.2, 7.2]
       for (let k = 0; k < 4; k++) {
-        const omega = k === 2 ? 6 : 10
+        const omega = omegas[k]
         this.rates[k] +=
-          ((target[k] - this.follow[k]) * omega * omega - 1.55 * omega * this.rates[k]) * h
+          ((target[k] - this.follow[k]) * omega * omega - 1.58 * omega * this.rates[k]) * h
         this.follow[k] += this.rates[k] * h
       }
     }
