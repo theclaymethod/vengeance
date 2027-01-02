@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>Dune Collapse · Relic</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: #1a1216;
+    color: #f7efe8;
+    font: 500 14px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas:active { cursor: grabbing; }
+  output {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    text-align: center;
+    pointer-events: none;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.7);
+  }
+  output[hidden] { display: none; }
+  nav {
+    position: fixed;
+    left: 50%;
+    bottom: max(16px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+    padding: 4px;
+    border-radius: 28px;
+    background: rgba(20, 14, 16, 0.84);
+    border: 1px solid rgba(255, 224, 190, 0.18);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+  }
+  nav:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+  }
+  button {
+    min-height: 44px;
+    padding: 0 18px;
+    border: 0;
+    border-radius: 22px;
+    background: transparent;
+    color: inherit;
+    font: 500 14px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background 120ms ease, transform 100ms ease;
+    white-space: nowrap;
+  }
+  button#step {
+    background: rgba(235, 144, 68, 0.24);
+    color: #ffe3c4;
+  }
+  @media (hover: hover) {
+    button:hover { background: rgba(255, 232, 210, 0.14); }
+    button#step:hover { background: rgba(235, 144, 68, 0.36); }
+  }
+  button:active { transform: scale(0.96); }
+  button:focus-visible { outline: 2px solid #ffcf8a; outline-offset: 2px; }
+  @media (max-width: 380px) {
+    button { padding: 0 13px; font-size: 13px; }
+  }
+</style>
+<canvas aria-label="Sahara sand dune at golden hour. Click the ridge to trigger a footstep avalanche, drag to orbit, scroll to zoom."></canvas>
+<output>Loading dune…</output>
+<nav hidden>
+  <button id="step" type="button">Step</button>
+  <button id="pause" type="button" aria-pressed="false">Pause</button>
+  <button id="reset" type="button">Reset</button>
+</nav>
+<script type="module" src="../../web/nav.js"></script>
+<script type="module" src="app.js"></script>
+</html>
