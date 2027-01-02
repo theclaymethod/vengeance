@@ -1,4 +1,4 @@
-import { alarm, explode, fight, fireballs, patrol, relocate, settle, trigger, geometry } from './combat.js'
+import { BLASTS, POCKETS, alarm, explode, fight, fireballs, patrol, relocate, settle, trigger, geometry } from './combat.js'
 import { createCover } from './cover.js'
 import { sight } from './hud.js'
 import { createEngine } from './audio.js'
@@ -98,7 +98,7 @@ const BANK_LIMIT = 1.24,
   CLIMB_LIMIT = 1.05,
   TOUCH_BANK = 1.2,
   TOUCH_DEADZONE = 7
-const WRECK = 3.1
+const WRECK = 5
 const TRAIL = 34
 const SHEET = [10, 12, 4]
 const wake = new Float32Array(64 * 4)
@@ -436,6 +436,9 @@ function announce() {
   }
 }
 
+// What is left of the jet's momentum after it meets a slope.
+const skid = (v, normal) => add(v, normal, -dot(v, normal))
+
 // The jet is gone. Park the camera's subject where it ended and light it up.
 function crash() {
   const c = S.combat,
@@ -458,10 +461,11 @@ function crash() {
     r: 20,
     wreck: true,
     v: drift,
-    life: 4.2,
-    chunks: 34,
-    sparks: 120,
+    life: 11,
+    chunks: 46,
+    sparks: 320,
     normal,
+    push: grounded ? skid(S.direction, normal).map((v) => v * S.speed * 0.17) : undefined,
     lift: grounded ? 7 : 0,
   })
 }
@@ -472,7 +476,7 @@ function burnOut(real) {
   if (w.age >= WRECK) return reset()
   S.veil = smooth((w.age - WRECK + 0.45) / 0.4)
   // Full speed for the flash, then slow motion while the fireball opens.
-  const slow = S.still ? 0 : smooth((w.age - 0.07) / 0.1) * (1 - smooth((w.age - 0.75) / 1.1))
+  const slow = S.still ? 0 : smooth((w.age - 0.07) / 0.1) * (1 - smooth((w.age - 0.6) / 0.9))
   const dt = real * (1 - 0.8 * slow)
   S.time += dt
   S.speed *= Math.exp(-real * 5)
@@ -480,7 +484,7 @@ function burnOut(real) {
   ;[S.x, S.y, S.z] = add([S.x, S.y, S.z], w.v, dt)
   S.y = Math.max(S.y, ground(S.x, S.z) + 2)
   S.boost *= Math.exp(-real * 4)
-  w.back += (42 - w.back) * (1 - Math.exp(-real * 2.4))
+  w.back += (60 - w.back) * (1 - Math.exp(-real * 2.9))
   const level = Math.hypot(S.boom[0], S.boom[2]) > 0.1 ? S.boom : S.direction
   follow(real, unit([level[0], -0.26 * Math.hypot(level[0], level[2]), level[2]]), 9, 6)
   const c = S.combat
@@ -959,6 +963,33 @@ async function start() {
     { bytesPerRow: 128, rowsPerImage: 128 },
     [128, 128, 128],
   )
+  const billows = texture([128, 128, 128], 'rgba8unorm', BAKED, { dimension: '3d' })
+  const currents = texture([64, 64, 64], 'rgba8snorm', BAKED, { dimension: '3d' })
+  {
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    for (const [entryPoint, binding, target] of [
+      ['boil', 6, billows],
+      ['stir', 7, currents],
+    ]) {
+      const pipeline = await device.createComputePipelineAsync({
+        layout: 'auto',
+        compute: { module: blast, entryPoint },
+      })
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(
+        0,
+        device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [{ binding, resource: target.createView() }],
+        }),
+      )
+      const groups = target.width / 4
+      pass.dispatchWorkgroups(groups, groups, groups)
+    }
+    pass.end()
+    device.queue.submit([encoder.finish()])
+  }
   const linear = { magFilter: 'linear', minFilter: 'linear' }
   const repeat = device.createSampler({
     ...linear,
@@ -978,10 +1009,13 @@ async function start() {
   const edge = device.createSampler(linear)
   const compare = device.createSampler({ ...linear, compare: 'less-equal' })
 
-  const params = new Float32Array(44 + 64 * 4 + 36 + 4 + 4 * 12 + 4)
-  const blasts = params.subarray(340, 388)
+  const params = new Float32Array(44 + 64 * 4 + 36 + 4 + BLASTS * 20 + 4)
+  const WRECKED = params.length - 4
+  const blasts = params.subarray(340, WRECKED)
+  const pockets = new Float32Array(BLASTS * POCKETS * 8)
   const uniform = buffer(params, GPUBufferUsage.UNIFORM)
-  const particles = new Float32Array(4096 * 6 * 9)
+  const pocketBuffer = buffer(pockets, GPUBufferUsage.STORAGE)
+  const particles = new Float32Array(8192 * 6 * 9)
   const contacts = buffer(particles, GPUBufferUsage.VERTEX)
   const lut = texture([32, 16, 64], 'rgba16float', BAKED, { dimension: '3d' })
   const packed = new Uint8Array(
@@ -1290,9 +1324,11 @@ async function start() {
       }),
       burn: group(P.burn, {
         0: frame,
-        1: noise.createView(),
+        1: billows.createView(),
         2: repeat,
         3: T.worldDepth,
+        4: { buffer: pocketBuffer },
+        5: currents.createView(),
       }),
       composite: group(P.composite, {
         0: frame,
@@ -1372,13 +1408,18 @@ async function start() {
       params.set([path(z), profile(z), z, i, ...f, 0, ...r, 0], 300 + i * 12)
     }
     params.set([S.dew, S.deck, S.combat.struck ?? 0, S.brake], 336)
-    const live = fireballs(S.combat, V, blasts, (a, b) =>
+    const live = fireballs(S.combat, V, blasts, pockets, (a, b) =>
       cover.transmission(a, b, S.time, S.deck),
     )
     const gap = (p) => dot(add(p, V.position, -1), V.forward)
     const inFront = S.combat.blasts.some((b) => gap(b.p) < gap(V.jet))
-    params.set([Number(!!S.wreck), live, Number(inFront), S.veil ?? 0], 388)
-    const [hulls, plumes] = geometry(S.combat, V, particles)
+    params.set([Number(!!S.wreck), live, Number(inFront), S.veil ?? 0], WRECKED)
+    if (live) device.queue.writeBuffer(pocketBuffer, 0, pockets)
+    const [hulls, plumes] = geometry(
+      S.combat,
+      { ...V, travel: S.wreck ? S.wreck.v : S.direction.map((v) => v * S.speed) },
+      particles,
+    )
     device.queue.writeBuffer(contacts, 0, particles, 0, (hulls + plumes) * 9)
     const bandits = formation(S.combat.targets, poses)
     device.queue.writeBuffer(poseBuffer, 0, poses)

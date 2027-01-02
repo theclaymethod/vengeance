@@ -26,12 +26,20 @@
     left: 50%;
     transform: translateX(-50%);
     white-space: pre;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(3, 14, 22, 0.72);
+    box-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
     font:
       500 clamp(12px, 1.2vw, 19px) ui-monospace,
       monospace;
     text-shadow:
-      0 1px 5px #091a28,
-      0 0 12px #000;
+      0 0 2px #020e14,
+      0 1px 4px #020e14,
+      0 0 10px #000;
+  }
+  output:empty {
+    display: none;
   }
   nav,
   strong {

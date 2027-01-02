@@ -8,7 +8,7 @@ Serve this directory from localhost in Chrome with hardware WebGPU enabled.
 python3 -m http.server 47918 --bind 127.0.0.1
 ```
 
-Open http://127.0.0.1:47918/. The opening tour flies the canyon. Press P or steer to take control. P in free flight levels the wings and holds the current altitude. R restarts the tour at any time. A crash restarts it by itself after about three seconds.
+Open http://127.0.0.1:47918/. The opening tour flies the canyon. Press P or steer to take control. P in free flight levels the wings and holds the current altitude. R restarts the tour at any time. A crash restarts it by itself after about five seconds.
 
 - A/D or left/right roll. S or up pulls back, W or down pushes forward. A tap nudges and a hold builds to full travel. Let go and the jet rolls level, then eases its nose to the horizon. Q/E apply rudder.
 - F/C increase/decrease throttle. Hold B for the speed brake. Shift fires the afterburner and overrides braking. N mutes audio, which starts on the first key or canvas touch.
@@ -24,7 +24,11 @@ In free flight the control surfaces move first. Angular acceleration limits how 
 
 ## Impacts
 
-Terrain, bandits and the last missile hit all destroy the jet. Each crash gets a fireball, soot, sparks and burning wreckage. Time slows while the fireball opens, then the picture fades and the tour restarts. Steer at any point to take control again. Earlier missile hits burst against the airframe and slow time briefly, but the jet keeps flying. Only a collision with a bandit ahead counts, so a pursuer cannot ram you.
+Terrain, bandits and the last missile hit all destroy the jet. Each crash flashes, burns and leaves black smoke rising. Time slows while the fireball opens, then the picture fades and the tour restarts.
+
+An explosion is sixteen fuel pockets, not one sphere. Most light at once, three cook off late and four smoulder low. Each pocket keeps its own temperature, drag and lift, and inherits some of the momentum of whatever blew up. The shader joins them into one volume, carries billows on two octaves of curl noise and colours the fire with Planck's law. Cold air quenches the skin to soot first, so the last fire shows through the creases. The blast also lights the canyon, clouds and aircraft, and sends out a shock ring that starts near Mach 2. These are visual settings, not a fluid simulation.
+
+Steer at any point to take control again. Earlier missile hits burst against the airframe and slow time briefly, but the jet keeps flying. Only a collision with a bandit ahead counts, so a pursuer cannot ram you.
 
 ## Cloud hunt
 
@@ -40,7 +44,7 @@ Cloud wets the wings, so vortices thicken inside it and trail on for a few secon
 
 Speed pulls the chase camera back even in an unpowered dive. Afterburner adds a second kick.
 
-`prefers-reduced-motion` removes camera shake, speed streaks and edge blur, stops the boost zoom from overshooting, and turns off turbulence, hit jolts, slow motion and the shock-wave ripple. Explosions are dimmer.
+`prefers-reduced-motion` removes camera shake, speed streaks and edge blur, stops the boost zoom from overshooting, and turns off turbulence, hit jolts, slow motion and the shock-wave ripple. Explosions are dimmer and have no flash or shock ring.
 
 | File | Contents |
 | --- | --- |
@@ -50,7 +54,7 @@ Speed pulls the chase camera back even in an unpowered dive. Afterburner adds a 
 | `jet.wgsl` | Paint, metal, pilot gear, canopy, self-shadow, vortex ribbons and over-wing vapour |
 | `clouds.wgsl` | Quarter-resolution cloud march with route gates and displaced vapour |
 | `post.wgsl` | Afterburner plumes, speed effects, bloom and tone map |
-| `blast.wgsl` | Half-resolution ray-marched fireballs, clipped by scene depth |
+| `blast.wgsl` | Startup noise bakes and the half-resolution ray march of fire and soot, clipped by scene depth |
 | `hud.js` | Chase-camera projection, pitch ladder, ceiling, seeker and threat ring |
 | `combat.js`, `combat.wgsl` | Patrol, pursuit, acquisition, flares, projectile simulation and depth-tested effects |
 | `cover.js` | CPU copy of the cloud density in `clouds.wgsl`, used for sightlines. Change both together |

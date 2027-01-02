@@ -13,30 +13,34 @@ fn hash(p:vec2f)->f32{return fract(sin(dot(p,vec2f(12.9898,78.233)))*43758.5453)
 
 @group(0) @binding(11) var blastLayer:texture_2d<f32>;
 
-// A thin pressure shell bends the background as it expands.
-fn shock(r:vec3f)->vec2f{
- var bend=vec2f(0);
+struct Front{bend:vec2f,vapour:f32,dust:f32,halo:vec3f,shimmer:f32}
+// A pressure front bends the background and condenses a thin shell of vapour.
+// Where it meets the ground it lifts dust. Hot air glows and ripples around the fire.
+fn shock(r:vec3f,reach:f32)->Front{
+ var f=Front(vec2f(0),0.,0.,vec3f(0),0.);
  for(var k=0;k<i32(u.wreck.y);k++){
-  let b=u.blasts[k];
-  if(b.wave.y<=0.){continue;}
+  let b=u.blasts[k];let R=b.body.w;
   let v=b.body.xyz-u.camPos.xyz;
   let along=dot(v,r);
-  if(along<=0.){continue;}
   let miss=v-r*along;let d=length(miss);
-  let x=(d-b.wave.x)/(b.wave.x*.09+.6);
-  let out=-miss/max(d,.01);
-  bend+=vec2f(dot(out,u.camRight.xyz)/u.camUp.w,-dot(out,u.camUp.xyz))*exp(-x*x)*b.wave.y*b.look.w;
+  if(b.wave.y>0.&&along>0.){
+   let width=b.wave.x*.035+.7;
+   let x=(d-b.wave.x)/width;
+   let out=-miss/max(d,.01);
+   let seen=b.wave.y*b.look.w*smoothstep(.55,.9,reach/along);
+   f.bend+=vec2f(dot(out,u.camRight.xyz)/u.camUp.w,-dot(out,u.camUp.xyz))*exp(-x*x)*seen;
+   // Limb brightening: a sharp leading edge with a soft trailing veil.
+   f.vapour+=seen*select(exp(x*.55)*.7,1.,x>0.)*exp(-max(x,0.)*max(x,0.)*5.);
+   let sweep=(length(r*reach-v)-b.wave.x)/(width*1.8);
+   f.dust+=seen*exp(-sweep*sweep);
+  }
+  let c=b.core.xyz-u.camPos.xyz;
+  let near=dot(c,r);let h=length(c-r*near)+R*.3;
+  f.halo+=b.glow.rgb*b.look.w*R*(atan((reach-near)/h)+atan(near/h))/h;
+  let above=(c-r*near+u.camUp.xyz*R*.7)/(R*1.7);
+  f.shimmer+=b.wave.z*exp(-dot(above,above))*step(0.,near)*step(near-R,reach);
  }
- return bend;
-}
-fn firelight(p:vec3f)->vec3f{
- var sum=0.;
- for(var k=0;k<i32(u.wreck.y);k++){
-  let b=u.blasts[k];
-  let d=length(p-b.body.xyz)/b.body.w;
-  sum+=b.wave.z*b.look.w/(1.+d*d*.55);
- }
- return vec3f(3.6,1.5,.42)*min(sum,.55);
+ return f;
 }
 
 // The march stops at 1500 m, so everything beyond that is one surface.
@@ -169,10 +173,15 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  // Hot exhaust refracts whatever is behind it, well past the visible flame.
  let ripple=textureSampleLevel(grain,grainSampler,uv*vec2f(aspect,1.)*3.1+vec2f(t*1.9,-t*2.7),0.).gb-.5;
  let bursting=u.wreck.y>.5;
+ var front=Front(vec2f(0),0.,0.,vec3f(0),0.);
+ let reach=min(NEAR/max(textureLoad(worldDepth,pixel,0),1e-6)/max(dot(r,u.camFwd.xyz),.05),3000.);
  var shimmer=ripple*.016*exhaust.haze*(1.-textureSampleLevel(jetLayer,linearClamp,uv,0.).a);
 
  let inset=min(uv,1.-uv);
- if(bursting){shimmer+=shock(r)*smoothstep(0.,.07,min(inset.x,inset.y));}
+ if(bursting){
+  front=shock(r,reach);
+  shimmer+=(front.bend+ripple*.0035*min(front.shimmer,1.))*smoothstep(0.,.07,min(inset.x,inset.y));
+ }
  let smear=rush*smoothstep(.45,1.05,radius)*.031;
  var bg=vec3f(0);
  if(smear>0.){
@@ -187,9 +196,12 @@ fn plume(o:vec3f,d:vec3f,limit:f32,dither:f32)->Exhaust{
  }
  var blast=vec4f(0);
  if(bursting){
-  let reach=min(NEAR/max(textureLoad(worldDepth,pixel,0),1e-6)/max(dot(r,u.camFwd.xyz),.05),3000.);
-  bg*=1.+firelight(u.camPos.xyz+r*reach);
-  blast=textureSampleLevel(blastLayer,linearClamp,uv+shimmer,0.);
+  bg=mix(bg,vec3f(1.05,.86,.66),saturate(front.dust*16.)*.55*step(reach,2900.));
+  bg+=front.halo*.013+vec3f(.95,1.,1.08)*min(front.vapour*26.,.8);
+  let half=.5/vec2f(textureDimensions(blastLayer));
+  for(var k=0;k<4;k++){
+   blast+=textureSampleLevel(blastLayer,linearClamp,uv+shimmer+half*(vec2f(f32(k&1),f32(k>>1))*2.-1.),0.)*.25;
+  }
  }
  // Vapour is already soft, so one reconstruction serves both layers without smear.
  let vapour=upsample(uv+shimmer);

@@ -1,8 +1,10 @@
 diagnostic(off,derivative_uniformity);
 struct Blast {
- body:vec4f,  // xyz: centre, w: fireball radius
- look:vec4f,  // x: heat, y: opacity, z: seed, w: cloud transmission to the camera
- wave:vec4f,  // x: shock radius, y: shock strength, z: light, w: age
+ body:vec4f,  // xyz: centre, w: nominal radius
+ look:vec4f,  // x: growth of the billows, y: opacity, z: seed, w: cloud transmission to the camera
+ wave:vec4f,  // x: shock radius, y: shock strength, z: shimmer, w: age
+ glow:vec4f,  // rgb: light thrown on the scene, w: optical density
+ core:vec4f,  // xyz: centre of the burning pockets, w: metres eroded from the surface
 }
 struct Gate { center:vec4f, axis:vec4f, right:vec4f }
 struct Frame {
@@ -20,7 +22,7 @@ struct Frame {
  wake:array<vec4f,64>,
  gates:array<Gate,3>,
  air:vec4f,      // x: moisture on the wings, y: cloud deck closure, z: recent hit, w: speed brake
- blasts:array<Blast,4>,
+ blasts:array<Blast,6>,
  wreck:vec4f,    // x: jet destroyed, y: live blasts, z: fireball in front of the jet, w: fade
 }
 @group(0) @binding(0) var<uniform> u:Frame;
@@ -61,6 +63,23 @@ fn aerial(color:vec3f,p:vec3f)->vec3f{
  let clear=color*exp(-haze)+scatter*(1.-exp(-haze));
  let pale=mix(vec3f(.5,.56,.66),vec3f(.9,.74,.56),pow(max(dot(d,SUN),0.),3.));
  return mix(pale,clear,exp(-min(mist,1.4)));
+}
+// Planck's law at 610, 550 and 465 nm. Radiance is compressed to fit the display range.
+fn incandescence(kelvin:f32)->vec3f{
+ let c=vec3f(23587.,26160.,30942.);
+ let warm=1./max(kelvin,400.);
+ let hue=pow(vec3f(1.,1.678,3.885)*exp((c.r-c)*warm),vec3f(1.,1.6,1.3));
+ return hue*2.5*exp(c.r*.42*(1./1800.-warm));
+}
+// Every live fireball is a point light with a soft radius.
+fn blastLight(p:vec3f,n:vec3f)->vec3f{
+ var sum=vec3f(0);
+ for(var k=0;k<i32(u.wreck.y);k++){
+  let b=u.blasts[k];let R=b.body.w*.8;
+  let l=b.core.xyz-p;let d2=dot(l,l);
+  sum+=b.glow.rgb*(R*R/(R*R*.5+d2))*saturate(dot(n,l)*inverseSqrt(d2+.01)*.85+.15);
+ }
+ return sum;
 }
 struct Screen{@builtin(position) p:vec4f,@location(0) uv:vec2f}
 @vertex fn quad(@builtin(vertex_index)i:u32)->Screen{

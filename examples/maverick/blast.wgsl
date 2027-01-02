@@ -1,59 +1,174 @@
-@group(0) @binding(1) var noise:texture_3d<f32>;
+@group(0) @binding(1) var billows:texture_3d<f32>;
 @group(0) @binding(2) var wrap:sampler;
 @group(0) @binding(3) var worldDepth:texture_depth_multisampled_2d;
+struct Lobe{
+ at:vec4f,   // xyz: centre, w: radius
+ mood:vec4f, // x: kelvin, y: seconds since this pocket lit
+}
+const LOBES=16u;
+@group(0) @binding(4) var<storage,read> lobes:array<Lobe>;
+@group(0) @binding(5) var currents:texture_3d<f32>;
+@group(0) @binding(6) var billowsOut:texture_storage_3d<rgba8unorm,write>;
+@group(0) @binding(7) var currentsOut:texture_storage_3d<rgba8snorm,write>;
 
-fn grain(p:vec3f)->f32{return textureSampleLevel(noise,wrap,p/128.,0.).r;}
+// Startup bake. Everything tiles, so the march reads one texel where it would sum octaves.
+fn scramble(c:vec3i,n:i32)->vec3f{
+ var v=vec3u(((c%n)+n)%n)*1664525u+1013904223u+u32(n)*7919u;
+ v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;
+ v^=v>>vec3u(16u);
+ v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;
+ return vec3f(v)/4294967295.;
+}
+// Round bulges that meet in sharp creases.
+fn bulge(uv:vec3f,n:i32)->f32{
+ let p=uv*f32(n);let cell=vec3i(floor(p));
+ var best=9.;
+ for(var x=-1;x<2;x++){for(var y=-1;y<2;y++){for(var z=-1;z<2;z++){
+  let c=cell+vec3i(x,y,z);
+  let v=vec3f(c)+scramble(c,n)-p;
+  best=min(best,dot(v,v));
+ }}}
+ return 1.-min(sqrt(best),1.);
+}
+fn potential(uv:vec3f,n:i32)->vec3f{
+ let p=uv*f32(n);let c=vec3i(floor(p));let f=fract(p);
+ let t=f*f*f*(f*(f*6.-15.)+10.);
+ var sum=vec3f(0);
+ for(var k=0;k<8;k++){
+  let o=vec3i(k&1,(k>>1)&1,k>>2);
+  let w=mix(1.-t,t,vec3f(o));
+  sum+=(scramble(c+o,n)*2.-1.)*w.x*w.y*w.z;
+ }
+ return sum;
+}
+fn curl(uv:vec3f,n:i32)->vec3f{
+ let e=.08/f32(n);
+ let x=potential(uv+vec3f(e,0.,0.),n)-potential(uv-vec3f(e,0.,0.),n);
+ let y=potential(uv+vec3f(0.,e,0.),n)-potential(uv-vec3f(0.,e,0.),n);
+ let z=potential(uv+vec3f(0.,0.,e),n)-potential(uv-vec3f(0.,0.,e),n);
+ return vec3f(y.z-z.y,z.x-x.z,x.y-y.x)/.16;
+}
+@compute @workgroup_size(4,4,4) fn boil(@builtin(global_invocation_id) id:vec3u){
+ let uv=(vec3f(id)+.5)/vec3f(textureDimensions(billowsOut));
+ let coarse=bulge(uv,4)*.68+bulge(uv,8)*.32;
+ let fine=bulge(uv,8)*.5+bulge(uv,16)*.32+bulge(uv,32)*.18;
+ let pocket=potential(uv,4).x*.62+potential(uv,8).x*.38;
+ textureStore(billowsOut,id,vec4f(coarse,fine,pocket*.5+.5,1.));
+}
+@compute @workgroup_size(4,4,4) fn stir(@builtin(global_invocation_id) id:vec3u){
+ let uv=(vec3f(id)+.5)/vec3f(textureDimensions(currentsOut));
+ textureStore(currentsOut,id,vec4f((curl(uv,4)*.66+curl(uv,8)*.34)*.5,0.));
+}
+
+var<private> near:array<u32,16>;
+var<private> count:u32;
 fn dither(p:vec2f)->f32{return fract(52.9829189*fract(dot(p,vec2f(.06711056,.00583715))));}
-struct Puff{depth:f32,rough:f32}
-// Distance below the billowing surface, in units of the fireball radius.
-fn billow(q:vec3f,b:Blast,fine:bool)->Puff{
- let s=b.look.z;let roll=b.wave.w*.55;
- let lump=grain(q*2.3+vec3f(s,-roll,s*.7));
- let fold=abs(grain(q*5.4+vec3f(s*1.3,-roll*2.2,s))*2.-1.);
- var rough=fold*.62;
- if(fine){
-  rough+=abs(grain(q*12.3+vec3f(s,-roll*3.6,-s))*2.-1.)*.27+grain(q*27.+vec3f(0.,-roll*6.,s))*.14;
- }else{rough+=.2;}
- return Puff(.82-length(q*vec3f(1.,.94,1.))+(lump-.5)*.95-(rough-.42)*.5,rough);
+struct Mass{depth:f32,kelvin:f32}
+// Smooth union of the pockets near this ray. Each keeps its own temperature.
+fn gather(p:vec3f,R:f32)->Mass{
+ let blend=R*.1;
+ var sum=1e-20;var heat=0.;
+ for(var i=0u;i<count;i++){
+  let l=lobes[near[i]];
+  let w=exp(clamp((l.at.w-length(p-l.at.xyz))/blend,-40.,40.));
+  sum+=w;heat+=w*l.mood.x;
+ }
+ return Mass(blend*log(sum),heat/sum);
 }
-fn ember(t:f32)->vec3f{
- return vec3f(.95,.11,.008)*smoothstep(.12,.4,t)+vec3f(1.9,.66,.05)*smoothstep(.36,.72,t)+vec3f(2.6,1.9,.62)*smoothstep(.7,1.2,t);
+struct Fold{rise:f32,crease:f32,pocket:f32}
+fn domain(p:vec3f,b:Blast)->vec3f{
+ return (p-b.body.xyz)/(b.body.w*b.look.x);
 }
-// One bounded march per fireball, at half resolution and clipped by scene depth.
+// Two octaves of curl carry the billows, so folds roll over instead of scrolling.
+fn fold(p:vec3f,b:Blast,fine:bool)->Fold{
+ let t=b.wave.w;let s=vec3f(b.look.z*.137,b.look.z*.071,b.look.z*.193);
+ var q=domain(p,b);
+ q+=textureSampleLevel(currents,wrap,q*.19+s-vec3f(0.,t*.03,0.),0.).xyz*(.1+.05*(1.-exp(-t*.9)));
+ let body=textureSampleLevel(billows,wrap,q*.29+s-vec3f(0.,t*.022,0.),0.);
+ if(!fine){return Fold((body.r-.44)*1.02,.5,body.b);}
+ q+=textureSampleLevel(currents,wrap,q*.61+s.zxy-vec3f(0.,t*.09,0.),0.).xyz*.028;
+ let skin=textureSampleLevel(billows,wrap,q*.83+s.yzx-vec3f(0.,t*.05,0.),0.);
+ let grit=textureSampleLevel(billows,wrap,q*2.7+s-vec3f(0.,t*.12,0.),0.);
+ let crease=1.-saturate((body.r-.2)*.95+(skin.g-.3)*.75+(grit.g-.4)*.3);
+ return Fold((body.r-.44)*1.02+(skin.g-.42)*.44+(grit.g-.42)*.11,crease,body.b*.6+skin.b*.4);
+}
+fn thickness(p:vec3f,b:Blast,amp:f32)->f32{
+ return gather(p,b.body.w).depth+fold(p,b,false).rise*amp-b.core.w;
+}
+fn lobe(mu:f32,g:f32)->f32{return (1.-g*g)/pow(1.+g*g-2.*g*mu,1.5);}
+
 @fragment fn burn(i:Screen)->@location(0) vec4f{
- let d=ray(i.uv);
+ let d=ray(i.uv);let eye=u.camPos.xyz;
  let full=vec2f(textureDimensions(worldDepth));
  let raw=textureLoad(worldDepth,vec2i(min(i.uv,vec2f(.9999))*full),0);
  let scene=min(NEAR/max(raw,1e-6)/max(dot(d,u.camFwd.xyz),.05),6000.);
  let jitter=dither(i.p.xy);
+ let mu=dot(d,SUN);
+ // Soot scatters forward: a silver rim against the sun, near black away from it.
+ let phase=.55+.34*lobe(mu,.62)+.1*lobe(mu,-.25);
  var out=vec4f(0);
  for(var k=0;k<i32(u.wreck.y);k++){
   let b=u.blasts[k];let R=b.body.w;
-  let o=(u.camPos.xyz-b.body.xyz)/R;
-  let mid=-dot(o,d);let chord=1.72-dot(o,o)+mid*mid;
-  if(chord<=0.){continue;}
-  let enter=max(mid-sqrt(chord),0.);
-  let leave=min(mid+sqrt(chord),scene/R);
-  if(leave<=enter){continue;}
-  let stride=(leave-enter)/30.;
-  var light=vec3f(0);var clear=1.;
-  for(var j=0;j<30;j++){
-   let t=enter+(f32(j)+jitter)*stride;
-   let q=o+d*t;
-   let puff=billow(q,b,true);
-   if(puff.depth<=0.){continue;}
-   let body=saturate(puff.depth*7.)*saturate((scene/R-t)*9.)*saturate((t*R-1.)*.25);
-   let a=1.-exp(-body*stride*13.);
-   // The skin cools to soot first. Folds keep showing the fire beneath it.
-   let heat=b.look.x*(.5+puff.depth*.85)+(.43-puff.rough)*2.1*min(b.look.x*1.8,1.)-.05;
-   let shade=exp(-max(billow(q+SUN*.24,b,false).depth,0.)*5.);
-   let soot=mix(vec3f(.018,.016,.016),vec3f(.062,.054,.049),puff.rough)*(SUN_LIGHT*.62*shade+vec3f(.3,.36,.46)*(.7+.3*q.y));
-   light+=(soot+ember(heat))*a*clear;
-   clear*=1.-a;
-   if(clear<.02){break;}
+  let cover=b.look.y;
+  if(cover<=.003){continue;}
+  let amp=R*min(1.,.18+b.wave.w*6.);
+  let margin=amp*.6;
+  var enter=1e5;var leave=0.;count=0u;
+  for(var j=0u;j<LOBES;j++){
+   let at=lobes[u32(k)*LOBES+j].at;
+   if(at.w<=0.){continue;}
+   let v=at.xyz-eye;let along=dot(v,d);
+   let reach=at.w+margin+R*.16;
+   let h=reach*reach-dot(v,v)+along*along;
+   if(h<=0.){continue;}
+   let half=sqrt(h);
+   if(along+half<0.){continue;}
+   enter=min(enter,along-half);leave=max(leave,along+half);
+   near[count]=u32(k)*LOBES+j;count++;
   }
-  let cover=b.look.y*b.look.w;
-  out=vec4f(out.rgb*(1.-(1.-clear)*cover)+light*cover,1.-(1.-out.a)*(1.-(1.-clear)*cover));
+  enter=max(enter,.5);leave=min(leave,scene);
+  if(count==0u||leave<=enter){continue;}
+  let sigma=b.glow.w/R;
+  let fineStep=R*.045;
+  var light=vec3f(0);var clear=1.;
+  var t=enter+jitter*fineStep;
+  for(var j=0;j<84;j++){
+   if(t>=leave||clear<.02){break;}
+   let p=eye+d*t;
+   let mass=gather(p,R);
+   let rough=mass.depth-b.core.w;
+   if(rough<-margin){t+=max(-rough-margin,fineStep);continue;}
+   let f=fold(p,b,true);
+   let depth=rough+f.rise*amp;
+   if(depth<=0.){t+=max(-depth*.55,fineStep*.8);continue;}
+   let stride=fineStep*(1.+t*.0012);
+   let solid=saturate(depth/(R*.05))*saturate((scene-t)/(R*.1))*saturate((t-1.)*.2);
+   let a=1.-exp(-solid*sigma*stride);
+   // Cold air quenches the skin first. Creases and deep pockets stay lit.
+   let inside=saturate(depth/(R*.22));
+   let quench=saturate(b.wave.w*5.)*(1.-inside)*(1.-f.crease);
+   let kelvin=mass.kelvin*(1.02-.62*quench+(f.pocket-.5)*.75*saturate(b.wave.w*9.)+(f.crease-.5)*.22);
+   var tau=0.;
+   tau+=saturate(thickness(p+SUN*R*.1,b,amp)/(R*.07))*.1;
+   tau+=saturate(thickness(p+SUN*R*.28,b,amp)/(R*.07))*.22;
+   tau+=saturate(thickness(p+SUN*R*.66,b,amp)/(R*.07))*.45;
+   tau*=b.glow.w;
+   let sun=exp(-tau)*.88+exp(-tau*.22)*.12;
+   let open=exp(-max(thickness(p+vec3f(0.,R*.2,0.),b,amp),0.)/(R*.13))*.75+.25;
+   let rim=mix(.8,1.,inside)*mix(1.15,.3,f.crease);
+   let albedo=mix(vec3f(.02,.0185,.018),vec3f(.046,.043,.041),saturate(b.wave.w*.25));
+   let toFire=(p-b.core.xyz)/R;
+   let warmth=b.glow.rgb*.3*exp(-dot(toFire,toFire)*.9);
+   let soot=albedo*rim*(SUN_LIGHT*sun*phase+vec3f(.5,.62,.84)*open+warmth);
+   light+=(soot+incandescence(kelvin))*a*clear;
+   clear*=1.-a;
+   t+=stride;
+  }
+  clear=max(clear-.02,0.)/.98;
+  let hide=(1.-clear)*cover;
+  // Cloud in front veils the fire. It never makes the smoke itself transparent.
+  let veil=(vec3f(.78,.8,.84)+b.glow.rgb*.12)*hide*(1.-b.look.w);
+  out=vec4f(out.rgb*(1.-hide)+light*cover*b.look.w+veil,1.-(1.-out.a)*(1.-hide));
  }
  return out;
 }

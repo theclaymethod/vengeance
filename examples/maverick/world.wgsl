@@ -389,6 +389,7 @@ fn jetShade(p:vec3f)->f32{
   let l=nozzle-p;let d2=dot(l,l);
   color+=albedo*vec3f(1.,.46,.18)*u.jetPos.w*420./(40.+d2)*max(dot(shadedNormal,l*inverseSqrt(d2)),0.);
  }
+ if(u.wreck.y>.5){color+=(albedo*(1.-water*.7)+water*.05)*blastLight(p,shadedNormal);}
  color+=sky(reflect(-view,shadedNormal))*damp*(1.-water)*(.01+.3*pow(1.-max(dot(view,shadedNormal),0.),5.))*.5;
  return vec4f(layered(floorFog(color,p,.3+.5*shadow),p),1);
 }

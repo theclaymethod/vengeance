@@ -196,16 +196,6 @@ fn vertex(mut out: [f32], mut n: u64, p: math.DVec3, normal: math.DVec3, color: 
     n += 9
 }
 
-fn quad(mut out: [f32], mut n: u64, a: math.DVec3, b: math.DVec3, c: math.DVec3, d: math.DVec3, color: math.Vec3) {
-    let normal = c.sub(a).cross(d.sub(b)).normalize_or_zero()
-    vertex(mut out, mut n, a, normal, color)
-    vertex(mut out, mut n, b, normal, color)
-    vertex(mut out, mut n, c, normal, color)
-    vertex(mut out, mut n, a, normal, color)
-    vertex(mut out, mut n, c, normal, color)
-    vertex(mut out, mut n, d, normal, color)
-}
-
 fn corner(mut out: [f32], mut n: u64, s: Sheet, u: f64, v: f64, color: math.Vec3) {
     let p = s.at(u, v)
     let du = s.at(u + 0.03, v).sub(s.at(u - 0.03, v))
@@ -235,50 +225,6 @@ fn sheet(mut out: [f32], mut n: u64, s: Sheet, arm: bool) {
             corner(mut out, mut n, s, u0, v1, color)
         }
     }
-}
-
-// An original twin-engine jump plane. Its open door sits beside the flier.
-fn plane(a: [f64], mut out: [f32], mut i: u64, mut cloth: [f32], mut n: u64) {
-    let t = a[31]
-    let gone = a[32]
-    let c = math.DVec3.new(a[36] + 1.55 + 2.4 * gone * gone, a[37] + 0.25 + 0.7 * gone * gone, a[38] + 52.0 * t)
-    let bank = std.num.min(0.5, gone * 0.22)
-    let (sb, cb) = std.f64.sin_cos(bank)
-    let f = Frame { p: c, right: math.DVec3.new(cb, -sb, 0.0), up: math.DVec3.new(sb, cb, 0.0), forward: math.DVec3.new(0.0, 0.0, 1.0) }
-    let paint = math.Vec3.new(0.62, 0.68, 0.72)
-    let stripe = math.Vec3.new(0.95, 0.3, 0.05)
-    let black = math.Vec3.new(0.02, 0.03, 0.045)
-    let glass = math.Vec3.new(0.16, 0.34, 0.46)
-    bone(mut out, mut i, f.at(0.0, 0.0, -2.6), f.at(0.0, 0.0, 2.8), 1.18, 1.18, paint)
-    bone(mut out, mut i, f.at(0.0, 0.0, 2.8), f.at(0.0, -0.22, 5.3), 1.18, 0.46, paint)
-    bone(mut out, mut i, f.at(0.0, 0.0, -2.6), f.at(0.0, 0.52, -7.6), 1.18, 0.24, paint)
-    bone(mut out, mut i, f.at(0.0, 0.3, 3.4), f.at(0.0, 0.16, 4.35), 0.9, 0.62, glass)
-    for s in 0..2 {
-        let k: f64 = if s == 0 { -1.0 } else { 1.0 }
-        bone(mut out, mut i, f.at(k * 1.15, -0.42, -2.5), f.at(k * 1.15, -0.42, 3.0), 0.075, 0.075, stripe)
-        for w in 0..3 {
-            let z = 1.25 + 0.72 * w.to_f64()
-            bone(mut out, mut i, f.at(k * 1.08, 0.38, z), f.at(k * 1.08, 0.38, z + 0.2), 0.16, 0.16, glass)
-        }
-        bone(mut out, mut i, f.at(k * 3.3, 1.02, -0.4), f.at(k * 3.3, 1.02, 2.0), 0.47, 0.34, paint)
-        for blade in 0..3 {
-            let spin = t * 43.0 + 2.0943951 * blade.to_f64()
-            let (ss, cs) = std.f64.sin_cos(spin)
-            bone(mut out, mut i, f.at(k * 3.3, 1.02, 2.4), f.at(k * 3.3 + cs * 1.15, 1.02 + ss * 1.15, 2.4), 0.07, 0.035, black)
-        }
-        let lamp = if s == 0 { math.Vec3.new(3.2, 0.12, 0.08) } else { math.Vec3.new(0.1, 2.8, 0.7) }
-        bone(mut out, mut i, f.at(k * 8.55, 1.34, 0.4), f.at(k * 8.55, 1.34, 0.6), 0.09, 0.09, lamp)
-        quad(mut cloth, mut n, f.at(k * 0.2, 1.3, 1.5), f.at(k * 8.6, 1.36, 0.95), f.at(k * 8.6, 1.34, -0.1), f.at(k * 0.2, 1.24, -0.6), paint)
-        quad(mut cloth, mut n, f.at(k * 6.6, 1.37, 1.06), f.at(k * 8.6, 1.37, 0.94), f.at(k * 8.6, 1.35, -0.08), f.at(k * 6.6, 1.34, -0.22), stripe)
-        quad(mut cloth, mut n, f.at(k * 0.2, 0.52, -6.3), f.at(k * 3.4, 0.56, -7.1), f.at(k * 3.4, 0.56, -7.8), f.at(k * 0.2, 0.52, -7.7), paint)
-    }
-    quad(mut cloth, mut n, f.at(0.0, 0.6, -5.6), f.at(0.0, 3.3, -7.5), f.at(0.0, 3.3, -8.3), f.at(0.0, 0.6, -7.9), stripe)
-    // The open jump door and its lit sill.
-    quad(mut cloth, mut n, f.at(-1.2, -0.72, -0.95), f.at(-1.2, 0.72, -0.95), f.at(-1.2, 0.72, 0.65), f.at(-1.2, -0.72, 0.65), black)
-    for z in [-1.0f64, 0.7] {
-        bone(mut out, mut i, f.at(-1.2, -0.74, z), f.at(-1.2, 0.74, z), 0.055, 0.055, stripe)
-    }
-    bone(mut out, mut i, f.at(-1.22, -0.78, -0.95), f.at(-1.22, -0.78, 0.65), 0.06, 0.06, math.Vec3.new(2.4, 1.5, 0.5))
 }
 
 struct Frame {
@@ -489,7 +435,7 @@ pub fn pose(mut a: [f64], mut out: [f32], mut cloth: [f32]) -> i32 {
         bone(mut out, mut i, foot, toe, 0.073, 0.055, dark)
         bone(mut out, mut i, foot.add(sole), toe.add(sole), 0.034, 0.025, copper)
     }
-    if a[30] >= 1.0 && a[31] < 8.0 { plane(a, mut out, mut i, mut cloth, mut n) }
+
     a[40] = (n / 9).to_f64()
     (i / 12).to_i32()
 }

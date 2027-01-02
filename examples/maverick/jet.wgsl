@@ -348,6 +348,11 @@ fn insignia(p:vec2f)->f32{
  let low=1.-.65*smoothstep(150.,480.,u.jetPos.y);
  let under=saturate(.18-n.y*.9);
  color+=(albedo*1.25+f0*.35)*vec3f(.95,.4,.12)*under*low*occlusion;
+ for(var k=0;k<i32(u.wreck.y);k++){
+  let b=u.blasts[k];
+  color+=ggx(n,v,normalize(b.core.xyz-i.p),max(rough,.16),f0)*b.glow.rgb/(1.+dot(b.core.xyz-i.p,b.core.xyz-i.p)/(b.body.w*b.body.w));
+ }
+ color+=(albedo*1.5+f0*.3)*blastLight(i.p,n)*occlusion;
  // Afterburner spill on the tail.
  for(var k=0;k<2;k++){
   let s=f32(k*2-1);

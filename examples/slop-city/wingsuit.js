@@ -132,7 +132,10 @@ export class Wingsuit extends Swing {
     const chase = [-Math.sin(yaw) * distance, rise, -Math.cos(yaw) * distance]
     // Open beside the door, then fall in behind.
     const t = ease((air - 0.15) / 1.7)
-    const side = portrait ? [-4.6, 1.5, -7.4] : [-4.4, 1.15, -5.2]
+    // Track from a rear three-quarter view of the full span to the lit ramp.
+    const wide = still ? 0 : 1 - ease((this.time - air) / 2)
+    const side = portrait ? [-2.4 - 3 * wide, .68 + 1.6 * wide, -8 - 7 * wide]
+      : [-2.25 - 6.9 * wide, .52 + 2 * wide, -6.6 - 10.5 * wide]
     const mix = (a, b) => a + (b - a) * t
     const angle = Math.atan2(-side[0], -side[2])
     return {
@@ -140,7 +143,7 @@ export class Wingsuit extends Swing {
       eye: [x + mix(side[0], chase[0]), y + mix(side[1], chase[1]), z + mix(side[2], chase[2])],
       yaw: mix(angle, yaw),
       lens: (portrait ? 1.2 : 1.6) * (still ? 1 : 1 - 0.14 * this.follow[2]),
-      pitch: mix(0.2, pitch),
+      pitch: mix(.088 + wide * .045, pitch),
       roll: still ? 0 : mix(0, bank * 0.24),
     }
   }

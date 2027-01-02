@@ -339,10 +339,10 @@ function home(s, a, dt, { ground, cover }) {
     explode(s, add(p, unit(a.v), -6), {
       r: lethal ? 9 : 3.7,
       v: velocity.map((v) => v * (lethal ? 0.5 : 1)),
-      drag: lethal ? 1.1 : 0.12,
-      life: lethal ? 1.1 : 0.7,
-      chunks: lethal ? 0 : 6,
-      sparks: 46,
+      drag: lethal ? 1.1 : 0.35,
+      life: lethal ? 2 : 1.5,
+      chunks: lethal ? 0 : 9,
+      sparks: 90,
       jolt: lethal ? 0 : 1,
     })
     if (!s.still) s.rollRate += 1.5
@@ -356,17 +356,74 @@ function home(s, a, dt, { ground, cover }) {
   }
   const flying = a.life > 0 && a.p[1] > ground(a.p[0], a.p[2])
   if (!flying && a.decoy)
-    explode(s, a.p, { r: 9, v: a.v.map((v) => v * 0.5), life: 1.5, chunks: 5, sparks: 40 })
+    explode(s, a.p, { r: 9, v: a.v.map((v) => v * 0.5), life: 4, chunks: 8, sparks: 80 })
   else if (!flying && a.life > 0)
-    explode(s, a.p, { r: 11, life: 2, chunks: 7, sparks: 40, lift: 3 })
+    explode(s, a.p, { r: 11, life: 5, chunks: 10, sparks: 80, lift: 3 })
   return flying
+}
+export const BLASTS = 6
+export const POCKETS = 16
+const BLAST_FLOATS = 20
+const chance = (n) => {
+  const x = Math.sin(n * 127.1) * 43758.5453
+  return x - Math.floor(x)
+}
+// A detonation is a handful of fuel pockets, not one sphere. Most light at once,
+// three cook off late, and the last four smoulder low and hold the smoke together.
+function ignite(seed, normal, push) {
+  return Array.from({ length: POCKETS }, (_, i) => {
+    const h = (k) => chance(seed + i * 3.17 + k * 0.73),
+      late = i >= 9 && i < 12,
+      low = i >= 12,
+      y = 1 - (2 * ((i * 7) % POCKETS) + 1) / POCKETS,
+      flat = Math.sqrt(1 - y * y),
+      turn = i * 2.39996 + h(0)
+    let out = [Math.cos(turn) * flat, y, Math.sin(turn) * flat]
+    if (normal) out = unit(add(out, normal, Math.max(0, -dot(out, normal)) * 2 + (low ? 0 : 0.35)))
+    return {
+      out,
+      push: push.map((v) => v * (low ? 0.25 : 0.35 + 0.95 * h(1))),
+      delay: late ? 0.2 + 0.4 * h(2) : low ? 0.04 : 0.13 * h(2) * h(3),
+      reach: i === 0 ? 0.1 : low ? 0.5 + 0.35 * h(4) : late ? 0.75 + 0.45 * h(4) : 0.4 + 0.62 * h(4),
+      size: low ? 0.3 + 0.16 * h(5) : late ? 0.26 + 0.12 * h(5) : 0.27 + 0.27 * h(5),
+      lift: low ? 0.12 + 0.25 * h(6) : 0.65 + 0.75 * h(6),
+      lag: low ? 0.5 + 0.4 * h(7) : 0.5 * h(7) * h(8),
+      cooling: low ? 2.6 : late ? 1.1 : 0.6 + 0.9 * h(9),
+      peak: low ? 1700 : late ? 2450 : 1900 + 380 * h(10),
+    }
+  })
+}
+// Where each pocket is now: thrown out hard, stopped by drag, then lifted by its own heat.
+function pocket(a, b, trail) {
+  const t = b.age - a.delay
+  if (t <= 0) return null
+  const open = 1 - Math.exp(-t * 7.5),
+    rise = a.lift * ((0.34 * t * t) / (0.5 + t)),
+    spread = a.reach * (open + 0.07 * t)
+  let p = add(b.p, a.out, spread * b.r)
+  p = add(p, a.push, (1 - Math.exp(-t * 2.2)) / 2.2)
+  p = add(p, trail, a.lag)
+  p[1] += rise * b.r
+  return {
+    p,
+    r: b.r * a.size * (0.25 + 0.75 * (1 - Math.exp(-t * 11)) + 0.3 * (1 - Math.exp(-t * 0.8)) + 0.03 * t),
+    kelvin: 640 + ((a.peak - 640) * Math.exp(-t * a.cooling) + (b.still ? 0 : 950) * Math.exp(-t * 16)) * (b.still ? 0.86 : 1),
+    t,
+  }
+}
+// Display colour of a glowing body. incandescence in common.wgsl is the same curve.
+const glowing = (kelvin) => {
+  const radiance = 2.5 * Math.exp(23587 * 0.42 * (1 / 1800 - 1 / kelvin))
+  return [[23587, 1, 1], [26160, 1.678, 1.6], [30942, 3.885, 1.3]].map(
+    ([c, k, power]) => radiance * (k * Math.exp((23587 - c) / kelvin)) ** power,
+  )
 }
 // Fireball, pressure wave, burning wreckage and sparks. The volume itself is
 // marched in blast.wgsl. `normal` throws everything off a slope.
 export function explode(
   s,
   p,
-  { r, v = [0, 0, 0], life = 3, chunks = 0, sparks = 0, normal, lift = 0, drag = 1.1, paint = STEEL, jolt = 0, wreck = false },
+  { r, v = [0, 0, 0], life = 3, chunks = 0, sparks = 0, normal, lift = 0, drag = 1.1, paint = STEEL, jolt = 0, wreck = false, push = [0, 0, 0] },
 ) {
   const c = s.combat,
     size = r / 20
@@ -380,10 +437,12 @@ export function explode(
     still: s.still,
     drag,
     wreck,
+    from: p,
+    pockets: ignite(c.serial * 13.7, normal, push),
   })
-  if (c.blasts.length > 4) c.blasts.shift()
+  if (c.blasts.length > BLASTS) c.blasts.shift()
   if (!s.still) {
-    s.shake = Math.max(s.shake, clamp((r * 1.1) / Math.max(20, length(delta(p, origin(s)))), 0, 1))
+    s.shake = Math.max(s.shake, clamp((r * 1.3) / Math.max(20, length(delta(p, origin(s)))), 0, 1))
     s.hitch = Math.max(s.hitch, jolt)
   }
   const spray = (i, count) => {
@@ -396,24 +455,27 @@ export function explode(
     const out = spray(i, chunks)
     c.chunks.push({
       p: add(p, out, 2),
-      v: add(v, out, (26 + ((i * 17) % 41)) * (0.55 + 0.45 * size)),
-      size: (0.3 + ((i * 7) % 10) * 0.085) * (0.6 + 0.5 * size),
+      v: add(add(v, push, 0.5), out, (30 + ((i * 17) % 53)) * (0.55 + 0.45 * size)),
+      size: (0.13 + ((i * 7) % 10) ** 2 * 0.0075) * (0.6 + 0.5 * size),
       seed: i * 2.31,
       spin: (s.still ? 1.5 : 5) + (i % 7),
-      smoky: i % 2 === 0,
+      smoky: i % 5 === 0,
       paint,
-      life: 2 + (i % 5) * 0.4,
+      kelvin: 1500 + ((i * 37) % 11) * 60,
+      age: 0,
+      life: 2.4 + (i % 5) * 0.5,
     })
   }
   for (let i = 0; i < sparks; i++) {
-    const ttl = 0.5 + ((i * 11) % 13) * 0.075
+    const ttl = 0.45 + ((i * 11) % 13) ** 2 * 0.011
     c.particles.push({
       p,
-      v: add(v, spray(i, sparks), (40 + ((i * 29) % 67)) * (0.5 + 0.5 * size)),
-      r: 0.07 + 0.05 * size,
+      v: add(add(v, push, 0.4), spray(i, sparks), (34 + ((i * 29) % 97) * 1.1) * (0.5 + 0.5 * size)),
+      r: 0.035 + ((i * 5) % 7) * 0.008 * (0.5 + size),
       ttl,
       life: ttl,
-      drag: 1.1,
+      drag: 0.9 + (i % 5) * 0.35,
+      kelvin: 2500 - ((i * 13) % 7) * 90,
       spark: true,
     })
   }
@@ -439,9 +501,9 @@ function shatter(s, b) {
   explode(s, b.p, {
     r: 17,
     v: b.v.map((v) => v * 0.45),
-    life: 3.2,
-    chunks: 20,
-    sparks: 70,
+    life: 8,
+    chunks: 30,
+    sparks: 190,
     paint: SPLINTER,
   })
 }
@@ -450,12 +512,13 @@ export function settle(c, dt, ground) {
   for (const b of c.blasts) {
     b.age += dt
     b.v = b.v.map((v) => v * Math.exp(-dt * b.drag))
-    b.p = add(add(b.p, b.v, dt), [0, 1, 0], dt * b.r * 0.16)
+    b.p = add(b.p, b.v, dt)
   }
   c.blasts = c.blasts.filter((b) => b.age < b.life)
   c.chunks = c.chunks.filter((a) => {
     const old = a.p
-    a.v = a.v.map((v) => v * Math.exp(-dt * 0.35))
+    a.age += dt
+    a.v = a.v.map((v) => v * Math.exp(-dt * 0.55))
     a.v[1] -= dt * 19
     a.p = add(old, a.v, dt)
     const floor = ground(a.p[0], a.p[2])
@@ -464,7 +527,22 @@ export function settle(c, dt, ground) {
       a.v = [a.v[0] * 0.55, Math.abs(a.v[1]) * 0.3, a.v[2] * 0.55]
       a.spin *= 0.6
     }
-    if (a.smoky && a.life > 0.7) trail(c, a, old, 1.9, [0, 2, 0], 0.8, 0.95, SOOT, 0.5)
+    if (a.smoky && a.life > 0.5) {
+      const from = c.particles.length,
+        width = 0.2 + a.size * 0.9
+      trail(c, a, old, width * 0.6, [0, 2.2, 0], width, 1.3, SOOT, 0.8 * Math.min(1, a.life))
+      for (const q of c.particles.slice(from)) {
+        const n = (c.soot = ((c.soot ?? 0) + 1) % 997),
+          stray = [0, 1, 2].map((k) => (chance(n + k * 0.31) - 0.5) * width * 1.3)
+        Object.assign(q, {
+          p: add(q.p, stray, 1),
+          v: add(q.v, stray, 1.6),
+          r: width * (0.55 + 0.9 * chance(n + 0.77)),
+          kelvin: a.kelvin * (0.82 + 0.3 * chance(n + 0.53)) * Math.exp(-a.age * 0.5),
+          ball: 1 + (n % 23),
+        })
+      }
+    }
     return (a.life -= dt) > 0
   })
   c.particles = c.particles.filter((a) => {
@@ -474,35 +552,63 @@ export function settle(c, dt, ground) {
     return (a.life -= dt) > 0
   })
 }
-// Packs the live fireballs for the shaders. Returns how many there are.
-export function fireballs(c, V, out, sightline) {
+// Packs the live fireballs for the shaders, far to near. Returns how many there are.
+export function fireballs(c, V, out, pockets, sightline) {
   out.fill(0)
-  c.blasts.forEach((b, i) => {
+  pockets.fill(0)
+  const range = (b) => length(delta(b.p, V.position))
+  const live = [...c.blasts].sort((a, b) => range(b) - range(a))
+  live.forEach((b, i) => {
     const t = b.age,
-      grow = 1 - Math.exp(-t * 6.5),
-      fade = clamp((b.life - t) / (b.life * 0.45), 0, 1),
-      heat = (b.still ? 0.75 : 1) * Math.exp((-t * 5.6) / (b.life + 0.6)),
-      // Fireballs thin out as the jet flies through them.
-      range = length(delta(b.p, V.position)),
-      clear = b.wreck ? 1 : clamp((range / b.r - 1) / 1.8, 0, 1),
-      wave = clamp(1 - t / 0.55, 0, 1)
+      far = range(b),
+      // Smoke thins out as the jet flies through it.
+      clear = b.wreck ? 1 : clamp((far / b.r - 1.1) / 1.8, 0, 1),
+      fade = clamp((b.life - t) / (b.life * 0.4), 0, 1),
+      calm = b.still ? 0 : 1,
+      wave = clamp(1 - t / 0.6, 0, 1)
+    let trail = delta(b.from, b.p)
+    const stretch = length(trail)
+    if (stretch > b.r * 3) trail = trail.map((x) => (x * b.r * 3) / stretch)
+    let core = [0, 0, 0],
+      weight = 0
+    b.pockets.forEach((a, k) => {
+      const q = pocket(a, b, trail)
+      if (!q) return
+      pockets.set([...q.p, q.r, q.kelvin, q.t, 0, 0], (i * POCKETS + k) * 8)
+      const w = q.r * q.r * Math.exp(-9900 / q.kelvin) + 1e-9
+      core = add(core, q.p, w)
+      weight += w
+    })
+    core = weight ? core.map((x) => x / weight) : b.p
+    const flash = calm * 26 * Math.exp(-t * 24),
+      burning = 5.5 * Math.exp(-t * 1.5) * (1 - Math.exp(-t * 30)) * (b.still ? 0.6 : 1),
+      cookoff = b.pockets.slice(9, 12).reduce((n, a) => n + 2.4 * calm * Math.exp(-(((t - a.delay - 0.05) / 0.07) ** 2)), 0),
+      flicker = 1 + calm * 0.12 * Math.sin(t * 47 + b.seed) * Math.sin(t * 29),
+      power = (flash + burning * flicker + cookoff) * fade * clear,
+      hue = glowing(1750 + 1000 * Math.exp(-t * 9))
     out.set(
       [
         ...b.p,
-        b.r * (0.22 + 0.78 * grow + 0.16 * t),
-        heat,
-        fade * fade * (3 - 2 * fade) * clear,
+        b.r,
+        0.72 + 0.5 * (1 - Math.exp(-t * 3)) + 0.1 * t,
+        clear * Math.min(1, fade * 3),
         b.seed,
-        sightline(V.position, b.p),
-        b.r * (0.5 + 5.4 * t),
-        b.still ? 0 : 0.03 * wave * wave * clamp((b.r * 9) / range, 0, 1),
-        (b.still ? 0.5 : 1) * Math.exp(-t * 2.4) * fade,
+        // The blast shoves thin cloud out of its own sightline.
+        sightline(V.position, core) ** 0.2,
+        // Starts near Mach 2 and settles to the speed of sound.
+        345 * t + b.r * 0.9 * (1 - Math.exp(-t * 16)),
+        calm * 0.034 * wave * wave * clamp((b.r * 9) / far, 0, 1),
+        calm * Math.exp(-t * 0.8),
         t,
+        ...hue.map((x) => (x / hue[0]) * power),
+        14 * Math.exp(-t * 0.16) + 2,
+        ...core,
+        b.r * 0.55 * (1 - fade) ** 1.3,
       ],
-      i * 12,
+      i * BLAST_FLOATS,
     )
   })
-  return c.blasts.length
+  return live.length
 }
 // Best real vapour ahead within a comfortable turn and climb.
 function findShelter(s, { ground, cover }) {
@@ -844,15 +950,15 @@ export function geometry(c, V, data) {
       long = [Math.sin(a.seed) * Math.cos(turn), Math.sin(turn), Math.cos(a.seed) * Math.cos(turn)],
       wide = unit(cross(long, [Math.cos(a.seed), 0.4, -Math.sin(a.seed)])),
       thick = cross(long, wide),
-      shrink = a.size * Math.min(1, a.life * 2.5),
-      glow = Math.max(0, a.life - 1.1) * 0.9
+      shrink = a.size * Math.min(1, a.life * 2.5) * clamp((dot(delta(a.p, V.position), V.forward) - 14) / 24, 0, 1),
+      heat = glowing(a.kelvin * Math.exp(-a.age * 0.7))
     const corners = [[1.5, 0.1, 0], [-0.9, 0.8, 0.1], [-0.7, -0.9, -0.05], [0, 0, 0.34]].map(([x, y, z]) =>
       add(add(add(a.p, long, x * shrink), wide, y * shrink), thick, z * shrink),
     )
     for (const [i, j, k] of [[0, 1, 2], [0, 1, 3], [1, 2, 3], [2, 0, 3]]) {
       const normal = unit(cross(delta(corners[j], corners[i]), delta(corners[k], corners[i]))),
         lit = 0.16 + 0.95 * Math.abs(dot(normal, SUN))
-      const color = a.paint.map((v, m) => v * lit + [0.5, 0.07, 0.005][m] * glow)
+      const color = a.paint.map((v, m) => v * lit + heat[m] * 0.5)
       for (const m of [i, j, k]) vertex(corners[m], color)
     }
   }
@@ -892,13 +998,15 @@ export function geometry(c, V, data) {
     }
     if (a.spark) {
       const burn = a.life / a.ttl,
-        long = unit(a.v),
+        pace = delta(a.v, V.travel),
+        long = unit(pace),
         side = unit(cross(long, V.forward)),
-        half = 0.5 + length(a.v) * 0.022
+        heat = glowing(a.kelvin * (0.52 + 0.48 * burn)),
+        half = 0.15 + Math.min(4, length(pace) * 0.02)
       for (const [x, y] of CORNERS)
         vertex(
           add(add(a.p, side, x * a.r * 2), long, y * half),
-          [30 * burn, 13 * burn * burn, 3 * burn ** 3],
+          heat.map((v) => v * 2.2),
           x,
           y,
           Math.min(1, burn * 2) * near(a.p),
@@ -907,7 +1015,14 @@ export function geometry(c, V, data) {
     }
     // Smoke thins out as the camera flies through it.
     const alpha = ((a.alpha * a.life) / a.ttl) * near(a.p)
-    if (alpha > 0.01) sprite(a.p, a.r * (1.7 - a.life / a.ttl), a.color, alpha)
+    if (alpha <= 0.01) continue
+    if (!a.ball) {
+      sprite(a.p, a.r * (1.7 - a.life / a.ttl), a.color, alpha)
+      continue
+    }
+    const age = 1 - a.life / a.ttl,
+      heat = glowing(a.kelvin * Math.exp(-age * 2.6))
+    sprite(a.p, a.r * (1 + 2.6 * age), a.color.map((v, m) => v + heat[m]), a.ball * 2 + Math.min(0.98, alpha * 1.3) * clamp((dot(delta(a.p, V.position), V.forward) - 14) / 30, 0, 1))
   }
   for (const a of c.shots) {
     if (a.chaff) continue

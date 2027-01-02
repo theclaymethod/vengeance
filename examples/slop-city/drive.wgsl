@@ -431,7 +431,11 @@ fn sprawl(p:vec3f,footprint:f32)->vec3f {
   let dir=pixelRay(vec2f(2.*uv.x-1.,1.-2.*uv.y));
   var air=airlight(dir);
   let spread=length(vec2f(length(dpdx(dir)),length(dpdy(dir))));
-  if(c.params.z>=5.){air=moonlitSky(dir,air,spread*.7);}
+  if(c.params.z>=5.){
+   let high=smoothstep(42.,98.,c.eye.y);
+   let clear=air+moonlight()*18.*(1.-smoothstep(moonRadius-spread*.35,moonRadius+spread*.35,length(dir-moonDir)));
+   air=mix(moonlitSky(dir,air,spread*.7),clear,high);
+  }
   let open=vec4f(develop(air,dir),1.);
   // From the drop the packed city ends inside the view. Carry its streets on to the haze.
   let high=smoothstep(30.,70.,c.eye.y)*f32(c.clock.y<=0. && c.params.w==0.);
@@ -2534,7 +2538,7 @@ struct Limb {
  return vec4f(select(o.color*lit+vec3f(.22,.28,.31)*rim,o.color,o.color.x>1.),o.solid);
 }
 
-// Wing fabric and the jump plane's flat surfaces, triangles written by swing/motion.blood.
+// Wingsuit fabric triangles written by swing/motion.blood.
 struct Fabric {
  @builtin(position) pos:vec4f,
  @location(0) normal:vec3f,
@@ -2814,4 +2818,93 @@ fn finishLens(color:vec3f,xy:vec2f)->vec4f{
   }
  }
  return finishLens(sum/weight+light*(bloom/f32(count)),pixel.xy);
+}
+
+struct Flight { origin:vec4f, air:vec4f }
+@group(0) @binding(40) var<uniform> flight:Flight;
+@vertex fn transport(@location(0) p:vec3f,@location(1) n:vec3f,@location(2) color:vec3f)->Fabric {
+ var q=p;
+ var normal=n;
+ if(p.z==10.55 && abs(p.x)>2.5){
+  let hub=vec2f(sign(p.x)*4.52,1.57);
+  q=vec3f(hub+rollXY(p.xy-hub,flight.origin.w*35.),p.z);
+ }
+ let angle=-min(.53,flight.air.x*.23);
+ q=vec3f(rollXY(q.xy,angle),q.z)+flight.origin.xyz;
+ normal=vec3f(rollXY(normal.xy,angle),normal.z);
+ return Fabric(project(q),normal,color,q);
+}
+@fragment fn enamel(o:Fabric)->@location(0) vec4f {
+ let v=normalize(c.eye.xyz-o.world);
+ let n=normalize(o.normal)*select(-1.,1.,dot(v,o.normal)>0.);
+ let l=sunDir();
+ let h=normalize(l+v);
+ let nv=saturate(dot(n,v));
+ let nl=saturate(dot(n,l));
+ let rough=select(.34,.18,o.color.b>o.color.r*2.);
+ let a2=pow(rough,4.);
+ let d=1.+(a2-1.)*pow(saturate(dot(n,h)),2.);
+ let k=pow(rough+1.,2.)*.125;
+ let f=.045+.955*pow(1.-saturate(dot(h,v)),5.);
+ let spec=f*a2/(12.566*d*d*mix(nv,1.,k)*mix(nl,1.,k));
+ let local=o.world-flight.origin.xyz;
+ let cabin=smoothstep(1.,3.1,local.z)*(1.-smoothstep(1.4,1.75,length(local.xy-vec2f(0,.25))));
+ let night=c.params.z>=5.;
+ let sky=select(vec3f(.56,.68,.84),vec3f(.19,.29,.48),night);
+ let fill=sky*(.46+.34*n.y)+vec3f(.13,.079,.05)*(1.-n.y);
+ let direct=select(vec3f(1.2,1.,.7),vec3f(.6,.78,1.),night);
+ let light=fill+direct*nl+vec3f(1.45,.69,.25)*cabin;
+ let rim=pow(1.-nv,4.)*sky;
+ let rgb=o.color*light+nl*spec*direct+rim;
+ return vec4f(select(rgb,o.color,max(o.color.r,o.color.g)>1.),0.);
+}
+
+// Camera-relative grid, world-stable lot IDs. The last rows dissolve into aerial haze.
+struct Tower {
+ @builtin(position) pos:vec4f,
+ @location(0) world:vec3f,
+ @location(1) face:vec3f,
+ @location(2) @interpolate(flat) seed:f32,
+}
+@vertex fn skyline(@builtin(vertex_index) id:u32,@builtin(instance_index) instance:u32)->Tower {
+ let lot=instance/2u;
+ let cell=floor(c.eye.xz/vec2f(54.,61.))+vec2f(f32(lot%89u)-44.,f32(lot/89u)-10.);
+ let center=(cell+.5)*vec2f(54.,61.);
+ let radius=distance(c.eye.xz,center);
+ let seed=hash(cell);
+ let district=swell(cell*.119);
+ let crown=(instance&1u)==1u;
+ let packed=abs(center.x)<128. && center.y> -480. && center.y<176.;
+ let lane=abs(center.x)<65. && center.y< -480.;
+ let height=(24.+(27.+145.*district)*seed*seed+76.*smoothstep(.92,1.,seed))
+    *select(1.,.31,lane)*smoothstep(29.,78.,c.eye.y)*(1.-smoothstep(1650.,2270.,radius));
+ if(packed || height<1. || (crown && (radius>1150. || seed<.42))){
+  return Tower(vec4f(0,0,-1,1),vec3f(0),vec3f(0),0.);
+ }
+ let size=vec2f(21.,24.)+vec2f(hash(cell+9.),hash(cell-31.))*vec2f(18.,21.);
+ let q=vec3f(f32(id&1u),f32((id>>1u)&1u),f32((id>>2u)&1u))-.5;
+ let local=select(select(q,q.yzx,id<16u),q.zxy,id<8u);
+ let face=select(select(vec3f(0,0,1),vec3f(0,1,0),id<16u),vec3f(1,0,0),id<8u)*sign(q.z);
+ let xz=center+local.xz*size*select(1.,.68,crown);
+ let y=select(-3.5+(local.y+.5)*(height+3.5),height*(1.08+.18*local.y),crown);
+ let world=vec3f(xz.x,y,xz.y);
+ return Tower(project(world),world,face,seed);
+}
+@fragment fn farWindows(o:Tower)->@location(0) vec4f {
+ let p=o.world;
+ let uv=vec2f(p.x+p.z,p.y)/vec2f(3.1,3.55);
+ let footprint=fwidth(uv);
+ let aa=max(footprint,vec2f(.001))*.5;
+ let window=1.-smoothstep(vec2f(.32,.24)-aa,vec2f(.32,.24)+aa,abs(fract(uv)-.5));
+ let night=c.params.z>=5. || c.params.z==3.;
+ let lit=step(.72,hash(floor(uv)+o.seed*23.));
+ let pane=mix(lit*window.x*window.y,.082,smoothstep(.4,1.2,max(footprint.x,footprint.y)));
+ let tint=select(vec3f(.35,.72,1.),vec3f(1.,.56,.23),o.seed>.45 || c.params.z==6.);
+ let face=.58+.26*o.face.y+.31*dot(o.face,sunDir());
+ var color=select(vec3f(.33,.34,.35),vec3f(.032,.045,.069),night)*face*(.6+.7*o.seed);
+ if(abs(o.face.y)<.5){
+  let band=1.-smoothstep(.22,.65,abs(fract((p.y+1.)/19.)-.5)*19.);
+  color+=tint*(pane*select(.16,.79,night)+band*.32*step(.8,o.seed));
+ }
+ return vec4f(aerial(color,p),1.);
 }

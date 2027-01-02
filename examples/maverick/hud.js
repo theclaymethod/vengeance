@@ -1,7 +1,7 @@
 import { counter, inbound } from './combat.js'
 const ctx = document.querySelector('#sight').getContext('2d')
 const dot = (a, b) => a.reduce((n, x, i) => n + x * b[i], 0)
-const HALO = '#03161de6'
+const HALO = '#020e14f5'
 // Airframe outlines in aircraft metres (right, up, forward).
 const FIN = (side) => [
   [side * 0.9, 0.4, -3.6],
@@ -206,9 +206,13 @@ export function sight(s, V, w, h, path, profile, ground) {
     for (const p of pts) g.lineTo(...p)
     const color = g.strokeStyle,
       width = g.lineWidth
+    g.save()
     g.strokeStyle = HALO
-    g.lineWidth = width + 3
+    g.lineWidth = width + 4.5
+    g.shadowColor = 'rgba(2, 14, 20, 0.85)'
+    g.shadowBlur = 4
     g.stroke()
+    g.restore()
     g.strokeStyle = color
     g.lineWidth = width
     g.stroke()
@@ -216,9 +220,13 @@ export function sight(s, V, w, h, path, profile, ground) {
   const text = (value, x, y) => {
     const color = g.strokeStyle,
       width = g.lineWidth
+    g.save()
     g.strokeStyle = HALO
-    g.lineWidth = 4
+    g.lineWidth = 5.5
+    g.shadowColor = 'rgba(2, 14, 20, 0.9)'
+    g.shadowBlur = 5
     g.strokeText(value, x, y)
+    g.restore()
     g.strokeStyle = color
     g.lineWidth = width
     g.fillText(value, x, y)
@@ -243,9 +251,13 @@ export function sight(s, V, w, h, path, profile, ground) {
   const ring = g.lineWidth
   g.beginPath()
   g.arc(0, 0, 10, 0, Math.PI * 2)
+  g.save()
   g.strokeStyle = HALO
-  g.lineWidth = ring + 3
+  g.lineWidth = ring + 4.5
+  g.shadowColor = 'rgba(2, 14, 20, 0.85)'
+  g.shadowBlur = 4
   g.stroke()
+  g.restore()
   g.strokeStyle = ink
   g.lineWidth = ring
   g.stroke()

@@ -1,3 +1,5 @@
+import { transport } from './transport.js'
+import { cloudSources, cloudBank } from './cloud-bank.js'
 import { peopleBytes, posePeople } from './people.js'
 import { createShutter } from './shutter.js'
 import { splitStorefronts, streetMap, streetSize } from './signage.js'
@@ -169,7 +171,8 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   const indices = []
   for (let i = 0; i < 24; i += 4) indices.push(i, i + 1, i + 2, i + 2, i + 1, i + 3)
   const index = upload(new Uint16Array(indices), U.INDEX)
-  const module = device.createShaderModule({ code })
+  const clouds = await cloudSources()
+  const module = device.createShaderModule({ code: code + '\n' + clouds.code })
   const info = await module.getCompilationInfo()
   for (const m of info.messages) if (m.type === 'error') throw Error(m.lineNum + ' ' + m.message)
   // Expand the four-channel latent mip chain once. The material pass then
@@ -384,6 +387,13 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     layout: pipeline.getBindGroupLayout(0),
     entries: Object.entries(resources).map(([binding, resource]) => ({ binding: Number(binding), resource })),
   })
+  const camera = { buffer: passes[0].uniform }
+  const distantCity = pipe('skyline', [], 'farWindows', 4)
+  const towers = group(distantCity, { 0: camera, 3: sampler, 26: street.createView() })
+  const aircraft = pipe('transport', [panel], 'enamel', 4)
+  const flight = buffer(32, U.UNIFORM)
+  const cabin = group(aircraft, { 0: camera, 40: { buffer: flight } })
+  let plane, bank
   // Each link reads one level and writes the next.
   const mip = (texture, baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 })
   const link = (pipeline, from, to) => ({ pipeline, view: to, group: group(pipeline, { 3: sampler, 30: from }) })
@@ -518,6 +528,17 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     if (panels) q.writeBuffer(fabric, 0, swing.cloth, 0, panels * 9)
     // The drop sees the whole city, so distant planting stays in the frame.
     const aerialView = swing && swing.p[1] > 45
+    const glide = swing?.view && swing.phase === 'flight' && !s.probe
+    const mist = glide && swing.p[1] > 42
+    if (mist) bank ??= cloudBank(device, clouds, module, camera, group, tex, upload)
+    const aboard = glide && swing.state[31] < 8
+    if (aboard) {
+      plane ??= upload(transport())
+      const a = swing.state, air = a[32]
+      q.writeBuffer(flight, 0, new Float32Array([
+        a[36] + 2.4 * air * air, a[37] + .7 * air * air, a[38] + 52 * a[31], a[31], air, 0, 0, 0,
+      ]))
+    }
     const strides = s.probe ? 0 : posePeople(gaits, s.time, swing ? swing.p[2] - 8 : s.z - 10)
     if (strides) q.writeBuffer(walkers, 0, gaits, 0, strides * 12)
     let hero = 0
@@ -644,7 +665,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           view: (id === 2 ? shadow : targets[id * 2 + 1]).createView(),
           depthClearValue: 1,
           depthLoadOp: 'clear',
-          depthStoreOp: id || exposure ? 'store' : 'discard',
+          depthStoreOp: id || exposure || mist ? 'store' : 'discard',
         },
       })
       if (id === 1 && !s.probe) {
@@ -738,6 +759,17 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         pass.setVertexBuffer(0, fabric)
         pass.draw(panels)
       }
+      if (!id && aboard) {
+        pass.setPipeline(aircraft)
+        pass.setBindGroup(0, cabin)
+        pass.setVertexBuffer(0, plane)
+        pass.draw(plane.size / 36)
+      }
+      if (!id && glide && uniforms[1] > 29) {
+        pass.setPipeline(distantCity)
+        pass.setBindGroup(0, towers)
+        pass.drawIndexed(36, 89 * 50 * 2)
+      }
       // Sky last, so only open sky pays for clouds and the moon.
       if (id !== 2) {
         use(2)
@@ -768,6 +800,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       pass.end()
       if (id === 1 && districtMesh) halveAll(encoder, wetChain)
     }
+    if (mist) bank(encoder, targets[1], targets[4])
     if (lensed) {
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: targets[5].createView(), loadOp: 'clear', storeOp: 'store' }],

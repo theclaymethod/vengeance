@@ -197,6 +197,7 @@ fn sunlit(p:vec3f,l:vec3f)->f32{
   let l=vec3f(HINGE.x*f32(k*2-1),HINGE.y,-9.6)-m;let d2=dot(l,l);
   color+=(albedo+.05)*vec3f(3.4,1.1,.25)/(1.+d2*1.3)*saturate(dot(mn,l*inverseSqrt(d2))+.2);
  }
+ color+=(albedo*1.5+f0*.5)*blastLight(i.p,n);
  return vec4f(aerial(color,i.p)+emit,1.);
 }
 

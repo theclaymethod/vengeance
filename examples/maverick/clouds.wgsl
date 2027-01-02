@@ -114,7 +114,12 @@ struct Layers{@location(0) total:vec4f,@location(1) near:vec4f}
    let h=saturate((p.y-FLOOR)/(CEILING-FLOOR));
    let light=evalCloudLabLighting(lighting,edge,shade,dot(r,SUN),h,saturate(1.-shade*.3),
      vec3f(1.95,1.63,1.31),vec3f(.65,.95,1.7),vec3f(.36,.29,.25),1.);
-   col+=trans*a*aerial(light*exp(-shade*.29),p);
+   var lit=light*exp(-shade*.29);
+   for(var k=0;k<i32(u.wreck.y);k++){
+    let b=u.blasts[k];let v=b.core.xyz-p;let R=b.body.w;
+    lit+=b.glow.rgb*.62*R*R/(R*R+dot(v,v))*exp(-d*1.4);
+   }
+   col+=trans*a*aerial(lit,p);
    trans*=1.-a;
   }
   t+=step;
