@@ -48,8 +48,8 @@
       "id": "breaking-surf",
       "title": "Breaking Surf",
       "tier": "showcase",
-      "summary": "Rise from underwater caustics into a curling neural FLIP barrel, sweep onto a POM basalt cliff, and unleash a Blood WASM shockwave that parts the ocean and cloud deck.",
-      "alt": "A caped warrior on a basalt cliff unleashes a glowing Mach shockwave that parts the ocean into two towering turquoise walls and splits the clouds.",
+      "summary": "Rise from underwater caustics into a curling neural FLIP barrel, sweep onto a basalt cliff, and unleash a Blood WASM shockwave that drives a live GPU fluid sim parting the storm sea and cloud deck.",
+      "alt": "A caped warrior on a dark basalt cliff parts a churning storm sea into two towering foam-laced ocean walls and splits the volumetric clouds.",
       "thumb": "./examples/thumbs/breaking-surf.webp",
       "embed": "./examples/breaking-surf/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/breaking-surf"
