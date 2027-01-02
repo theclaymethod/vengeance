@@ -16,6 +16,8 @@ struct Frame {
   lastUp: vec4f,
   lastFwd: vec4f,
   basin: vec4f,     // presence of the live basin, weight of drift phase B, basin clock in seconds
+  impulse: vec4f,   // dir_x, dir_z, cone_half_angle, cloud_power
+  hand: vec4f,      // active striking/charging fist world xyz, strength_norm
 }
 @group(0) @binding(0) var<uniform> F: Frame;
 @group(0) @binding(1) var<uniform> caps: array<vec4f, 132>;

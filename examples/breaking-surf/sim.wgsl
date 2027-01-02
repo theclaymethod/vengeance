@@ -1,9 +1,15 @@
 // Live shallow-water basin in front of the headland: a 320x320 finite-volume solve of depth and velocity, with
 // foam, turbulence and spray carried by the flow. The blast enters only as overpressure on the surface.
 struct Step {
-  clock: f32, age: f32, roar: f32, dt: f32,       // age: seconds since impact, negative before it
+  clock: f32, age: f32, roar: f32, dt: f32,       // age: primary active age (or max active), roar: legacy flag
   hero: vec4f,                                    // x, z, yaw, step number
   renew: vec4f,                                   // restart drift phase A, restart drift phase B, particle count
+  imp0a: vec4f,                                   // dir_x, dir_z, cone_half_angle, strength
+  imp0b: vec4f,                                   // age, duration, front_speed, mode_flag (0=cone, 1=roar)
+  imp1a: vec4f,
+  imp1b: vec4f,
+  imp2a: vec4f,
+  imp2b: vec4f,
 }
 @group(0) @binding(0) var<uniform> S: Step;
 @group(0) @binding(1) var bedIn: texture_2d<f32>;      // rest bed height, absorbing rim
@@ -54,24 +60,43 @@ fn headlandWall(p: vec2f) -> f32 {
   textureStore(airOut, id.xy, vec4f(0.)); textureStore(driftOut, id.xy, vec4f(0.));
 }
 
-// Overpressure on the sea in metres of water head.
-fn overpressure(p: vec2f) -> f32 {
-  if (S.age < 0. || S.age > 7.) { return 0.; }
-  if (S.roar > .5) {
+// Overpressure on the sea in metres of water head for a single Blood-driven strike impulse.
+fn evalImpulse(p: vec2f, a: vec4f, b: vec4f) -> f32 {
+  let strength = a.w;
+  let age = b.x;
+  let dur = b.y;
+  if (strength <= .5 || age < 0. || age > dur + 3.5) { return 0.; }
+  let speed = max(b.z, 40.);
+  if (b.w > .5) {
+    // Spherical Roar: 360-degree radial blast wall
     let r = length(p); let bearing = p / max(r, 1.);
-    let ragged = rough(bearing * 3.1 + vec2f(40., S.age * .35)) - .5;
-    let reach = 20. + 74. * (1. - exp(-S.age * .85)) * (1. + ragged * .22);
-    let beat = .70 + .30 * sin(S.age * 7.);
-    let held = smoothstep(0., .2, S.age) * (1. - smoothstep(1.3, 3.1, S.age));
-    return 118. * held * beat * (1. - smoothstep(reach - 22., reach + 14., r));
+    let ragged = rough(bearing * 3.1 + vec2f(40., age * .35)) - .5;
+    let reach = 20. + 74. * (1. - exp(-age * .85)) * (1. + ragged * .22);
+    let beat = .70 + .30 * sin(age * 7.);
+    let held = smoothstep(0., .2, age) * (1. - smoothstep(dur * .42, dur, age));
+    return strength * held * beat * (1. - smoothstep(reach - 22., reach + 14., r));
   }
-  let since = S.age - max(p.y, 0.) / 165.;
-  let held = smoothstep(0., .28, since) * (1. - smoothstep(1.1, 2.9, since + 1.3 * (rough(p / 60.) - .5))) * (.74 + .26 * sin(since * 7.5 + 1.));
+  // Directional shockwave cone (Left Jab, Right Cross, or Charged Heavy Punch)
+  let dir = normalize(vec2f(a.x, max(a.y, .1)));
+  let perp = vec2f(dir.y, -dir.x);
+  let along = dot(p, dir);
+  let across = dot(p, perp);
+  let since = age - max(along, 0.) / speed;
+  let fadeStart = dur * .38;
+  let held = smoothstep(0., min(.28, dur * .22), since)
+           * (1. - smoothstep(fadeStart, dur, since + min(1.3, dur * .45) * (rough(p / 60.) - .5)))
+           * (.74 + .26 * sin(since * 7.5 + 1.));
   if (held <= 0.) { return 0.; }
-  let edge = rough(vec2f(p.y / 52. + 20. * step(0., p.x), S.age * .55 + 3.)) - .5;
-  let width = (11. + (34. + .05 * max(p.y, 0.)) * (1. - exp(-since * .95))) * (1. + .26 * edge);
-  let q = p.x / width;
-  return 150. * held * exp(-q * q) * smoothstep(-10., 8., p.y) * (1. - smoothstep(330., 480., p.y)) * (.94 + .12 * rough(p / 23. + S.age));
+  let coneScale = clamp(a.z / .46, .28, 1.35);
+  let edge = rough(vec2f(along / 52. + 20. * step(0., across), age * .55 + 3.)) - .5;
+  let width = (5. + 6. * coneScale + (34. * coneScale + tan(clamp(a.z, .10, .80)) * .11 * max(along, 0.)) * (1. - exp(-since * 1.05))) * (1. + .24 * edge);
+  let q = across / max(width, 2.5);
+  let farEnd = mix(175., 480., saturate((strength - 65.) / 90.));
+  return strength * held * exp(-q * q) * smoothstep(-8., 8., along) * (1. - smoothstep(farEnd * .68, farEnd, along)) * (.94 + .12 * rough(p / 23. + age));
+}
+
+fn overpressure(p: vec2f) -> f32 {
+  return evalImpulse(p, S.imp0a, S.imp0b) + evalImpulse(p, S.imp1a, S.imp1b) + evalImpulse(p, S.imp2a, S.imp2b);
 }
 
 struct Cell { q: vec4f, sx: vec4f, sy: vec4f } // surface, depth, velocity and their limited slopes
@@ -151,7 +176,7 @@ fn dither(v: vec4f, r: vec4f) -> vec4f { return v + (r - .5) * exp2(floor(log2(m
   var v = select(push / max(h, DRY), vec2f(0.), h < DRY);
 
   var load = vec2f(0.);
-  if (S.age >= 0. && S.age < 7.) {
+  if (S.imp0a.w > .5 || S.imp1a.w > .5 || S.imp2a.w > .5) {
     load = vec2f(overpressure(at + vec2f(DX, 0.)) - overpressure(at - vec2f(DX, 0.)), overpressure(at + vec2f(0., DX)) - overpressure(at - vec2f(0., DX))) / (2. * DX);
   }
   v -= G * load * dt * smoothstep(DRY, .6, h);

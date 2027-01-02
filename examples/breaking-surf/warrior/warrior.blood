@@ -1,7 +1,33 @@
-// Zero-import Blood 0.0.30 WASM Warrior Rig + Billowing Hero Cape Cloth Physics
-// Exports `step_warrior(out_ptr, out_len, time, punch_phase, roar_phase, wind_gust) -> capsule_count`
-// Writes up to 44 tapered capsules (12 f32 each: a.xyz, r0, b.xyz, r1, col.rgb, mat_id)
-// into linear WASM memory for direct upload to WebGPU.
+// Zero-import Blood 0.0.30 Martial Arts Skeletal Blend-Tree, Cyclic-FiLM Loop Controller,
+// Combo Input Queue/Cancels, 19-Joint Skinning Matrices, Billowing Cloak Cloth Physics,
+// and Distinct Ocean/Cloud Fluid Force-Impulse Profiles.
+//
+// Exports:
+//   warrior_reset(state: [f32])
+//   warrior_queue(state: [f32], move_id: i32)
+//   warrior_step(state: [f32], out_rig: [f32], out_impulse: [f32], dt: f64, time: f64, wind_gust: f64) -> i32
+//   warrior_eval_fixed(out_rig: [f32], out_impulse: [f32], time: f64, mode: i32, move_t: f64, wind_gust: f64) -> i32
+//
+// Move IDs:
+//   0 = Idle Martial Stance
+//   1 = Left Jab (L / J)          — tight narrow shockwave cone, fast surf trough
+//   2 = Right Cross (R / K)       — angled power shockwave cone, twin trough
+//   3 = Charged Heavy Punch (Spc) — coiled charge + hit-stop + colossal sea & cloud parting
+//   4 = Spherical Roar (R)        — 360-degree kiai pressure wave & cloud eye
+//   5 = 3-Hit Combo (C)           — choreographed Left Jab -> Right Cross -> Charged Heavy Punch
+//
+// Output rig buffer layout (out_rig: >= 340 f32s = 85 vec4f):
+//   vec4f[0..56]  (57 vec4f): 19 joints x 3 vec4f (row-major 3x4 affine skinning matrices)
+//   vec4f[57..81] (25 vec4f): 5 cloak strands x 5 control points (xyz, width)
+//   vec4f[82]               : chest_right (xyz, 0)
+//   vec4f[83]               : chest_fwd   (xyz, 0)
+//   vec4f[84]               : left_fist_aura, right_fist_aura, charge_energy, hit_stop
+//
+// Output impulse buffer layout (out_impulse: >= 16 f32s = 4 vec4f):
+//   [0..3]  : dir_x, dir_z, cone_half_angle, strength
+//   [4..7]  : duration, front_speed, cloud_power, mode_flag (0=cone, 1=roar)
+//   [8..11] : age (s since impact, <0 windup), openness (0..1), charge (0..1), hit_stop (0..1)
+//   [12..15]: active_hand_x, active_hand_y, active_hand_z, strike_serial (increments each hit)
 
 @derive(Copy)
 struct Vec3 {
@@ -10,32 +36,87 @@ struct Vec3 {
     z: f64
 }
 
-fn v3(x: f64, y: f64, z: f64) -> Vec3 {
-    Vec3 { x, y, z }
+struct Basis {
+    r: Vec3,
+    u: Vec3,
+    f: Vec3
 }
 
-fn vadd(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+struct Pose {
+    pelvis: Vec3,
+    torso_yaw: f64,
+    torso_pitch: f64,
+    torso_roll: f64,
+    chest_twist: f64,
+    head_pitch: f64,
+    head_yaw: f64,
+    l_foot: Vec3,
+    r_foot: Vec3,
+    l_hand: Vec3,
+    r_hand: Vec3,
+    l_elbow_pole: Vec3,
+    r_elbow_pole: Vec3,
+    l_aura: f64,
+    r_aura: f64,
+    charge: f64,
+    hit_stop: f64
 }
 
-fn vsub(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+struct Impulse {
+    dir_x: f64,
+    dir_z: f64,
+    cone_half: f64,
+    strength: f64,
+    duration: f64,
+    front_speed: f64,
+    cloud_power: f64,
+    mode_flag: f64,
+    age: f64,
+    openness: f64,
+    charge: f64,
+    hit_stop: f64,
+    hand_pos: Vec3
 }
 
-fn vscale(a: Vec3, s: f64) -> Vec3 {
-    Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+fn vadd(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+fn vsub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+fn vscale(a: Vec3, s: f64) -> Vec3 { Vec3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+fn vdot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn vcross(a: Vec3, b: Vec3) -> Vec3 {
+    v3(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x
+    )
+}
+
+fn vlen(a: Vec3) -> f64 { std.f64.sqrt(a.x * a.x + a.y * a.y + a.z * a.z) }
+
+fn vnorm(a: Vec3) -> Vec3 {
+    let l = vlen(a)
+    if l > 1.0e-6 { vscale(a, 1.0 / l) } else { v3(0.0, 1.0, 0.0) }
 }
 
 fn vlerp(a: Vec3, b: Vec3, t: f64) -> Vec3 {
-    Vec3 {
-        x: a.x + (b.x - a.x) * t,
-        y: a.y + (b.y - a.y) * t,
-        z: a.z + (b.z - a.z) * t
-    }
+    v3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
 }
 
-fn vdot(a: Vec3, b: Vec3) -> f64 {
-    a.x * b.x + a.y * b.y + a.z * b.z
+fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+fn clamp01(x: f64) -> f64 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+fn smooth(x: f64) -> f64 {
+    let t = clamp01(x)
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn smoother(x: f64) -> f64 {
+    let t = clamp01(x)
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
 fn fast_sin(x: f64) -> f64 {
@@ -51,65 +132,7 @@ fn fast_sin(x: f64) -> f64 {
     0.225 * (y * y.abs() - y) + y
 }
 
-fn fast_cos(x: f64) -> f64 {
-    fast_sin(x + 1.5707963267948966)
-}
-
-fn vlen(a: Vec3) -> f64 {
-    std.f64.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
-}
-
-fn vnorm(a: Vec3) -> Vec3 {
-    let l = vlen(a)
-    if l > 1.0e-6 { vscale(a, 1.0 / l) } else { v3(0.0, 1.0, 0.0) }
-}
-
-fn clamp01(x: f64) -> f64 {
-    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
-}
-
-fn smooth(x: f64) -> f64 {
-    let t = clamp01(x)
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn solve_ik(a: Vec3, b: Vec3, pole: Vec3, limb_len: f64) -> Vec3 {
-    let d = vsub(b, a)
-    let dist_sq = vdot(d, d)
-    let n = vnorm(d)
-    let bend = vnorm(vsub(pole, vscale(n, vdot(pole, n))))
-    let h_sq = limb_len * limb_len - dist_sq * 0.25
-    let h = if h_sq > 0.0 { std.f64.sqrt(h_sq) } else { 0.0 }
-    vadd(vlerp(a, b, 0.5), vscale(bend, h))
-}
-
-fn emit_cap(
-    mut out: [f32],
-    mut idx: u64,
-    a: Vec3,
-    b: Vec3,
-    r0: f64,
-    r1: f64,
-    cr: f64,
-    cg: f64,
-    cb: f64,
-    mat: f64
-) {
-    if idx + 12 > out.len() { return }
-    out[idx] = a.x.to_f32()
-    out[idx + 1] = a.y.to_f32()
-    out[idx + 2] = a.z.to_f32()
-    out[idx + 3] = r0.to_f32()
-    out[idx + 4] = b.x.to_f32()
-    out[idx + 5] = b.y.to_f32()
-    out[idx + 6] = b.z.to_f32()
-    out[idx + 7] = r1.to_f32()
-    out[idx + 8] = cr.to_f32()
-    out[idx + 9] = cg.to_f32()
-    out[idx + 10] = cb.to_f32()
-    out[idx + 11] = mat.to_f32()
-    idx += 12
-}
+fn fast_cos(x: f64) -> f64 { fast_sin(x + 1.5707963267948966) }
 
 fn rot_y(p: Vec3, yaw: f64) -> Vec3 {
     let s = fast_sin(yaw)
@@ -117,160 +140,755 @@ fn rot_y(p: Vec3, yaw: f64) -> Vec3 {
     v3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c)
 }
 
-@export("step_warrior")
-pub fn step_warrior(
+fn rot_x(p: Vec3, pitch: f64) -> Vec3 {
+    let s = fast_sin(pitch)
+    let c = fast_cos(pitch)
+    v3(p.x, p.y * c - p.z * s, p.y * s + p.z * c)
+}
+
+fn rot_z(p: Vec3, roll: f64) -> Vec3 {
+    let s = fast_sin(roll)
+    let c = fast_cos(roll)
+    v3(p.x * c - p.y * s, p.x * s + p.y * c, p.z)
+}
+
+fn rot_euler(p: Vec3, yaw: f64, pitch: f64, roll: f64) -> Vec3 {
+    rot_y(rot_x(rot_z(p, roll), pitch), yaw)
+}
+
+fn make_basis(up_in: Vec3, ref_fwd: Vec3) -> Basis {
+    let u = vnorm(up_in)
+    let r = vnorm(vcross(u, ref_fwd))
+    let f = vnorm(vcross(r, u))
+    Basis { r, u, f }
+}
+
+fn solve_ik(a: Vec3, b: Vec3, pole: Vec3, l1: f64, l2: f64) -> Vec3 {
+    let d = vsub(b, a)
+    let dist_raw = vlen(d)
+    let max_d = l1 + l2 - 0.004
+    let min_d = (l1 - l2).abs() + 0.004
+    let dist = if dist_raw > max_d { max_d } else if dist_raw < min_d { min_d } else { dist_raw }
+    let n = if dist_raw > 1.0e-6 { vscale(d, 1.0 / dist_raw) } else { v3(0.0, -1.0, 0.0) }
+    let bend = vnorm(vsub(pole, vscale(n, vdot(pole, n))))
+    let proj = (l1 * l1 - l2 * l2 + dist * dist) / (2.0 * dist)
+    let h_sq = l1 * l1 - proj * proj
+    let h = if h_sq > 0.0 { std.f64.sqrt(h_sq) } else { 0.0 }
+    vadd(vadd(a, vscale(n, proj)), vscale(bend, h))
+}
+
+// Write 3x4 affine skinning matrix M_pose * M_rest^-1 for joint j into out_rig[j*12..j*12+11]
+fn write_joint(
     mut out: [f32],
-    time: f64,
-    punch_phase: f64,
-    roar_phase: f64,
-    wind_gust: f64
-) -> i32 {
-    if out.len() < 44 * 12 { return -1 }
-    let idx: u64 = 0
+    j: u64,
+    ra: Vec3,
+    rb: Vec3,
+    r_ref: Vec3,
+    pa: Vec3,
+    pb: Vec3,
+    p_ref: Vec3
+) {
+    let br = make_basis(vsub(rb, ra), r_ref)
+    let bp = make_basis(vsub(pb, pa), p_ref)
+    // M = bp * br^T
+    let m00 = bp.r.x * br.r.x + bp.u.x * br.u.x + bp.f.x * br.f.x
+    let m01 = bp.r.x * br.r.y + bp.u.x * br.u.y + bp.f.x * br.f.y
+    let m02 = bp.r.x * br.r.z + bp.u.x * br.u.z + bp.f.x * br.f.z
 
-    let coil = smooth(punch_phase / 0.44) * (1.0 - smooth((punch_phase - 0.46) / 0.12))
-    let strike = smooth((punch_phase - 0.46) / 0.10)
-    let follow = smooth((punch_phase - 0.56) / 0.25)
+    let m10 = bp.r.y * br.r.x + bp.u.y * br.u.x + bp.f.y * br.f.x
+    let m11 = bp.r.y * br.r.y + bp.u.y * br.u.y + bp.f.y * br.f.y
+    let m12 = bp.r.y * br.r.z + bp.u.y * br.u.z + bp.f.y * br.f.z
 
-    let roar_coil = smooth(roar_phase / 0.35) * (1.0 - smooth((roar_phase - 0.38) / 0.14))
-    let roar_burst = smooth((roar_phase - 0.38) / 0.14)
+    let m20 = bp.r.z * br.r.x + bp.u.z * br.u.x + bp.f.z * br.f.x
+    let m21 = bp.r.z * br.r.y + bp.u.z * br.u.y + bp.f.z * br.f.y
+    let m22 = bp.r.z * br.r.z + bp.u.z * br.u.z + bp.f.z * br.f.z
 
-    let breathe = fast_sin(time * 2.4) * 0.018
-    let tremble = (coil * 0.010 + roar_burst * 0.016) * fast_sin(time * 44.0)
+    let tx = pa.x - (m00 * ra.x + m01 * ra.y + m02 * ra.z)
+    let ty = pa.y - (m10 * ra.x + m11 * ra.y + m12 * ra.z)
+    let tz = pa.z - (m20 * ra.x + m21 * ra.y + m22 * ra.z)
 
-    let crouch = 0.14 * coil + 0.20 * strike + 0.16 * roar_coil + 0.06 * roar_burst
-    let lunge_z = -0.10 * coil + 0.30 * strike - 0.06 * roar_coil
-    let torso_yaw = -0.62 * coil + 0.52 * strike
-    let torso_pitch = 0.10 + 0.20 * coil + 0.30 * strike - 0.24 * roar_burst
+    let base = j * 12
+    if base + 12 > out.len() { return }
+    out[base] = m00.to_f32()
+    out[base + 1] = m01.to_f32()
+    out[base + 2] = m02.to_f32()
+    out[base + 3] = tx.to_f32()
 
-    let pelvis = v3(tremble, 0.90 - crouch + breathe * 0.4, lunge_z)
-    let spine_dir = rot_y(vnorm(v3(0.0, fast_cos(torso_pitch), fast_sin(torso_pitch))), torso_yaw)
-    let chest = vadd(pelvis, vscale(spine_dir, 0.44))
-    let neck_base = vadd(chest, vscale(spine_dir, 0.12))
-    let head_tilt = -0.04 + 0.12 * strike - 0.30 * roar_burst
-    let head_c = vadd(neck_base, v3(0.0, 0.16 * fast_cos(head_tilt), 0.06 * fast_sin(head_tilt) + 0.02 * strike))
+    out[base + 4] = m10.to_f32()
+    out[base + 5] = m11.to_f32()
+    out[base + 6] = m12.to_f32()
+    out[base + 7] = ty.to_f32()
 
-    let right_t = rot_y(v3(1.0, 0.0, 0.0), torso_yaw)
-    let fwd_t = rot_y(v3(0.0, 0.0, 1.0), torso_yaw)
+    out[base + 8] = m20.to_f32()
+    out[base + 9] = m21.to_f32()
+    out[base + 10] = m22.to_f32()
+    out[base + 11] = tz.to_f32()
+}
 
-    // Heroic martial-artist palette: deep obsidian-navy gi, crisp white shoulder mantle,
-    // crimson hero cape & gloves/boots, burnished gold belt, blazing cyan-white fist aura
-    let suit_r = 0.055
-    let suit_g = 0.075
-    let suit_b = 0.125
-    let armor_r = 0.90
-    let armor_g = 0.91
-    let armor_b = 0.94
-    let gold_r = 0.98
-    let gold_g = 0.68
-    let gold_b = 0.14
-    let cape_r = 0.86
-    let cape_g = 0.07
-    let cape_b = 0.06
-    let skin_r = 0.80
-    let skin_g = 0.56
-    let skin_b = 0.44
-    let boot_r = 0.80
-    let boot_g = 0.10
-    let boot_b = 0.08
+fn write_vec4(mut out: [f32], slot: u64, x: f64, y: f64, z: f64, w: f64) {
+    let base = slot * 4
+    if base + 4 > out.len() { return }
+    out[base] = x.to_f32()
+    out[base + 1] = y.to_f32()
+    out[base + 2] = z.to_f32()
+    out[base + 3] = w.to_f32()
+}
 
-    // 1. Sculpted athletic torso, broad shoulders, belt, neck, spherical head & swept hair
-    emit_cap(mut out, mut idx, pelvis, chest, 0.135, 0.205, suit_r, suit_g, suit_b, 0.0)
-    emit_cap(mut out, mut idx, vadd(chest, vscale(right_t, -0.18)), vadd(chest, vscale(right_t, 0.18)), 0.135, 0.135, armor_r, armor_g, armor_b, 1.0)
-    emit_cap(mut out, mut idx, vadd(pelvis, v3(0.0, 0.03, 0.0)), vadd(pelvis, v3(0.0, 0.08, 0.0)), 0.152, 0.152, gold_r, gold_g, gold_b, 1.0)
-    emit_cap(mut out, mut idx, chest, neck_base, 0.075, 0.065, skin_r, skin_g, skin_b, 0.0)
-    // Clean spherical head (tiny vertical span)
-    emit_cap(mut out, mut idx, vadd(head_c, v3(0.0, -0.02, 0.0)), vadd(head_c, v3(0.0, 0.03, 0.0)), 0.118, 0.115, skin_r, skin_g, skin_b, 0.0)
-    // Sleek wind-swept hair cap (hugging crown, no silly horns)
-    let hair_wave = 0.015 * fast_sin(time * 12.0)
-    emit_cap(mut out, mut idx, vadd(head_c, v3(0.0, 0.04, 0.01)), vadd(head_c, v3(0.0, 0.06 + hair_wave, -0.08)), 0.118, 0.095, 0.035, 0.04, 0.055, 0.0)
-    // Crimson headband collar
-    emit_cap(mut out, mut idx, vadd(neck_base, v3(0.0, -0.03, -0.02)), vadd(neck_base, v3(0.0, 0.01, -0.02)), 0.115, 0.105, cape_r, cape_g, cape_b, 0.0)
+// ---- CYCLIC-FiLM SEAMLESS IDLE MARTIAL STANCE ----
+// Uses 2-harmonic phase features (sin/cos phi, sin/cos 2*phi) for Feature-wise Linear Modulation
+// so breathing, weight shift, and martial guard bobbing loop with zero discontinuity.
+fn eval_idle_pose(time: f64, wind_gust: f64) -> Pose {
+    let phi = time * 2.15
+    let s1 = fast_sin(phi)
+    let c1 = fast_cos(phi)
+    let s2 = fast_sin(phi * 2.0)
+    let c2 = fast_cos(phi * 2.0)
 
-    // 2. Grounded athletic legs planted firmly on basalt rock (y = 0.02)
-    let l_hip = vadd(pelvis, vscale(right_t, -0.115))
-    let r_hip = vadd(pelvis, vscale(right_t, 0.115))
-    let l_foot = v3(-0.24 - 0.06 * strike - 0.10 * roar_burst, 0.04, 0.24 + 0.24 * strike + 0.05 * roar_burst)
-    let r_foot = v3(0.26 + 0.06 * strike + 0.10 * roar_burst, 0.04, -0.22 - 0.16 * strike - 0.05 * roar_burst)
-    let l_knee = solve_ik(l_hip, l_foot, v3(-0.25, 0.45, 1.0), 0.46)
-    let r_knee = solve_ik(r_hip, r_foot, v3(0.25, 0.45, 1.0), 0.46)
+    // Cyclic-FiLM modulation scales & shifts driven by phase + coastal wind
+    let film_breath = 0.020 * s1 + 0.006 * c2
+    let film_shift = 0.032 * c1 + 0.008 * s2
+    let film_guard = 0.022 * s1 - 0.010 * c1
+    let gust_lean = 0.03 * clamp01(wind_gust) * fast_sin(time * 3.7)
 
-    emit_cap(mut out, mut idx, l_hip, l_knee, 0.104, 0.076, suit_r, suit_g, suit_b, 0.0)
-    emit_cap(mut out, mut idx, l_knee, l_foot, 0.080, 0.056, boot_r, boot_g, boot_b, 1.0)
-    emit_cap(mut out, mut idx, l_foot, vadd(l_foot, v3(-0.03, -0.01, 0.19)), 0.060, 0.046, boot_r, boot_g, boot_b, 1.0)
+    Pose {
+        pelvis: v3(film_shift, 0.875 + film_breath * 0.55, 0.02 + 0.015 * s1),
+        torso_yaw: -0.32 + 0.05 * c1,
+        torso_pitch: 0.11 + 0.025 * s1 + gust_lean,
+        torso_roll: -0.04 * c1,
+        chest_twist: -0.10 + 0.03 * s2,
+        head_pitch: -0.05 - 0.02 * s1,
+        head_yaw: 0.36 - 0.04 * c1,
+        // Grounded orthodox martial arts stance: left foot forward (+X, +Z), right foot back (-X, -Z)
+        l_foot: v3(0.22, 0.06, 0.28),
+        r_foot: v3(-0.24, 0.06, -0.22),
+        // Lead left fist forward in active guard, rear right fist tight near chin/jaw
+        l_hand: v3(0.20 + film_shift * 0.5, 1.33 + film_guard, 0.48 + 0.02 * c1),
+        r_hand: v3(-0.14 + film_shift * 0.3, 1.36 - film_guard * 0.7, 0.24 + 0.015 * s1),
+        l_elbow_pole: v3(0.65, -0.45, -0.35),
+        r_elbow_pole: v3(-0.65, -0.55, -0.45),
+        l_aura: 0.0,
+        r_aura: 0.0,
+        charge: 0.0,
+        hit_stop: 0.0
+    }
+}
 
-    emit_cap(mut out, mut idx, r_hip, r_knee, 0.104, 0.076, suit_r, suit_g, suit_b, 0.0)
-    emit_cap(mut out, mut idx, r_knee, r_foot, 0.080, 0.056, boot_r, boot_g, boot_b, 1.0)
-    emit_cap(mut out, mut idx, r_foot, vadd(r_foot, v3(0.04, -0.01, 0.18)), 0.060, 0.046, boot_r, boot_g, boot_b, 1.0)
+// ---- MOVE 1: LEFT JAB (Snappy lead-hand punch + torso snap + crisp hit-stop) ----
+fn eval_left_jab(time: f64, move_t: f64, wind_gust: f64) -> Pose {
+    let base = eval_idle_pose(time, wind_gust)
+    let windup = smooth(move_t / 0.07) * (1.0 - smooth((move_t - 0.07) / 0.04))
+    let hit_stop = smooth((move_t - 0.105) / 0.015) * (1.0 - smooth((move_t - 0.155) / 0.025))
+    let ext = smoother((move_t - 0.06) / 0.055) * (1.0 - smooth((move_t - 0.17) / 0.24))
+    let snap = clamp01(ext + 0.12 * hit_stop)
 
-    // 3. Arms — Right arm coils back then explodes straight forward (+Z) into Serious Punch!
-    let l_sh = vadd(chest, vscale(right_t, -0.24))
-    let r_sh = vadd(chest, vscale(right_t, 0.24))
+    Pose {
+        pelvis: vadd(base.pelvis, v3(-0.04 * snap, -0.045 * snap, 0.10 * snap - 0.03 * windup)),
+        torso_yaw: base.torso_yaw + 0.10 * windup - 0.48 * snap,
+        torso_pitch: base.torso_pitch + 0.14 * snap,
+        torso_roll: base.torso_roll - 0.08 * snap,
+        chest_twist: base.chest_twist - 0.24 * snap,
+        head_pitch: base.head_pitch + 0.06 * snap,
+        head_yaw: base.head_yaw + 0.42 * snap,
+        l_foot: vadd(base.l_foot, v3(0.02 * snap, 0.0, 0.10 * snap)),
+        r_foot: base.r_foot,
+        // Left fist snaps straight out along +Z with high velocity; right fist stays tight on guard
+        l_hand: vlerp(
+            vlerp(base.l_hand, v3(0.24, 1.30, 0.34), windup),
+            v3(0.08, 1.36, 0.88),
+            snap
+        ),
+        r_hand: vlerp(base.r_hand, v3(-0.12, 1.40, 0.22), snap),
+        l_elbow_pole: v3(0.75, -0.25, -0.45),
+        r_elbow_pole: base.r_elbow_pole,
+        l_aura: clamp01(snap * 1.15),
+        r_aura: 0.0,
+        charge: windup * 0.25,
+        hit_stop: hit_stop
+    }
+}
 
-    let l_idle = vadd(l_sh, v3(-0.14, -0.42, 0.08))
-    let l_coil = vadd(l_sh, v3(-0.08, -0.06, 0.52))
-    let l_strike = vadd(l_sh, v3(-0.26, -0.20, -0.24))
-    let l_roar = vadd(l_sh, v3(-0.44, -0.16, 0.14))
-    let l_hand = vlerp(vlerp(l_idle, l_coil, coil), l_strike, strike)
-    if roar_burst > 0.01 { l_hand = vlerp(l_hand, l_roar, roar_burst) }
-    let l_elbow = solve_ik(l_sh, l_hand, v3(-0.8, -0.3, -0.6), 0.33)
+// ---- MOVE 2: RIGHT CROSS (Explosive rear-hand power cross + hip pivot + hit-stop) ----
+fn eval_right_cross(time: f64, move_t: f64, wind_gust: f64) -> Pose {
+    let base = eval_idle_pose(time, wind_gust)
+    let windup = smooth(move_t / 0.10) * (1.0 - smooth((move_t - 0.10) / 0.05))
+    let hit_stop = smooth((move_t - 0.145) / 0.015) * (1.0 - smooth((move_t - 0.205) / 0.025))
+    let ext = smoother((move_t - 0.09) / 0.065) * (1.0 - smooth((move_t - 0.22) / 0.28))
+    let snap = clamp01(ext + 0.10 * hit_stop)
 
-    let r_idle = vadd(r_sh, v3(0.16, -0.40, 0.06))
-    let r_coil = vadd(r_sh, v3(0.26, -0.22, -0.36))
-    let r_strike = vadd(r_sh, v3(-0.02, -0.02, 0.70))
-    let r_roar = vadd(r_sh, v3(0.44, -0.16, 0.14))
-    let r_hand = vlerp(vlerp(r_idle, r_coil, coil), r_strike, strike)
-    if roar_burst > 0.01 { r_hand = vlerp(r_hand, r_roar, roar_burst) }
-    let r_elbow = solve_ik(r_sh, r_hand, v3(0.85, -0.25, -0.6), 0.34)
+    Pose {
+        pelvis: vadd(base.pelvis, v3(0.06 * snap, -0.075 * snap - 0.03 * windup, 0.14 * snap - 0.04 * windup)),
+        torso_yaw: base.torso_yaw - 0.34 * windup + 0.78 * snap,
+        torso_pitch: base.torso_pitch + 0.08 * windup + 0.20 * snap,
+        torso_roll: base.torso_roll + 0.10 * snap,
+        chest_twist: base.chest_twist - 0.18 * windup + 0.34 * snap,
+        head_pitch: base.head_pitch + 0.08 * snap,
+        head_yaw: base.head_yaw - 0.56 * snap,
+        l_foot: vadd(base.l_foot, v3(0.03 * snap, 0.0, 0.08 * snap)),
+        r_foot: vadd(base.r_foot, v3(-0.02 * snap, 0.02 * snap, -0.04 * snap)),
+        // Left hand snaps back to tight cheek guard while right fist drives straight through
+        l_hand: vlerp(base.l_hand, v3(0.22, 1.38, 0.18), snap),
+        r_hand: vlerp(
+            vlerp(base.r_hand, v3(-0.34, 1.24, -0.14), windup),
+            v3(-0.06, 1.35, 0.92),
+            snap
+        ),
+        l_elbow_pole: v3(0.75, -0.45, -0.55),
+        r_elbow_pole: v3(-0.78, -0.22, -0.45),
+        l_aura: 0.0,
+        r_aura: clamp01(windup * 0.35 + snap * 1.2),
+        charge: windup * 0.40,
+        hit_stop: hit_stop
+    }
+}
 
-    emit_cap(mut out, mut idx, l_sh, l_elbow, 0.084, 0.062, suit_r, suit_g, suit_b, 0.0)
-    emit_cap(mut out, mut idx, l_elbow, l_hand, 0.066, 0.050, boot_r, boot_g, boot_b, 1.0)
-    emit_cap(mut out, mut idx, l_hand, vadd(l_hand, vscale(vnorm(vsub(l_hand, l_elbow)), 0.085)), 0.064, 0.058, boot_r, boot_g, boot_b, 1.0)
+// ---- MOVE 3: CHARGED HEAVY PUNCH (Deep coil + glowing energy + hit-stop + sea-parting lunge) ----
+fn eval_heavy_punch(time: f64, move_t: f64, wind_gust: f64) -> Pose {
+    let base = eval_idle_pose(time, wind_gust)
+    let coil = smooth(move_t / 0.52) * (1.0 - smooth((move_t - 0.68) / 0.08))
+    let hit_stop = smooth((move_t - 0.71) / 0.02) * (1.0 - smooth((move_t - 0.80) / 0.03))
+    let strike = smoother((move_t - 0.68) / 0.09) * (1.0 - smooth((move_t - 2.35) / 0.75))
+    let tremble = (coil * 0.014 + hit_stop * 0.016) * fast_sin(time * 52.0)
 
-    let aura = clamp01(coil * 0.75 + strike * 1.0 + roar_burst * 0.9)
-    let fist_r = boot_r + (1.6 - boot_r) * aura
-    let fist_g = boot_g + (2.4 - boot_g) * aura
-    let fist_b = boot_b + (3.6 - boot_b) * aura
-    let fist_mat = if aura > 0.2 { 2.0 } else { 1.0 }
-    emit_cap(mut out, mut idx, r_sh, r_elbow, 0.088, 0.065, suit_r, suit_g, suit_b, 0.0)
-    emit_cap(mut out, mut idx, r_elbow, r_hand, 0.070, 0.054, boot_r, boot_g, boot_b, 1.0)
-    let fist_tip = vadd(r_hand, vscale(vnorm(vsub(r_hand, r_elbow)), 0.10))
-    emit_cap(mut out, mut idx, r_hand, fist_tip, 0.074 + 0.020 * strike, 0.068 + 0.016 * strike, fist_r, fist_g, fist_b, fist_mat)
+    Pose {
+        pelvis: vadd(
+            base.pelvis,
+            v3(
+                tremble + 0.05 * strike,
+                -0.14 * coil - 0.19 * strike,
+                -0.12 * coil + 0.32 * strike
+            )
+        ),
+        torso_yaw: base.torso_yaw - 0.58 * coil + 0.92 * strike,
+        torso_pitch: base.torso_pitch + 0.22 * coil + 0.30 * strike,
+        torso_roll: base.torso_roll - 0.08 * coil + 0.12 * strike,
+        chest_twist: base.chest_twist - 0.26 * coil + 0.38 * strike,
+        head_pitch: base.head_pitch + 0.10 * coil + 0.12 * strike,
+        head_yaw: base.head_yaw + 0.35 * coil - 0.65 * strike,
+        l_foot: vadd(base.l_foot, v3(0.06 * strike, 0.0, 0.22 * strike)),
+        r_foot: vadd(base.r_foot, v3(-0.06 * strike, 0.0, -0.14 * strike)),
+        // Lead left arm extends forward to aim during coil, then whips back to hip on heavy release
+        l_hand: vlerp(
+            vlerp(base.l_hand, v3(0.14, 1.24, 0.66), coil),
+            v3(0.36, 1.06, -0.18),
+            strike
+        ),
+        // Right fist chambers deep at hip during coil with intense cyan-white charge, then rockets +Z!
+        r_hand: vlerp(
+            vlerp(base.r_hand, v3(-0.42 + tremble, 1.04, -0.28), coil),
+            v3(-0.02, 1.24, 1.02),
+            strike
+        ),
+        l_elbow_pole: v3(0.85, -0.25, -0.60),
+        r_elbow_pole: v3(-0.85, -0.18, -0.60),
+        l_aura: 0.0,
+        r_aura: clamp01(coil * 0.95 + strike * 1.25),
+        charge: clamp01(coil * 1.0 + hit_stop * 0.85),
+        hit_stop: hit_stop
+    }
+}
 
-    // 4. Smooth-blended Billowing Hero Cape Sheet (5 overlapping cloth strands x 4 segments = 20 capsules, mat = 3.0)
-    // Drapes gracefully down & sweeps sideways (-X, -Z) in the coastal gale, tapering to a razor-sharp cloth hem!
-    let gale = clamp01(0.35 + 0.35 * wind_gust + 0.45 * strike * (1.0 - 0.3 * follow) + 0.50 * roar_burst)
+// ---- MOVE 4: SPHERICAL ROAR (Inward coil -> primal kiai open-chest roar) ----
+fn eval_roar(time: f64, move_t: f64, wind_gust: f64) -> Pose {
+    let base = eval_idle_pose(time, wind_gust)
+    let coil = smooth(move_t / 0.42) * (1.0 - smooth((move_t - 0.52) / 0.10))
+    let burst = smoother((move_t - 0.50) / 0.16) * (1.0 - smooth((move_t - 2.30) / 0.80))
+    let tremble = (coil * 0.012 + burst * 0.018) * fast_sin(time * 48.0)
+
+    Pose {
+        pelvis: vadd(base.pelvis, v3(tremble, -0.15 * coil - 0.06 * burst, -0.06 * coil + 0.04 * burst)),
+        torso_yaw: lerp(base.torso_yaw, 0.0, clamp01(coil + burst)),
+        torso_pitch: base.torso_pitch + 0.24 * coil - 0.28 * burst,
+        torso_roll: 0.0,
+        chest_twist: 0.0,
+        head_pitch: base.head_pitch + 0.22 * coil - 0.36 * burst,
+        head_yaw: lerp(base.head_yaw, 0.0, clamp01(coil + burst)),
+        l_foot: vadd(base.l_foot, v3(0.10 * burst, 0.0, 0.06 * burst)),
+        r_foot: vadd(base.r_foot, v3(-0.10 * burst, 0.0, -0.04 * burst)),
+        l_hand: vlerp(vlerp(base.l_hand, v3(0.16, 1.12, 0.28), coil), v3(0.62, 1.22, 0.16), burst),
+        r_hand: vlerp(vlerp(base.r_hand, v3(-0.16, 1.12, 0.28), coil), v3(-0.62, 1.22, 0.16), burst),
+        l_elbow_pole: v3(0.85, -0.35, -0.55),
+        r_elbow_pole: v3(-0.85, -0.35, -0.55),
+        l_aura: clamp01(coil * 0.6 + burst * 1.1),
+        r_aura: clamp01(coil * 0.6 + burst * 1.1),
+        charge: clamp01(coil * 0.95),
+        hit_stop: 0.0
+    }
+}
+
+fn eval_move_pose(move_id: i32, time: f64, move_t: f64, wind_gust: f64) -> Pose {
+    if move_id == 1 {
+        eval_left_jab(time, move_t, wind_gust)
+    } else if move_id == 2 {
+        eval_right_cross(time, move_t, wind_gust)
+    } else if move_id == 3 {
+        eval_heavy_punch(time, move_t, wind_gust)
+    } else if move_id == 4 {
+        eval_roar(time, move_t, wind_gust)
+    } else {
+        eval_idle_pose(time, wind_gust)
+    }
+}
+
+fn blend_pose(a: Pose, b: Pose, w: f64) -> Pose {
+    let t = smoother(w)
+    Pose {
+        pelvis: vlerp(a.pelvis, b.pelvis, t),
+        torso_yaw: lerp(a.torso_yaw, b.torso_yaw, t),
+        torso_pitch: lerp(a.torso_pitch, b.torso_pitch, t),
+        torso_roll: lerp(a.torso_roll, b.torso_roll, t),
+        chest_twist: lerp(a.chest_twist, b.chest_twist, t),
+        head_pitch: lerp(a.head_pitch, b.head_pitch, t),
+        head_yaw: lerp(a.head_yaw, b.head_yaw, t),
+        l_foot: vlerp(a.l_foot, b.l_foot, t),
+        r_foot: vlerp(a.r_foot, b.r_foot, t),
+        l_hand: vlerp(a.l_hand, b.l_hand, t),
+        r_hand: vlerp(a.r_hand, b.r_hand, t),
+        l_elbow_pole: vlerp(a.l_elbow_pole, b.l_elbow_pole, t),
+        r_elbow_pole: vlerp(a.r_elbow_pole, b.r_elbow_pole, t),
+        l_aura: lerp(a.l_aura, b.l_aura, t),
+        r_aura: lerp(a.r_aura, b.r_aura, t),
+        charge: lerp(a.charge, b.charge, t),
+        hit_stop: lerp(a.hit_stop, b.hit_stop, t)
+    }
+}
+
+fn move_duration(move_id: i32) -> f64 {
+    if move_id == 1 { 0.48 }
+    else if move_id == 2 { 0.56 }
+    else if move_id == 3 { 3.20 }
+    else if move_id == 4 { 3.20 }
+    else { 1.0 }
+}
+
+fn move_cancel_time(move_id: i32) -> f64 {
+    if move_id == 1 { 0.22 }
+    else if move_id == 2 { 0.26 }
+    else if move_id == 3 { 1.40 }
+    else if move_id == 4 { 1.40 }
+    else { 0.0 }
+}
+
+fn move_impact_time(move_id: i32) -> f64 {
+    if move_id == 1 { 0.11 }
+    else if move_id == 2 { 0.15 }
+    else if move_id == 3 { 0.72 }
+    else if move_id == 4 { 0.54 }
+    else { 99.0 }
+}
+
+fn eval_move_impulse(move_id: i32, move_t: f64, pose: Pose) -> Impulse {
+    let imp_t = move_impact_time(move_id)
+    let age = move_t - imp_t
+    if move_id == 1 {
+        let open = smooth(age / 0.08) * (1.0 - smooth((age - 0.55) / 0.35))
+        Impulse {
+            dir_x: 0.16,
+            dir_z: 0.987,
+            cone_half: 0.20,
+            strength: 112.0,
+            duration: 1.25,
+            front_speed: 195.0,
+            cloud_power: 0.0,
+            mode_flag: 0.0,
+            age,
+            openness: open,
+            charge: pose.charge,
+            hit_stop: pose.hit_stop,
+            hand_pos: pose.l_hand
+        }
+    } else if move_id == 2 {
+        let open = smooth(age / 0.09) * (1.0 - smooth((age - 0.65) / 0.45))
+        Impulse {
+            dir_x: -0.15,
+            dir_z: 0.989,
+            cone_half: 0.24,
+            strength: 128.0,
+            duration: 1.40,
+            front_speed: 185.0,
+            cloud_power: 0.14,
+            mode_flag: 0.0,
+            age,
+            openness: open,
+            charge: pose.charge,
+            hit_stop: pose.hit_stop,
+            hand_pos: pose.r_hand
+        }
+    } else if move_id == 3 {
+        let open = smooth(age / 0.18)
+        Impulse {
+            dir_x: 0.0,
+            dir_z: 1.0,
+            cone_half: 0.46,
+            strength: 158.0,
+            duration: 2.90,
+            front_speed: 165.0,
+            cloud_power: 1.0,
+            mode_flag: 0.0,
+            age,
+            openness: open,
+            charge: pose.charge,
+            hit_stop: pose.hit_stop,
+            hand_pos: pose.r_hand
+        }
+    } else if move_id == 4 {
+        let open = smooth(age / 0.20)
+        Impulse {
+            dir_x: 0.0,
+            dir_z: 1.0,
+            cone_half: 3.14159,
+            strength: 122.0,
+            duration: 3.10,
+            front_speed: 140.0,
+            cloud_power: 1.0,
+            mode_flag: 1.0,
+            age,
+            openness: open,
+            charge: pose.charge,
+            hit_stop: pose.hit_stop,
+            hand_pos: v3(0.0, 1.32, 0.22)
+        }
+    } else {
+        Impulse {
+            dir_x: 0.0,
+            dir_z: 1.0,
+            cone_half: 0.20,
+            strength: 0.0,
+            duration: 0.0,
+            front_speed: 165.0,
+            cloud_power: 0.0,
+            mode_flag: 0.0,
+            age: -1.0,
+            openness: 0.0,
+            charge: 0.0,
+            hit_stop: 0.0,
+            hand_pos: pose.r_hand
+        }
+    }
+}
+
+// ---- WRITE 19-JOINT SKINNING MATRICES + ANCHORED BILLOWING CRIMSON CLOAK ----
+fn emit_rig(mut out: [f32], pose: Pose, imp: Impulse, time: f64, wind_gust: f64) -> i32 {
+    if out.len() < 85 * 4 { return -1 }
+
+    let fwd_body = rot_euler(v3(0.0, 0.0, 1.0), pose.torso_yaw, pose.torso_pitch, pose.torso_roll)
+    let up_body = rot_euler(v3(0.0, 1.0, 0.0), pose.torso_yaw, pose.torso_pitch, pose.torso_roll)
+    let right_body = vnorm(vcross(up_body, fwd_body))
+
+    let pelvis = pose.pelvis
+    let waist = vadd(pelvis, vscale(up_body, 0.18))
+
+    let chest_yaw = pose.torso_yaw + pose.chest_twist
+    let up_chest = rot_euler(v3(0.0, 1.0, 0.0), chest_yaw, pose.torso_pitch * 1.15, pose.torso_roll)
+    let fwd_chest = rot_euler(v3(0.0, 0.0, 1.0), chest_yaw, pose.torso_pitch * 1.15, pose.torso_roll)
+    let right_chest = vnorm(vcross(up_chest, fwd_chest))
+
+    let chest = vadd(waist, vscale(up_chest, 0.26))
+    let neck = vadd(chest, vscale(up_chest, 0.12))
+    let head_up = rot_euler(v3(0.0, 1.0, 0.0), chest_yaw + pose.head_yaw, pose.head_pitch, 0.0)
+    let head_fwd = rot_euler(v3(0.0, 0.0, 1.0), chest_yaw + pose.head_yaw, pose.head_pitch, 0.0)
+    let head_base = vadd(neck, vscale(head_up, 0.08))
+    let head_top = vadd(head_base, vscale(head_up, 0.20))
+
+    // Shoulders / clavicles (+X = warrior LEFT, -X = warrior RIGHT)
+    let l_clav_a = vadd(chest, vadd(vscale(right_chest, 0.06), vscale(up_chest, 0.05)))
+    let l_sh = vadd(chest, vadd(vscale(right_chest, 0.24), vscale(up_chest, 0.04)))
+    let r_clav_a = vadd(chest, vadd(vscale(right_chest, -0.06), vscale(up_chest, 0.05)))
+    let r_sh = vadd(chest, vadd(vscale(right_chest, -0.24), vscale(up_chest, 0.04)))
+
+    // Arm IK
+    let l_el = solve_ik(l_sh, pose.l_hand, pose.l_elbow_pole, 0.30, 0.26)
+    let r_el = solve_ik(r_sh, pose.r_hand, pose.r_elbow_pole, 0.30, 0.26)
+    let l_fdir = vnorm(vsub(pose.l_hand, l_el))
+    let r_fdir = vnorm(vsub(pose.r_hand, r_el))
+    let l_tip = vadd(pose.l_hand, vscale(l_fdir, 0.12))
+    let r_tip = vadd(pose.r_hand, vscale(r_fdir, 0.12))
+
+    // Leg IK
+    let l_hip = vadd(pelvis, vadd(vscale(right_body, 0.11), v3(0.0, -0.04, 0.0)))
+    let r_hip = vadd(pelvis, vadd(vscale(right_body, -0.11), v3(0.0, -0.04, 0.0)))
+    let l_knee = solve_ik(l_hip, pose.l_foot, v3(0.28, 0.20, 1.0), 0.43, 0.41)
+    let r_knee = solve_ik(r_hip, pose.r_foot, v3(-0.28, 0.20, 1.0), 0.43, 0.41)
+    let l_toe = vadd(pose.l_foot, v3(0.02, -0.04, 0.21))
+    let r_toe = vadd(pose.r_foot, v3(-0.02, -0.04, 0.21))
+
+    let z_ref = v3(0.0, 0.0, 1.0)
+    let y_ref = v3(0.0, 1.0, 0.0)
+
+    // 0..4 Spine & Head
+    write_joint(mut out, 0, v3(0.0, 0.94, 0.0), v3(0.0, 1.12, 0.01), z_ref, pelvis, waist, fwd_body)
+    write_joint(mut out, 1, v3(0.0, 1.12, 0.01), v3(0.0, 1.38, 0.02), z_ref, waist, chest, fwd_chest)
+    write_joint(mut out, 2, v3(0.0, 1.38, 0.02), v3(0.0, 1.50, 0.01), z_ref, chest, neck, fwd_chest)
+    write_joint(mut out, 3, v3(0.0, 1.50, 0.01), v3(0.0, 1.58, 0.02), z_ref, neck, head_base, head_fwd)
+    write_joint(mut out, 4, v3(0.0, 1.58, 0.02), v3(0.0, 1.78, 0.02), z_ref, head_base, head_top, head_fwd)
+
+    // 5..8 Left Arm (consistent y_ref eliminates elbow/wrist twist!)
+    write_joint(mut out, 5, v3(0.06, 1.43, 0.01), v3(0.24, 1.42, 0.0), z_ref, l_clav_a, l_sh, fwd_chest)
+    write_joint(mut out, 6, v3(0.24, 1.42, 0.0), v3(0.48, 1.24, -0.01), y_ref, l_sh, l_el, y_ref)
+    write_joint(mut out, 7, v3(0.48, 1.24, -0.01), v3(0.68, 1.08, 0.02), y_ref, l_el, pose.l_hand, y_ref)
+    write_joint(mut out, 8, v3(0.68, 1.08, 0.02), v3(0.78, 1.00, 0.05), y_ref, pose.l_hand, l_tip, y_ref)
+
+    // 9..12 Right Arm (consistent y_ref eliminates elbow/wrist twist!)
+    write_joint(mut out, 9, v3(-0.06, 1.43, 0.01), v3(-0.24, 1.42, 0.0), z_ref, r_clav_a, r_sh, fwd_chest)
+    write_joint(mut out, 10, v3(-0.24, 1.42, 0.0), v3(-0.48, 1.24, -0.01), y_ref, r_sh, r_el, y_ref)
+    write_joint(mut out, 11, v3(-0.48, 1.24, -0.01), v3(-0.68, 1.08, 0.02), y_ref, r_el, pose.r_hand, y_ref)
+    write_joint(mut out, 12, v3(-0.68, 1.08, 0.02), v3(-0.78, 1.00, 0.05), y_ref, pose.r_hand, r_tip, y_ref)
+
+    // 13..15 Left Leg
+    write_joint(mut out, 13, v3(0.11, 0.90, 0.0), v3(0.13, 0.48, 0.02), z_ref, l_hip, l_knee, z_ref)
+    write_joint(mut out, 14, v3(0.13, 0.48, 0.02), v3(0.13, 0.08, -0.01), z_ref, l_knee, pose.l_foot, z_ref)
+    write_joint(mut out, 15, v3(0.13, 0.08, -0.01), v3(0.14, 0.03, 0.20), y_ref, pose.l_foot, l_toe, y_ref)
+
+    // 16..18 Right Leg
+    write_joint(mut out, 16, v3(-0.11, 0.90, 0.0), v3(-0.13, 0.48, 0.02), z_ref, r_hip, r_knee, z_ref)
+    write_joint(mut out, 17, v3(-0.13, 0.48, 0.02), v3(-0.13, 0.08, -0.01), z_ref, r_knee, pose.r_foot, z_ref)
+    write_joint(mut out, 18, v3(-0.13, 0.08, -0.01), v3(-0.14, 0.03, 0.20), y_ref, pose.r_foot, r_toe, y_ref)
+
+    // ---- ANCHORED BILLOWING CRIMSON CLOAK (5 strands x 5 points = slots 57..81) ----
+    // Anchored directly to the animated shoulders & upper back collar!
+    let blast = if imp.age >= 0.0 && imp.age < 1.8 {
+        (imp.strength / 158.0) * smooth(imp.age / 0.08) * (1.0 - smooth((imp.age - 0.35) / 1.45))
+    } else {
+        0.0
+    }
+    let gale = clamp01(0.36 + 0.30 * wind_gust + 0.58 * blast + 0.18 * pose.charge)
+    let back_dir = vnorm(vadd(vscale(fwd_chest, -0.78), vscale(right_chest, 0.34)))
+
     for strand in 0..5 {
-        let s_norm = (strand.to_f64() - 2.0) / 2.0 // -1 .. +1
-        let anchor = vadd(vadd(chest, vscale(right_t, s_norm * 0.20)), vscale(fwd_t, -0.14))
+        let s_norm = (strand.to_f64() - 2.0) / 2.0 // -1 (right shldr) .. +1 (left shldr)
+        let sh_mix = if s_norm >= 0.0 { vlerp(chest, l_sh, s_norm) } else { vlerp(chest, r_sh, -s_norm) }
+        let anchor = vadd(
+            vadd(sh_mix, vscale(up_chest, 0.065 - 0.030 * s_norm * s_norm)),
+            vscale(fwd_chest, -0.138)
+        )
+        let slot0 = 57 + strand * 5
+        write_vec4(mut out, slot0, anchor.x, anchor.y, anchor.z, 1.0)
         let prev = anchor
         for seg in 1..=4 {
             let u = seg.to_f64() / 4.0
-            let phase = time * (9.0 + 3.5 * gale) - u * 5.0 + s_norm * 1.1
-            let wave_y = 0.042 * u * fast_sin(phase)
-            let wave_z = 0.038 * u * fast_cos(phase * 0.85 + 0.7)
-            // Sweeps down (-Y) and sideways-left (-X) with gentle backward billow (-Z)
-            let dx = s_norm * (0.045 + 0.04 * u) - (0.14 + 0.12 * gale) * (0.65 + 0.35 * u)
-            let dy = -0.20 * (1.0 - 0.45 * gale) + 0.03 * gale * u + wave_y
-            let dz = -(0.09 + 0.08 * gale) * (0.7 + 0.3 * u) + wave_z
-            let next = vadd(prev, v3(dx, dy, dz))
-            let rad = 0.042 * (1.0 - 0.52 * u)
-            let shade = 1.0 - 0.18 * u
-            emit_cap(mut out, mut idx, prev, next, rad, rad * 0.82, cape_r * shade, cape_g * shade, cape_b * shade, 3.0)
-            prev = next
+            let phase = time * (8.5 + 4.4 * gale) - u * 5.0 + s_norm * 1.15
+            let wy = 0.045 * u * fast_sin(phase)
+            let wz = 0.040 * u * fast_cos(phase * 0.88 + 0.6)
+            let spread = vscale(right_chest, s_norm * (0.045 + 0.10 * u))
+            let sweep = vscale(back_dir, (0.14 + 0.18 * gale) * (0.65 + 0.35 * u))
+            let drop = v3(0.0, -0.28 * (1.0 - 0.36 * gale) + 0.04 * gale * u + wy, wz)
+            let next = vadd(prev, vadd(spread, vadd(sweep, drop)))
+            let clamped = v3(next.x, if next.y < 0.06 { 0.06 } else { next.y }, next.z)
+            write_vec4(mut out, slot0 + seg, clamped.x, clamped.y, clamped.z, 1.0 - u)
+            prev = clamped
         }
     }
 
-    // 5. Short fluttering golden waist-sash ribbons (2 x 2 segments = 4 capsules, ~0.42m total)
-    for side in 0..2 {
-        let sgn = if side == 0 { -1.0 } else { 1.0 }
-        let s0 = vadd(pelvis, v3(sgn * 0.13, 0.02, -0.05))
-        let ph = time * 11.0 + sgn * 1.6
-        let s1 = vadd(s0, v3(sgn * 0.04 - 0.06 * gale, -0.16 + 0.03 * fast_sin(ph), -0.10 - 0.08 * gale))
-        let s2 = vadd(s1, v3(sgn * 0.05 - 0.08 * gale, -0.14 + 0.04 * fast_cos(ph), -0.12 - 0.09 * gale))
-        emit_cap(mut out, mut idx, s0, s1, 0.032, 0.026, gold_r, gold_g, gold_b, 1.0)
-        emit_cap(mut out, mut idx, s1, s2, 0.026, 0.014, gold_r, gold_g, gold_b, 1.0)
+    // Slot 82..84: chest_right, chest_fwd, aura/charge/hitstop state
+    write_vec4(mut out, 82, right_chest.x, right_chest.y, right_chest.z, 0.0)
+    write_vec4(mut out, 83, fwd_chest.x, fwd_chest.y, fwd_chest.z, 0.0)
+    write_vec4(mut out, 84, pose.l_aura, pose.r_aura, pose.charge, pose.hit_stop)
+    19
+}
+
+fn write_impulse(mut out: [f32], imp: Impulse, serial: f64) {
+    if out.len() < 16 { return }
+    out[0] = imp.dir_x.to_f32()
+    out[1] = imp.dir_z.to_f32()
+    out[2] = imp.cone_half.to_f32()
+    out[3] = imp.strength.to_f32()
+    out[4] = imp.duration.to_f32()
+    out[5] = imp.front_speed.to_f32()
+    out[6] = imp.cloud_power.to_f32()
+    out[7] = imp.mode_flag.to_f32()
+    out[8] = imp.age.to_f32()
+    out[9] = imp.openness.to_f32()
+    out[10] = imp.charge.to_f32()
+    out[11] = imp.hit_stop.to_f32()
+    out[12] = imp.hand_pos.x.to_f32()
+    out[13] = imp.hand_pos.y.to_f32()
+    out[14] = imp.hand_pos.z.to_f32()
+    out[15] = serial.to_f32()
+}
+
+// ---- STATE BUFFER LAYOUT (16 f32s) ----
+// [0] curr_move (0..4)
+// [1] curr_t (seconds in current move)
+// [2] prev_move (0..4)
+// [3] prev_t (seconds frozen at transition)
+// [4] blend_t (0..blend_dur)
+// [5] blend_dur
+// [6] q0 (first queued move, 0 = none)
+// [7] q1 (second queued move)
+// [8] q2 (third queued move)
+// [9] strike_serial (increments when a move's impact moment fires)
+// [10] impact_fired (0 or 1 for current move)
+
+@export("warrior_reset")
+pub fn warrior_reset(mut state: [f32]) {
+    if state.len() < 12 { return }
+    for i in 0..12 { state[i] = 0.0_f32 }
+    state[5] = 0.10_f32
+}
+
+fn push_queue(mut state: [f32], m: i32) {
+    let mf = m.to_f32()
+    if state[6] < 0.5_f32 { state[6] = mf }
+    else if state[7] < 0.5_f32 { state[7] = mf }
+    else { state[8] = mf }
+}
+
+fn pop_queue(mut state: [f32]) -> i32 {
+    let m = state[6].to_i32()
+    state[6] = state[7]
+    state[7] = state[8]
+    state[8] = 0.0_f32
+    m
+}
+
+fn start_move(mut state: [f32], next_move: i32, blend_dur: f64) {
+    state[2] = state[0]
+    state[3] = state[1]
+    state[0] = next_move.to_f32()
+    state[1] = 0.0_f32
+    state[4] = 0.0_f32
+    state[5] = blend_dur.to_f32()
+    state[10] = 0.0_f32
+}
+
+@export("warrior_queue")
+pub fn warrior_queue(mut state: [f32], move_id: i32) {
+    if state.len() < 12 { return }
+    if move_id == 0 {
+        state[6] = 0.0_f32
+        state[7] = 0.0_f32
+        state[8] = 0.0_f32
+        start_move(mut state, 0, 0.16)
+        return
+    }
+    if move_id == 5 {
+        // Choreographed 3-hit combo: Left Jab -> Right Cross -> Charged Heavy Punch
+        state[6] = 2.0_f32
+        state[7] = 3.0_f32
+        state[8] = 0.0_f32
+        start_move(mut state, 1, 0.07)
+        return
+    }
+    let curr = state[0].to_i32()
+    if curr == 0 {
+        start_move(mut state, move_id, 0.08)
+    } else {
+        push_queue(mut state, move_id)
+    }
+}
+
+@export("warrior_step")
+pub fn warrior_step(
+    mut state: [f32],
+    mut out_rig: [f32],
+    mut out_impulse: [f32],
+    dt: f64,
+    time: f64,
+    wind_gust: f64
+) -> i32 {
+    if state.len() < 12 { return -1 }
+    let step_dt = if dt < 0.0 { 0.0 } else if dt > 0.1 { 0.1 } else { dt }
+    let curr = state[0].to_i32()
+    let curr_t = state[1].to_f64() + step_dt
+    let blend_t = state[4].to_f64() + step_dt
+    state[1] = curr_t.to_f32()
+    state[4] = blend_t.to_f32()
+
+    // Check impact trigger for current move
+    if curr > 0 && state[10] < 0.5_f32 && curr_t >= move_impact_time(curr) {
+        state[10] = 1.0_f32
+        state[9] = (state[9].to_f64() + 1.0).to_f32()
     }
 
-    (idx / 12).to_i32()
+    // Check cancel window -> transition to queued combo move
+    let queued = state[6].to_i32()
+    if curr > 0 && queued > 0 && curr_t >= move_cancel_time(curr) {
+        let next_m = pop_queue(mut state)
+        start_move(mut state, next_m, 0.065)
+    } else if curr > 0 && curr_t >= move_duration(curr) {
+        if queued > 0 {
+            let next_m = pop_queue(mut state)
+            start_move(mut state, next_m, 0.08)
+        } else {
+            start_move(mut state, 0, 0.18)
+        }
+    }
+
+    let c_move = state[0].to_i32()
+    let c_t = state[1].to_f64()
+    let p_move = state[2].to_i32()
+    let p_t = state[3].to_f64()
+    let b_t = state[4].to_f64()
+    let b_dur = state[5].to_f64()
+
+    let curr_pose = eval_move_pose(c_move, time, c_t, wind_gust)
+    let pose = if b_dur > 0.001 && b_t < b_dur {
+        let prev_pose = eval_move_pose(p_move, time, p_t, wind_gust)
+        blend_pose(prev_pose, curr_pose, b_t / b_dur)
+    } else {
+        curr_pose
+    }
+
+    let imp = eval_move_impulse(c_move, c_t, pose)
+    write_impulse(mut out_impulse, imp, state[9].to_f64())
+    emit_rig(mut out_rig, pose, imp, time, wind_gust)
+}
+
+// Pure stateless deterministic evaluator for `?fixed` / `window.surfFrame(t)`
+@export("warrior_eval_fixed")
+pub fn warrior_eval_fixed(
+    mut out_rig: [f32],
+    mut out_impulse: [f32],
+    time: f64,
+    mode: i32,
+    move_t: f64,
+    wind_gust: f64
+) -> i32 {
+    let eff_move: i32 = mode
+    let eff_t: f64 = move_t
+    let prev_move: i32 = 0
+    let prev_t: f64 = 0.0
+    let blend_w: f64 = 1.0
+    let serial: f64 = 0.0
+
+    if mode == 5 {
+        // Deterministic 3-hit combo timeline:
+        // [0.00 .. 0.34] Left Jab (impact at 0.11s)
+        // [0.34 .. 0.72] Right Cross (impact at 0.49s)
+        // [0.72 .. 4.20] Charged Heavy Punch (impact at 1.44s)
+        if move_t < 0.34 {
+            eff_move = 1
+            eff_t = move_t
+            prev_move = 0
+            blend_w = clamp01(move_t / 0.07)
+            serial = if move_t >= 0.11 { 1.0 } else { 0.0 }
+        } else if move_t < 0.72 {
+            eff_move = 2
+            eff_t = move_t - 0.34
+            prev_move = 1
+            prev_t = 0.34
+            blend_w = clamp01((move_t - 0.34) / 0.065)
+            serial = if move_t >= 0.49 { 2.0 } else { 1.0 }
+        } else {
+            eff_move = 3
+            eff_t = move_t - 0.72
+            prev_move = 2
+            prev_t = 0.38
+            blend_w = clamp01((move_t - 0.72) / 0.07)
+            serial = if move_t >= 1.44 { 3.0 } else { 2.0 }
+        }
+    } else if mode > 0 {
+        blend_w = clamp01(move_t / 0.08)
+        serial = if move_t >= move_impact_time(mode) { 1.0 } else { 0.0 }
+    }
+
+    let curr_pose = eval_move_pose(eff_move, time, eff_t, wind_gust)
+    let pose = if blend_w < 0.999 {
+        blend_pose(eval_move_pose(prev_move, time, prev_t, wind_gust), curr_pose, blend_w)
+    } else {
+        curr_pose
+    }
+
+    let imp = eval_move_impulse(eff_move, eff_t, pose)
+    write_impulse(mut out_impulse, imp, serial)
+    emit_rig(mut out_rig, pose, imp, time, wind_gust)
 }
