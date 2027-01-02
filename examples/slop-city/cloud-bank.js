@@ -1,4 +1,4 @@
-// Use the exact lighting kernel, pack and seeded 128³ vapour texture from Maverick.
+// Maverick's lighting kernel, scattering pack and seeded 128³ vapour texture, vendored byte-identical in ./cloud/.
 export async function cloudSources() {
   async function read(path) {
     const response = await fetch(new URL(path, import.meta.url))
@@ -6,7 +6,7 @@ export async function cloudSources() {
     return path.endsWith('.bin') ? response.arrayBuffer() : response.text()
   }
   const [light, march, scatter, packed] = await Promise.all([
-    '../maverick/cloud-light.wgsl', './cloud-bank.wgsl', '../maverick/scatter.wgsl', '../maverick/weights.int8.bin',
+    './cloud/cloud-light.wgsl', './cloud-bank.wgsl', './cloud/scatter.wgsl', './cloud/weights.int8.bin',
   ].map(read))
   if (packed.byteLength !== 4920) throw Error('Invalid Maverick scattering pack')
   return { code: light + '\n' + march, scatter, packed }
