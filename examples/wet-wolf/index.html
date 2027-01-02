@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>Wet Wolf Shake · Relic</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: #080d12;
+    color: #eef3f8;
+    font: 500 15px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas:active { cursor: grabbing; }
+  output {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    text-align: center;
+    color: #eef3f8;
+    background: rgba(8, 13, 18, 0.86);
+    pointer-events: none;
+    z-index: 20;
+  }
+  output[hidden] { display: none; }
+  nav {
+    position: fixed;
+    left: 50%;
+    bottom: max(18px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+    padding: 5px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(10, 15, 21, 0.84);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    z-index: 10;
+  }
+  nav:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+  button {
+    appearance: none;
+    border: 0;
+    border-radius: 999px;
+    min-height: 44px;
+    padding: 0 20px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #eef3f8;
+    font: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+    white-space: nowrap;
+    transition: background 140ms ease, transform 110ms ease;
+  }
+  button#shake {
+    background: rgba(158, 203, 255, 0.22);
+    color: #f6fbff;
+  }
+  @media (hover: hover) {
+    button:hover { background: rgba(255, 255, 255, 0.16); }
+    button#shake:hover { background: rgba(158, 203, 255, 0.34); }
+  }
+  button:active { transform: scale(0.96); }
+  button:focus-visible {
+    outline: 2px solid #9ecbff;
+    outline-offset: 2px;
+  }
+  @media (max-width: 380px) {
+    nav { padding: 4px; border-radius: 26px; }
+    button { padding: 0 15px; font-size: 14px; }
+  }
+</style>
+<canvas aria-label="Wet Wolf Shake. Drag to orbit, scroll to zoom."></canvas>
+<output>Loading WebGPU…</output>
+<nav hidden>
+  <button id="shake" type="button">Shake</button>
+  <button id="soak" type="button">Soak</button>
+</nav>
+<script type="module" src="../../web/nav.js"></script>
+<script type="module" src="app.js"></script>
+</html>
