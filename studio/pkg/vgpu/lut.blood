@@ -1,0 +1,564 @@
+/// Linear-HDR 3D film-print LUT synthesis and Adobe/Resolve `.cube` parser.
+/// All 6 built-in print stocks share a 16.5-stop AgX/ACEScct-style log shaper
+/// and pack directly into 256-byte row-aligned `rgba16float` WebGPU textures.
+namespace vgpu
+
+pub const LUT_SHAPER_MIN_EV: f64 = -10.0
+pub const LUT_SHAPER_MAX_EV: f64 = 6.5
+pub const LUT_SHAPER_RANGE_EV: f64 = 16.5
+pub const LUT_SHAPER_MID_GREY: f64 = 0.18
+
+pub const STOCK_AGX: u32 = 0
+pub const STOCK_KODAK_2383: u32 = 1
+pub const STOCK_VISION3_500T: u32 = 2
+pub const STOCK_FUJI_3513: u32 = 3
+pub const STOCK_EKTACHROME: u32 = 4
+pub const STOCK_BLEACH_BYPASS: u32 = 5
+pub const STOCK_COUNT: u32 = 6
+
+pub fn stock_id_from_name(name: str) -> Option<u32> {
+    match name {
+        "agx" => .Some(STOCK_AGX)
+        "kodak2383" => .Some(STOCK_KODAK_2383)
+        "vision3_500t" => .Some(STOCK_VISION3_500T)
+        "fuji3513" => .Some(STOCK_FUJI_3513)
+        "ektachrome" => .Some(STOCK_EKTACHROME)
+        "bleach_bypass" => .Some(STOCK_BLEACH_BYPASS)
+        _ => .None
+    }
+}
+
+pub fn stock_name(stock_id: u32) -> str {
+    match stock_id {
+        0 => "agx"
+        1 => "kodak2383"
+        2 => "vision3_500t"
+        3 => "fuji3513"
+        4 => "ektachrome"
+        5 => "bleach_bypass"
+        _ => "agx"
+    }
+}
+
+pub fn encode_log_shaper(linear: f64) -> f64 {
+    let clamped = std.f64.max(linear, 1e-6)
+    let ev = std.f64.log2(clamped / LUT_SHAPER_MID_GREY)
+    std.f64.clamp((ev - LUT_SHAPER_MIN_EV) / LUT_SHAPER_RANGE_EV, 0.0, 1.0)
+}
+
+pub fn decode_log_shaper(u: f64) -> f64 {
+    LUT_SHAPER_MID_GREY * std.f64.exp2(u * LUT_SHAPER_RANGE_EV + LUT_SHAPER_MIN_EV)
+}
+
+priv fn mul3(
+    m0: f64, m1: f64, m2: f64
+    m3: f64, m4: f64, m5: f64
+    m6: f64, m7: f64, m8: f64
+    r: f64, g: f64, b: f64
+) -> (f64, f64, f64) {
+    (
+        m0 * r + m1 * g + m2 * b,
+        m3 * r + m4 * g + m5 * b,
+        m6 * r + m7 * g + m8 * b,
+    )
+}
+
+priv fn agx_contrast_approx(x: f64) -> f64 {
+    let x2 = x * x
+    let x4 = x2 * x2
+    15.5 * x4 * x2
+        - 40.14 * x4 * x
+        + 31.96 * x4
+        - 6.868 * x2 * x
+        + 0.4298 * x2
+        + 0.1191 * x
+        - 0.00232
+}
+
+priv fn eval_agx_core(r: f64, g: f64, b: f64, slope: f64, power: f64, sat: f64) -> (f64, f64, f64) {
+    let (ir0, ig0, ib0) = mul3(
+        0.842479062253094, 0.0784335999999992, 0.0792237451477643
+        0.0423282422610123, 0.878468636469772, 0.0791661274605434
+        0.0423756549057051, 0.0784336, 0.879142973793104
+        std.f64.max(r, 0.0), std.f64.max(g, 0.0), std.f64.max(b, 0.0)
+    )
+    let ir = std.f64.clamp(agx_contrast_approx(encode_log_shaper(ir0)), 0.0, 1.0)
+    let ig = std.f64.clamp(agx_contrast_approx(encode_log_shaper(ig0)), 0.0, 1.0)
+    let ib = std.f64.clamp(agx_contrast_approx(encode_log_shaper(ib0)), 0.0, 1.0)
+
+    let (or0, og0, ob0) = mul3(
+        1.19687900512017, -0.0980208811401368, -0.0990297440797205
+        -0.0528968517574562, 1.15190312990417, -0.0989611768448433
+        -0.0529716355144438, -0.0980434501171241, 1.15107367264116
+        ir, ig, ib
+    )
+    let or1 = std.f64.pow(std.f64.clamp(std.f64.clamp(or0, 0.0, 1.0) * slope, 0.0, 1.0), power)
+    let og1 = std.f64.pow(std.f64.clamp(std.f64.clamp(og0, 0.0, 1.0) * slope, 0.0, 1.0), power)
+    let ob1 = std.f64.pow(std.f64.clamp(std.f64.clamp(ob0, 0.0, 1.0) * slope, 0.0, 1.0), power)
+
+    let luma = 0.2126 * or1 + 0.7152 * og1 + 0.0722 * ob1
+    (
+        std.f64.clamp(std.f64.lerp(luma, or1, sat), 0.0, 1.0),
+        std.f64.clamp(std.f64.lerp(luma, og1, sat), 0.0, 1.0),
+        std.f64.clamp(std.f64.lerp(luma, ob1, sat), 0.0, 1.0),
+    )
+}
+
+@derive(Copy)
+priv struct PrintGrade {
+    has_matrix: bool
+    m0: f64
+    m1: f64
+    m2: f64
+    m3: f64
+    m4: f64
+    m5: f64
+    m6: f64
+    m7: f64
+    m8: f64
+    contrast: f64
+    saturation: f64
+    shadow_r: f64
+    shadow_g: f64
+    shadow_b: f64
+    mid_r: f64
+    mid_g: f64
+    mid_b: f64
+    high_r: f64
+    high_g: f64
+    high_b: f64
+    toe_lift: f64
+    shoulder_soft: f64
+}
+
+priv fn apply_print_grade(r0: f64, g0: f64, b0: f64, gr: PrintGrade) -> (f64, f64, f64) {
+    let r = r0
+    let g = g0
+    let b = b0
+
+    if gr.has_matrix {
+        let (mr, mg, mb) = mul3(
+            gr.m0, gr.m1, gr.m2
+            gr.m3, gr.m4, gr.m5
+            gr.m6, gr.m7, gr.m8
+            r, g, b
+        )
+        r = std.f64.clamp(mr, 0.0, 1.0)
+        g = std.f64.clamp(mg, 0.0, 1.0)
+        b = std.f64.clamp(mb, 0.0, 1.0)
+    }
+
+    if gr.contrast != 0.0 {
+        let sr = r * r * (3.0 - 2.0 * r)
+        let sg = g * g * (3.0 - 2.0 * g)
+        let sb = b * b * (3.0 - 2.0 * b)
+        r = std.f64.clamp(std.f64.lerp(r, sr, gr.contrast), 0.0, 1.0)
+        g = std.f64.clamp(std.f64.lerp(g, sg, gr.contrast), 0.0, 1.0)
+        b = std.f64.clamp(std.f64.lerp(b, sb, gr.contrast), 0.0, 1.0)
+    }
+
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    let shadow_w = std.f64.pow(std.f64.clamp(1.0 - luma * 1.65, 0.0, 1.0), 1.6)
+    let high_w = std.f64.smoothstep(0.45, 0.98, luma)
+    let mid_w = std.f64.clamp(1.0 - shadow_w - high_w, 0.0, 1.0)
+
+    r = r * std.f64.lerp(1.0, gr.mid_r, mid_w) + gr.shadow_r * shadow_w + gr.high_r * high_w
+    g = g * std.f64.lerp(1.0, gr.mid_g, mid_w) + gr.shadow_g * shadow_w + gr.high_g * high_w
+    b = b * std.f64.lerp(1.0, gr.mid_b, mid_w) + gr.shadow_b * shadow_w + gr.high_b * high_w
+
+    let l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    r = std.f64.lerp(l2, r, gr.saturation)
+    g = std.f64.lerp(l2, g, gr.saturation)
+    b = std.f64.lerp(l2, b, gr.saturation)
+
+    if gr.shoulder_soft > 0.0 {
+        r = r / (1.0 + gr.shoulder_soft * std.f64.max(r - 0.78, 0.0))
+        g = g / (1.0 + gr.shoulder_soft * std.f64.max(g - 0.78, 0.0))
+        b = b / (1.0 + gr.shoulder_soft * std.f64.max(b - 0.78, 0.0))
+    }
+
+    (
+        std.f64.clamp(gr.toe_lift + r * (1.0 - gr.toe_lift), 0.0, 1.0),
+        std.f64.clamp(gr.toe_lift + g * (1.0 - gr.toe_lift), 0.0, 1.0),
+        std.f64.clamp(gr.toe_lift + b * (1.0 - gr.toe_lift), 0.0, 1.0),
+    )
+}
+
+/// Analytic reference evaluation for any of the 6 built-in print stocks.
+/// Input: linear scene-referred HDR RGB. Output: display-referred sRGB [0, 1]^3.
+pub fn eval_stock_analytic(stock_id: u32, r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    match stock_id {
+        1 => {
+            // kodak2383
+            let (br, bg, bb) = eval_agx_core(r * 1.03, g * 1.0, b * 0.96, 1.04, 1.08, 1.12)
+            apply_print_grade(br, bg, bb, PrintGrade {
+                has_matrix: true
+                m0: 1.05, m1: -0.02, m2: -0.03
+                m3: -0.01, m4: 1.01, m5: 0.0
+                m6: -0.03, m7: 0.04, m8: 0.99
+                contrast: 0.22
+                saturation: 1.06
+                shadow_r: -0.018, shadow_g: 0.014, shadow_b: 0.028
+                mid_r: 1.02, mid_g: 1.0, mid_b: 0.97
+                high_r: 0.036, high_g: 0.016, high_b: -0.024
+                toe_lift: 0.012
+                shoulder_soft: 0.1
+            })
+        }
+        2 => {
+            // vision3_500t
+            let (br, bg, bb) = eval_agx_core(r * 0.97, g * 1.0, b * 1.07, 1.02, 0.98, 1.04)
+            apply_print_grade(br, bg, bb, PrintGrade {
+                has_matrix: true
+                m0: 1.01, m1: -0.01, m2: 0.0
+                m3: -0.02, m4: 1.01, m5: 0.01
+                m6: -0.02, m7: 0.02, m8: 1.02
+                contrast: 0.12
+                saturation: 0.98
+                shadow_r: -0.014, shadow_g: 0.006, shadow_b: 0.038
+                mid_r: 0.98, mid_g: 1.0, mid_b: 1.03
+                high_r: 0.034, high_g: 0.018, high_b: -0.012
+                toe_lift: 0.016
+                shoulder_soft: 0.14
+            })
+        }
+        3 => {
+            // fuji3513
+            let (br, bg, bb) = eval_agx_core(r * 0.98, g * 1.04, b * 1.01, 1.01, 1.02, 1.05)
+            apply_print_grade(br, bg, bb, PrintGrade {
+                has_matrix: true
+                m0: 0.98, m1: 0.03, m2: -0.01
+                m3: -0.02, m4: 1.04, m5: -0.02
+                m6: -0.01, m7: 0.04, m8: 0.97
+                contrast: 0.14
+                saturation: 1.04
+                shadow_r: -0.014, shadow_g: 0.018, shadow_b: 0.014
+                mid_r: 0.98, mid_g: 1.02, mid_b: 0.99
+                high_r: 0.016, high_g: 0.022, high_b: 0.004
+                toe_lift: 0.014
+                shoulder_soft: 0.12
+            })
+        }
+        4 => {
+            // ektachrome
+            let (br, bg, bb) = eval_agx_core(r * 1.02, g * 1.01, b * 1.06, 1.06, 1.08, 1.24)
+            apply_print_grade(br, bg, bb, PrintGrade {
+                has_matrix: true
+                m0: 1.06, m1: -0.04, m2: -0.02
+                m3: -0.02, m4: 1.04, m5: -0.02
+                m6: -0.02, m7: -0.02, m8: 1.06
+                contrast: 0.28
+                saturation: 1.16
+                shadow_r: -0.01, shadow_g: 0.004, shadow_b: 0.026
+                mid_r: 1.0, mid_g: 1.01, mid_b: 1.03
+                high_r: 0.014, high_g: 0.012, high_b: 0.016
+                toe_lift: 0.01
+                shoulder_soft: 0.06
+            })
+        }
+        5 => {
+            // bleach_bypass
+            let (br, bg, bb) = eval_agx_core(r * 1.02, g * 1.02, b * 1.02, 1.05, 1.14, 0.62)
+            apply_print_grade(br, bg, bb, PrintGrade {
+                has_matrix: false
+                m0: 1.0, m1: 0.0, m2: 0.0
+                m3: 0.0, m4: 1.0, m5: 0.0
+                m6: 0.0, m7: 0.0, m8: 1.0
+                contrast: 0.36
+                saturation: 0.66
+                shadow_r: -0.006, shadow_g: 0.002, shadow_b: 0.014
+                mid_r: 0.99, mid_g: 1.0, mid_b: 1.01
+                high_r: 0.018, high_g: 0.018, high_b: 0.012
+                toe_lift: 0.015
+                shoulder_soft: 0.08
+            })
+        }
+        _ => {
+            // agx (default)
+            let (br, bg, bb) = eval_agx_core(r, g, b, 1.02, 1.04, 1.06)
+            apply_print_grade(br, bg, bb, PrintGrade {
+                has_matrix: false
+                m0: 1.0, m1: 0.0, m2: 0.0
+                m3: 0.0, m4: 1.0, m5: 0.0
+                m6: 0.0, m7: 0.0, m8: 1.0
+                contrast: 0.06
+                saturation: 1.02
+                shadow_r: 0.0, shadow_g: 0.0, shadow_b: 0.0
+                mid_r: 1.0, mid_g: 1.0, mid_b: 1.0
+                high_r: 0.0, high_g: 0.0, high_b: 0.0
+                toe_lift: 0.006
+                shoulder_soft: 0.05
+            })
+        }
+    }
+}
+
+/// 256-byte aligned row stride for `rgba16float` (8 bytes/voxel) WebGPU `writeTexture`.
+pub fn lut_bytes_per_row(size: u32) -> u32 {
+    if size < 2 || size > 65 {
+        return 0
+    }
+    let raw = size * 8
+    ((raw + 255) / 256) * 256
+}
+
+/// Total packed upload buffer size for `rgba16float` 3D LUT texture.
+pub fn lut_packed_byte_len(size: u32) -> u32 {
+    let stride = lut_bytes_per_row(size)
+    stride * size * size
+}
+
+/// Tight GPU VRAM footprint in bytes for an `rgba16float` 3D LUT (`size^3 * 8`).
+pub fn lut_vram_bytes(size: u32) -> u32 {
+    if size < 2 || size > 65 {
+        return 0
+    }
+    size * size * size * 8
+}
+
+priv fn write_f16_le(mut out: [u8], offset: u64, val: f64) {
+    let bits: u16 = std.f16.to_bits(val.to_f16())
+    out[offset] = (bits & 0xff).to_u8()
+    out[offset + 1] = ((bits >> 8) & 0xff).to_u8()
+}
+
+/// Synthesize a built-in linear-HDR print stock directly into 256-byte row-aligned
+/// `rgba16float` bytes ready for `device.queue.writeTexture`.
+/// Returns packed byte length (> 0) on success, or 0 on invalid arguments.
+pub fn build_stock_lut_f16(stock_id: u32, size: u32, mut out: [u8]) -> u32 {
+    if stock_id >= STOCK_COUNT || size < 2 || size > 65 {
+        return 0
+    }
+    let stride = lut_bytes_per_row(size)
+    let total = stride * size * size
+    if out.len() < total.to_u64() {
+        return 0
+    }
+    let inv = 1.0 / (size - 1).to_f64()
+    let stride_u64 = stride.to_u64()
+    let size_u64 = size.to_u64()
+
+    for z in 0..size_u64 {
+        let lb = decode_log_shaper(z.to_f64() * inv)
+        for y in 0..size_u64 {
+            let lg = decode_log_shaper(y.to_f64() * inv)
+            let row_base = (z * size_u64 + y) * stride_u64
+            for x in 0..size_u64 {
+                let lr = decode_log_shaper(x.to_f64() * inv)
+                let (or, og, ob) = eval_stock_analytic(stock_id, lr, lg, lb)
+                let off = row_base + x * 8
+                write_f16_le(mut out, off, or)
+                write_f16_le(mut out, off + 2, og)
+                write_f16_le(mut out, off + 4, ob)
+                write_f16_le(mut out, off + 6, 1.0)
+            }
+        }
+    }
+    total
+}
+
+/// Generate a tight RGBA f32 3D LUT (R-fastest, G-middle, B-slowest) for testing/inspection.
+pub fn build_stock_lut_f32(stock_id: u32, size: u32) -> Vec<f32> {
+    if stock_id >= STOCK_COUNT || size < 2 || size > 65 {
+        return []
+    }
+    let size_u64 = size.to_u64()
+    let data: Vec<f32> = Vec.with_capacity(size_u64 * size_u64 * size_u64 * 4)
+    let inv = 1.0 / (size - 1).to_f64()
+    for z in 0..size_u64 {
+        let lb = decode_log_shaper(z.to_f64() * inv)
+        for y in 0..size_u64 {
+            let lg = decode_log_shaper(y.to_f64() * inv)
+            for x in 0..size_u64 {
+                let lr = decode_log_shaper(x.to_f64() * inv)
+                let (or, og, ob) = eval_stock_analytic(stock_id, lr, lg, lb)
+                data.push(or.to_f32())
+                data.push(og.to_f32())
+                data.push(ob.to_f32())
+                data.push(1.0)
+            }
+        }
+    }
+    data
+}
+
+/// Parse an Adobe/DaVinci Resolve `.cube` 3D LUT into `(size, tight RGBA f32 data)`.
+pub fn parse_cube_lut_f32(text: str) -> (u32, Vec<f32>) fails { std.Malformed } {
+    let lines = text.lines()
+    let size: u32 = 0
+    let triplets: Vec<f32> = []
+
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        if line.starts_with("TITLE") || line.starts_with("DOMAIN_MIN") || line.starts_with("DOMAIN_MAX") {
+            continue
+        }
+        if line.starts_with("LUT_1D_SIZE") {
+            fail std.Malformed { at: i }
+        }
+        if line.starts_with("LUT_3D_SIZE") {
+            let rest = line[11..line.len()].trim()
+            let parsed = std.num.parse_u64(rest) catch { _ => fail std.Malformed { at: i } }
+            if parsed < 2 || parsed > 65 {
+                fail std.Malformed { at: i }
+            }
+            size = parsed.to_u32()
+            continue
+        }
+        // Parse 3 whitespace-separated floats
+        let parts = split_ascii_ws(line)
+        if parts.len() >= 3 {
+            let r = std.num.parse_f64(parts[0]) catch { _ => fail std.Malformed { at: i } }
+            let g = std.num.parse_f64(parts[1]) catch { _ => fail std.Malformed { at: i } }
+            let b = std.num.parse_f64(parts[2]) catch { _ => fail std.Malformed { at: i } }
+            if !std.f64.is_finite(r) || !std.f64.is_finite(g) || !std.f64.is_finite(b) {
+                fail std.Malformed { at: i }
+            }
+            triplets.push(r.to_f32())
+            triplets.push(g.to_f32())
+            triplets.push(b.to_f32())
+        }
+    }
+
+    if size < 2 || size > 65 {
+        fail std.Malformed { at: 0 }
+    }
+    let expected = size.to_u64() * size.to_u64() * size.to_u64()
+    if triplets.len() != expected * 3 {
+        fail std.Malformed { at: triplets.len() }
+    }
+
+    let data: Vec<f32> = Vec.with_capacity(expected * 4)
+    for i in 0..expected {
+        let j = i * 3
+        data.push(triplets[j])
+        data.push(triplets[j + 1])
+        data.push(triplets[j + 2])
+        data.push(1.0)
+    }
+    (size, data)
+}
+
+priv fn split_ascii_ws(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = line.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ws(line.byte(i)) {
+            i += 1
+        }
+        let start = i
+        while i < n && !is_ws(line.byte(i)) {
+            i += 1
+        }
+        if i > start {
+            out.push(line[start..i].clone())
+        }
+    }
+    out
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 13 || b == 10
+}
+
+/// Peek `LUT_3D_SIZE` from UTF-8 `.cube` bytes without allocating the full LUT.
+/// Returns `size` in `[2, 65]` or `0` on invalid/missing header.
+pub fn cube_lut_size(cube_utf8: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(cube_utf8) catch { _ => return 0 }
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("LUT_1D_SIZE") {
+            return 0
+        }
+        if line.starts_with("LUT_3D_SIZE") {
+            let rest = line[11..line.len()].trim()
+            let parsed = std.num.parse_u64(rest) catch { _ => return 0 }
+            if parsed >= 2 && parsed <= 65 {
+                return parsed.to_u32()
+            }
+            return 0
+        }
+    }
+    0
+}
+
+/// Parse UTF-8 `.cube` 3D LUT directly into 256-byte row-aligned `rgba16float` bytes.
+/// Returns `size` on success or `0` on parse/buffer error.
+pub fn parse_cube_lut_f16(cube_utf8: [u8], mut out: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(cube_utf8) catch { _ => return 0 }
+    let (size, data) = parse_cube_lut_f32(text) catch { _ => return 0 }
+    let stride = lut_bytes_per_row(size)
+    let total = stride * size * size
+    if out.len() < total.to_u64() {
+        return 0
+    }
+    let size_u64 = size.to_u64()
+    let stride_u64 = stride.to_u64()
+    for z in 0..size_u64 {
+        for y in 0..size_u64 {
+            let row_base = (z * size_u64 + y) * stride_u64
+            let src_row = (z * size_u64 + y) * size_u64 * 4
+            for x in 0..size_u64 {
+                let s = src_row + x * 4
+                let off = row_base + x * 8
+                write_f16_le(mut out, off, data[s].to_f64())
+                write_f16_le(mut out, off + 2, data[s + 1].to_f64())
+                write_f16_le(mut out, off + 4, data[s + 2].to_f64())
+                write_f16_le(mut out, off + 6, 1.0)
+            }
+        }
+    }
+    size
+}
+
+/// Software trilinear LUT sampler for analytic vs 3D-LUT PSNR verification.
+pub fn sample_lut_trilinear(size: u32, data: [f32], lr: f64, lg: f64, lb: f64) -> (f64, f64, f64) {
+    let n1 = (size - 1).to_f64()
+    let fx = encode_log_shaper(lr) * n1
+    let fy = encode_log_shaper(lg) * n1
+    let fz = encode_log_shaper(lb) * n1
+    let max_i = (size - 1).to_u64()
+
+    let x0 = std.num.min(std.f64.floor(fx).to_u64(), max_i)
+    let y0 = std.num.min(std.f64.floor(fy).to_u64(), max_i)
+    let z0 = std.num.min(std.f64.floor(fz).to_u64(), max_i)
+    let x1 = std.num.min(x0 + 1, max_i)
+    let y1 = std.num.min(y0 + 1, max_i)
+    let z1 = std.num.min(z0 + 1, max_i)
+    let tx = fx - x0.to_f64()
+    let ty = fy - y0.to_f64()
+    let tz = fz - z0.to_f64()
+
+    let s = size.to_u64()
+    let c000 = ((z0 * s + y0) * s + x0) * 4
+    let c100 = ((z0 * s + y0) * s + x1) * 4
+    let c010 = ((z0 * s + y1) * s + x0) * 4
+    let c110 = ((z0 * s + y1) * s + x1) * 4
+    let c001 = ((z1 * s + y0) * s + x0) * 4
+    let c101 = ((z1 * s + y0) * s + x1) * 4
+    let c011 = ((z1 * s + y1) * s + x0) * 4
+    let c111 = ((z1 * s + y1) * s + x1) * 4
+
+    let r = trilerp_ch(data, c000, c100, c010, c110, c001, c101, c011, c111, 0, tx, ty, tz)
+    let g = trilerp_ch(data, c000, c100, c010, c110, c001, c101, c011, c111, 1, tx, ty, tz)
+    let b = trilerp_ch(data, c000, c100, c010, c110, c001, c101, c011, c111, 2, tx, ty, tz)
+    (r, g, b)
+}
+
+priv fn trilerp_ch(
+    data: [f32]
+    c000: u64, c100: u64, c010: u64, c110: u64
+    c001: u64, c101: u64, c011: u64, c111: u64
+    ch: u64, tx: f64, ty: f64, tz: f64
+) -> f64 {
+    let c00 = std.f64.lerp(data[c000 + ch].to_f64(), data[c100 + ch].to_f64(), tx)
+    let c10 = std.f64.lerp(data[c010 + ch].to_f64(), data[c110 + ch].to_f64(), tx)
+    let c01 = std.f64.lerp(data[c001 + ch].to_f64(), data[c101 + ch].to_f64(), tx)
+    let c11 = std.f64.lerp(data[c011 + ch].to_f64(), data[c111 + ch].to_f64(), tx)
+    std.f64.lerp(std.f64.lerp(c00, c10, ty), std.f64.lerp(c01, c11, ty), tz)
+}
