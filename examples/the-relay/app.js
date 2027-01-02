@@ -65,6 +65,12 @@ const QUICK_CUTS = ["A01", "A03", "B02", "C01", "D04", "D05", "D06", "D07", "D09
 const params = new URLSearchParams(location.search);
 const captureMode = params.get("capture") === "1";
 const debugMode = params.has("debug");
+const isMobile =
+  !captureMode &&
+  !params.has("measure") &&
+  !params.has("replay") &&
+  !params.has("cinema") &&
+  (innerWidth <= 768 || matchMedia("(pointer: coarse)").matches);
 
 const canvas = document.getElementById("gpu");
 const frameEl = canvas.closest(".frame");
@@ -407,11 +413,12 @@ function decodeHeightLevel(bytes, aoBytes, n, half, zMin, zRange, isOutermost) {
   return { verts, z };
 }
 
-function buildTileIndices(n) {
-  const idx = new Uint16Array(64 * 64 * 6);
+function buildTileIndices(n, step = 1) {
+  const cells = 64 / step;
+  const idx = new Uint16Array(cells * cells * 6);
   let o = 0;
-  for (let j = 0; j < 64; j++) for (let i = 0; i < 64; i++) {
-    const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+  for (let j = 0; j < 64; j += step) for (let i = 0; i < 64; i += step) {
+    const a = j * n + i, b = a + step, c = a + step * n, d = c + step;
     idx[o++] = a; idx[o++] = b; idx[o++] = d; idx[o++] = a; idx[o++] = d; idx[o++] = c;
   }
   return idx;
@@ -846,11 +853,13 @@ async function main() {
 
   if (!tracks.length) throw new Error("Scenery is out of date. Run examples/the-relay/fetch_world.py, then reload.");
 
+  const tileStep = isMobile ? 4 : 1;
+  const tileIndexCount = (64 / tileStep) * (64 / tileStep) * 6;
   const tileIndex = new Map();
   const valleyTiles = [];
   valley.forEach((level, li) => {
     const { n, half, z } = level;
-    if (!tileIndex.has(n)) tileIndex.set(n, makeBuffer(buildTileIndices(n), GPUBufferUsage.INDEX));
+    if (!tileIndex.has(n)) tileIndex.set(n, makeBuffer(buildTileIndices(n, tileStep), GPUBufferUsage.INDEX));
     const tiles = (n - 1) / 64, step = (2 * half) / (n - 1);
     for (let ty = 0; ty < tiles; ty++) for (let tx = 0; tx < tiles; tx++) {
       const inner = (t) => t >= tiles / 4 && t < (3 * tiles) / 4;
@@ -873,9 +882,9 @@ async function main() {
   device.queue.writeBuffer(terrainIB, 0, grid.indices);
 
   // Render targets: shadow map, HDR main target, half/quarter bloom & streak targets, Relic 3D LUT
-  const SHADOW_RES = 4096;
-  const SKY_RES = 1024;
-  const SAMPLES = 4;
+  const SHADOW_RES = isMobile ? 1024 : 4096;
+  const SKY_RES = isMobile ? 256 : 1024;
+  const SAMPLES = isMobile ? 1 : 4;
   const shadowTex = device.createTexture({
     size: [SHADOW_RES, SHADOW_RES],
     format: "depth32float",
@@ -910,7 +919,18 @@ async function main() {
   }
 
   // Compile shader modules
-  const sceneMod = device.createShaderModule({ code: `${wgsl}\n${marsWgsl}` });
+  const marsSrc = isMobile
+    ? marsWgsl
+        .replaceAll("texture_depth_multisampled_2d", "texture_depth_2d")
+        .replace("for (var i = 0; i < 12; i++) {", "for (var i = 0; i < 4; i++) {")
+        .replace("sqrt((f32(i) + 0.5) / 12.0) * 2.3 / 4096.0", "sqrt((f32(i) + 0.5) / 4.0) * 2.3 / 1024.0")
+        .replace("return mix(s / 12.0,", "return mix(s / 4.0,")
+        .replace("let steps = 16;", "let steps = 6;")
+        .replace("for (var i = 0; i < 13; i++) {", "for (var i = 0; i < 5; i++) {")
+        .replace("/ 13.0 - 0.5;", "/ 5.0 - 0.5;")
+        .replace("sum / 13.0", "sum / 5.0")
+    : marsWgsl;
+  const sceneMod = device.createShaderModule({ code: `${wgsl}\n${marsSrc}` });
   const postMod = device.createShaderModule({ code: postWgsl });
 
   // ---------- Buffers ----------
@@ -965,10 +985,10 @@ async function main() {
       { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
     ],
   });
-  const REFL_W = 1024, REFL_H = 512;
+  const REFL_W = isMobile ? 512 : 1024, REFL_H = isMobile ? 256 : 512;
   const attachment = (format, sampleCount, usage = 0) => device.createTexture({ size: [REFL_W, REFL_H], format, sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT | usage }).createView();
   const reflView = attachment("rgba16float", 1, GPUTextureUsage.TEXTURE_BINDING);
-  const reflMs = attachment("rgba16float", SAMPLES), reflVelMs = attachment("rg16float", SAMPLES), reflDepth = attachment("depth32float", SAMPLES);
+  const reflMs = SAMPLES > 1 ? attachment("rgba16float", SAMPLES) : null, reflVelMs = attachment("rg16float", SAMPLES), reflDepth = attachment("depth32float", SAMPLES);
   const noRefl = device.createTexture({ size: [1, 1], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
   const reflFrameBuf = device.createBuffer({ size: frameData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const screen = createNavScreen(device);
@@ -1064,7 +1084,7 @@ async function main() {
   const airBGL = device.createBindGroupLayout({
     entries: [
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth", multisampled: true } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth", multisampled: SAMPLES > 1 } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "3d" } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
@@ -1167,10 +1187,10 @@ async function main() {
     } else {
       const cw = Math.max(1, canvas.clientWidth);
       const ch = Math.max(1, canvas.clientHeight);
-      const dpr = Math.min(devicePixelRatio || 1, 2);
+      const dpr = isMobile ? Math.min(devicePixelRatio || 1, 0.75) : Math.min(devicePixelRatio || 1, 2);
       const scale = Math.min(dpr, MAX_RENDER_WIDTH / Math.max(cw, ch));
-      width = Math.max(320, Math.round(cw * scale) & ~3);
-      height = Math.max(240, Math.round(ch * scale) & ~3);
+      width = Math.max(240, Math.round(cw * scale) & ~3);
+      height = Math.max(180, Math.round(ch * scale) & ~3);
     }
     if (width === W && height === H) return;
     T?.textures.forEach((t) => t.destroy());
@@ -1185,8 +1205,8 @@ async function main() {
       textures.push(t);
       return t.createView();
     };
-    const hdrView = tex("rgba16float"), hdrMsView = tex("rgba16float", W, H, SAMPLES, 0);
-    const velMsView = tex("rg16float", W, H, SAMPLES, 0), velView = tex("rg16float"), airView = tex("rgba16float");
+    const hdrView = tex("rgba16float"), hdrMsView = SAMPLES > 1 ? tex("rgba16float", W, H, SAMPLES, 0) : null;
+    const velMsView = SAMPLES > 1 ? tex("rg16float", W, H, SAMPLES, 0) : null, velView = tex("rg16float"), airView = tex("rgba16float");
     const depthView = tex("depth32float", W, H, SAMPLES);
     const BW = W >> 1, BH = H >> 1, QW = W >> 2, QH = H >> 2;
     const bright = tex("rgba16float", BW, BH), bloomA = tex("rgba16float", QW, QH), bloomB = tex("rgba16float", QW, QH);
@@ -1198,23 +1218,28 @@ async function main() {
         { binding: 4, resource: noiseView }, { binding: 5, resource: wrapSamp },
       ],
     });
-    const brightBG = device.createBindGroup({ layout: brightBGL, entries: [{ binding: 0, resource: hdrView }, { binding: 1, resource: linearSamp }] });
+    const brightBG = device.createBindGroup({ layout: brightBGL, entries: [{ binding: 0, resource: isMobile ? airView : hdrView }, { binding: 1, resource: linearSamp }] });
     const compBG = device.createBindGroup({
       layout: compBGL,
       entries: [
-        { binding: 0, resource: hdrView }, { binding: 1, resource: bloomB }, { binding: 2, resource: streakB },
+        { binding: 0, resource: isMobile ? airView : hdrView }, { binding: 1, resource: bloomB }, { binding: 2, resource: isMobile ? bloomB : streakB },
         { binding: 3, resource: linearSamp }, { binding: 4, resource: { buffer: postBuf } },
       ],
     });
     T = {
       textures, hdrView, hdrMsView, velMsView, velView, airView, depthView, compBG, dustBG: airBind(hdrView), shutterBG: airBind(airView),
-      post: [
-        [bright, brightPipe, brightBG],
-        [bloomA, blurPipe, makeBlurStep(bright, 1 / QW, 0, 1.8)], [bloomB, blurPipe, makeBlurStep(bloomA, 0, 1 / QH, 1.8)],
-        [bloomA, blurPipe, makeBlurStep(bloomB, 1 / QW, 0, 3.4)], [bloomB, blurPipe, makeBlurStep(bloomA, 0, 1 / QH, 3.4)],
-        ...[1.5, 4, 10, 24].map((spread, i) => [i % 2 ? streakB : streakA, blurPipe,
-          makeBlurStep(i === 0 ? bright : i % 2 ? streakA : streakB, 1 / BW, 0, spread)]),
-      ],
+      post: isMobile
+        ? [
+            [bright, brightPipe, brightBG],
+            [bloomA, blurPipe, makeBlurStep(bright, 1 / QW, 0, 2.4)], [bloomB, blurPipe, makeBlurStep(bloomA, 0, 1 / QH, 2.4)],
+          ]
+        : [
+            [bright, brightPipe, brightBG],
+            [bloomA, blurPipe, makeBlurStep(bright, 1 / QW, 0, 1.8)], [bloomB, blurPipe, makeBlurStep(bloomA, 0, 1 / QH, 1.8)],
+            [bloomA, blurPipe, makeBlurStep(bloomB, 1 / QW, 0, 3.4)], [bloomB, blurPipe, makeBlurStep(bloomA, 0, 1 / QH, 3.4)],
+            ...[1.5, 4, 10, 24].map((spread, i) => [i % 2 ? streakB : streakA, blurPipe,
+              makeBlurStep(i === 0 ? bright : i % 2 ? streakA : streakB, 1 / BW, 0, spread)]),
+          ],
     };
   }
   buildTargets();
@@ -1349,7 +1374,7 @@ async function main() {
     }
 
     if (out[68 + RIG_R04] > 0.5) {
-      for (const part of worldMode < 0.5 ? bodyMeshes : [mRover]) {
+      for (const part of worldMode < 0.5 && !isMobile ? bodyMeshes : [mRover]) {
         const idx = pushObj(part, 128 + RIG_R04 * 16, [1, 1, 1], 0, true, false, false);
         drawList.push({ mesh: part, base: idx, instances: 1, castShadow: true });
       }
@@ -1370,20 +1395,25 @@ async function main() {
         const [x, y, z] = centre(w);
         return (out[16] * W * 0.5) / Math.max(0.3, out[35] * x + out[39] * y + out[43] * z + out[47] - 0.65);
       };
-      addWheels(wheelMeshes, seen.filter((w) => pixelsPerMetre(w) > 260), { castShadow: false });
-      addWheels(farWheelMeshes, seen.filter((w) => pixelsPerMetre(w) <= 260), { castShadow: false });
-      addWheels(farWheelMeshes, wheels, { castShadow: true, shadowOnly: true });
+      if (isMobile) {
+        addWheels([mWheel], seen, { castShadow: false });
+        addWheels([mWheel], wheels, { castShadow: true, shadowOnly: true });
+      } else {
+        addWheels(wheelMeshes, seen.filter((w) => pixelsPerMetre(w) > 260), { castShadow: false });
+        addWheels(farWheelMeshes, seen.filter((w) => pixelsPerMetre(w) <= 260), { castShadow: false });
+        addWheels(farWheelMeshes, wheels, { castShadow: true, shadowOnly: true });
+      }
     } else {
       addWheels([mWheel], wheels, { castShadow: true });
     }
     if (out[68 + RIG_C01] > 0.5 && worldMode < 0.5) {
-      for (const part of shipMeshes) {
+      for (const part of isMobile ? [mStarship] : shipMeshes) {
         const idx = pushObj(part, 128 + RIG_C01 * 16, [1, 1, 1], 0, false, false, false);
         drawList.push({ mesh: part, base: idx, instances: 1, castShadow: false });
       }
     }
     if (out[68 + RIG_C02] > 0.5 && worldMode < 0.5) {
-      for (const part of shipMeshes) {
+      for (const part of isMobile ? [mStarship] : shipMeshes) {
         const idx = pushObj(part, 128 + RIG_C02 * 16, [0.99, 0.99, 1], 0, false, false, false);
         drawList.push({ mesh: part, base: idx, instances: 1, castShadow: false });
       }
@@ -1490,7 +1520,8 @@ async function main() {
     const timing = hasTimestamps && !tsPending;
 
     // Pass 1: sun shadow map, and a top-down map of the vehicle for sky occlusion
-    if (hasRoverShadow) {
+    const updateShadow = hasRoverShadow && (!isMobile || state.rendered <= 2 || state.rendered % 4 === 0);
+    if (updateShadow) {
       const depthPass = (view, stamps) => enc.beginRenderPass({
         colorAttachments: [],
         depthStencilAttachment: { view, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
@@ -1500,17 +1531,21 @@ async function main() {
       sp.setBindGroup(0, shadowBG);
       sp.setPipeline(shadowPipe);
       for (const d of drawList) if (d.castShadow) drawPart(sp, d.mesh, d.base, d.instances);
-      sp.setPipeline(stoneShadowPipe);
-      for (const t of stoneTiles) {
-        const reach = (k, c) => Math.max(t.bmin[k] - c, c - t.bmin[k] - t.bsize[k], 0);
-        if (Math.hypot(reach(0, rcx), reach(1, rcy)) < 24) drawPart(sp, t, t.slot);
+      if (!isMobile) {
+        sp.setPipeline(stoneShadowPipe);
+        for (const t of stoneTiles) {
+          const reach = (k, c) => Math.max(t.bmin[k] - c, c - t.bmin[k] - t.bsize[k], 0);
+          if (Math.hypot(reach(0, rcx), reach(1, rcy)) < 24) drawPart(sp, t, t.slot);
+        }
       }
       sp.end();
-      const op = depthPass(skyView);
-      op.setBindGroup(0, shadowBG);
-      op.setPipeline(skyDepthPipe);
-      for (const d of drawList) if (d.castShadow) drawPart(op, d.mesh, d.base, d.instances);
-      op.end();
+      if (!isMobile || state.rendered <= 2 || state.rendered % 2 === 0) {
+        const op = depthPass(skyView);
+        op.setBindGroup(0, shadowBG);
+        op.setPipeline(skyDepthPipe);
+        for (const d of drawList) if (d.castShadow) drawPart(op, d.mesh, d.base, d.instances);
+        op.end();
+      }
     }
 
     if (reflect) {
@@ -1518,7 +1553,9 @@ async function main() {
       const seen = (part) => boxVisible(seenBy, part.bmin, part.bsize);
       const rp = enc.beginRenderPass({
         colorAttachments: [
-          { view: reflMs, resolveTarget: reflView, loadOp: "clear", storeOp: "discard", clearValue: { r: 0, g: 0, b: 0, a: 1 } },
+          SAMPLES > 1
+            ? { view: reflMs, resolveTarget: reflView, loadOp: "clear", storeOp: "discard", clearValue: { r: 0, g: 0, b: 0, a: 1 } }
+            : { view: reflView, loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } },
           { view: reflVelMs, loadOp: "clear", storeOp: "discard", clearValue: { r: 0, g: 0, b: 0, a: 0 } },
         ],
         depthStencilAttachment: { view: reflDepth, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "discard" },
@@ -1536,21 +1573,25 @@ async function main() {
         rp.setBindGroup(1, level.bg);
         rp.setVertexBuffer(0, level.vbuf);
         rp.setIndexBuffer(tileIndex.get(level.n), "uint16");
-        rp.drawIndexed(64 * 64 * 6, 1, 0, t.base);
+        rp.drawIndexed(tileIndexCount, 1, 0, t.base);
       }
       rp.setPipeline(marsSkyPipe);
       rp.draw(3);
       rp.end();
     }
 
-    // Pass 2: HDR scene with velocity, 4x MSAA
+    // Pass 2: HDR scene with velocity (4x MSAA desktop / 1x mobile)
     const mp = enc.beginRenderPass({
       colorAttachments: [
-        { view: T.hdrMsView, resolveTarget: T.hdrView, clearValue: { r: 0.012, g: 0.012, b: 0.015, a: 1 }, loadOp: "clear", storeOp: "discard" },
-        { view: T.velMsView, resolveTarget: T.velView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "discard" },
+        SAMPLES > 1
+          ? { view: T.hdrMsView, resolveTarget: T.hdrView, clearValue: { r: 0.012, g: 0.012, b: 0.015, a: 1 }, loadOp: "clear", storeOp: "discard" }
+          : { view: T.hdrView, clearValue: { r: 0.012, g: 0.012, b: 0.015, a: 1 }, loadOp: "clear", storeOp: "store" },
+        SAMPLES > 1
+          ? { view: T.velMsView, resolveTarget: T.velView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "discard" }
+          : { view: T.velView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" },
       ],
       depthStencilAttachment: { view: T.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
-      timestampWrites: timing && !hasRoverShadow ? { querySet: tsQuerySet, beginningOfPassWriteIndex: 0 } : undefined,
+      timestampWrites: timing && !updateShadow ? { querySet: tsQuerySet, beginningOfPassWriteIndex: 0 } : undefined,
     });
     mp.setBindGroup(0, sceneBG);
     let triangles = 0;
@@ -1561,10 +1602,12 @@ async function main() {
       for (const part of markerMeshes) if (inView(part)) drawCounted(part, part.slot);
       mp.setPipeline(windowedPipe);
       for (const d of drawList) if (d.mesh.hasGlass || d.mesh.hasVisor) drawCounted(d.mesh, d.base, d.instances);
-      mp.setPipeline(roadPipe);
-      for (const part of roadMeshes) if (inView(part)) drawCounted(part, part.slot);
-      mp.setPipeline(stonePipe);
-      for (const part of stoneTiles) if (inView(part)) drawCounted(part, part.slot);
+      if (!isMobile) {
+        mp.setPipeline(roadPipe);
+        for (const part of roadMeshes) if (inView(part)) drawCounted(part, part.slot);
+        mp.setPipeline(stonePipe);
+        for (const part of stoneTiles) if (inView(part)) drawCounted(part, part.slot);
+      }
       mp.setPipeline(valleyPipe);
       for (const t of valleyTiles) {
         if (!inView(t)) continue;
@@ -1572,8 +1615,8 @@ async function main() {
         mp.setBindGroup(1, level.bg);
         mp.setVertexBuffer(0, level.vbuf);
         mp.setIndexBuffer(tileIndex.get(level.n), "uint16");
-        mp.drawIndexed(64 * 64 * 6, 1, 0, t.base);
-        triangles += 64 * 64 * 2;
+        mp.drawIndexed(tileIndexCount, 1, 0, t.base);
+        triangles += tileIndexCount / 3;
       }
       mp.setPipeline(marsSkyPipe);
       mp.draw(3);
@@ -1612,7 +1655,9 @@ async function main() {
     };
     if (mars && out[63] < 0.5) {
       fullScreen(T.airView, dustPipe, 1, T.dustBG);
-      fullScreen(T.hdrView, shutterPipe, 1, T.shutterBG);
+      if (!isMobile) fullScreen(T.hdrView, shutterPipe, 1, T.shutterBG);
+    } else if (isMobile) {
+      fullScreen(T.airView, dustPipe, 1, T.dustBG);
     }
 
     // Pass 3: Bright extract + dual Gaussian bloom + horizontal anamorphic streak

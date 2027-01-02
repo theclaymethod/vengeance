@@ -12,8 +12,18 @@ import { growTrees, leafAtlas, visibleTrees } from './trees.js'
 import { W, H, nearSize } from './water.js'
 import { surfaceAt, surfaceSlope, TILE_Z, cityTileShift } from './surface.js'
 
+const _qs = new URLSearchParams(location.search)
+const _fullQualityQuery =
+  _qs.has('measure') || _qs.has('replay') || _qs.has('cinema') || _qs.get('capture') === '1'
+export function isMobilePerf() {
+  return !_fullQualityQuery && (innerWidth <= 768 || matchMedia('(pointer: coarse)').matches)
+}
+
 // The HDR lens and multisampled scene scale with pixel count, including on Retina.
 export function renderScale() {
+  if (isMobilePerf()) {
+    return Math.min(devicePixelRatio, 0.75, Math.sqrt((320 * 1000) / Math.max(1, innerWidth * innerHeight)))
+  }
   return Math.min(devicePixelRatio, Math.sqrt(1920 * 1080 / Math.max(1, innerWidth * innerHeight)))
 }
 
@@ -262,7 +272,23 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   for (let i = 0; i < 24; i += 4) indices.push(i, i + 1, i + 2, i + 2, i + 1, i + 3)
   const index = upload(new Uint16Array(indices), U.INDEX)
   const [clouds, collapseAssets] = await Promise.all([cloudSources(), collapseSources()])
-  const module = device.createShaderModule({ code: code + '\n' + clouds.code + '\n' + collapseAssets.debrisCode })
+  const mobile = isMobilePerf()
+  const mainSamples = mobile ? 1 : 4
+  let wgslCode = code + '\n' + clouds.code + '\n' + collapseAssets.debrisCode
+  if (mobile) {
+    wgslCode = wgslCode
+      .replaceAll('texture_depth_multisampled_2d', 'texture_depth_2d')
+      .replace('select(1.,2.,c.params.w==1.)', 'select(1.,4.,c.params.w==1.)')
+      .replace('if(glossy && !mirrored && nightScene() && abs(dir.x)>.02){', 'if(false && glossy && !mirrored && nightScene() && abs(dir.x)>.02){')
+      .replace('fn vehicleLight(b:Hit,d:vec3f,background:vec3f,rough:f32)->vec3f {', 'fn vehicleLight(b:Hit,d:vec3f,background:vec3f,rough:f32)->vec3f { return background; ')
+      .replace('clamp(length(delta)*512.*exp2(-lod),4.,12.)', 'clamp(length(delta)*512.*exp2(-lod),2.,6.)')
+      .replaceAll('for(var i=0;i<12;i++){', 'for(var i=0;i<5;i++){')
+      .replace('for(var i=1;i<=5;i++){', 'for(var i=1;i<=3;i++){')
+      .replace('for(var i=0;i<64;i++){', 'for(var i=0;i<32;i++){')
+      .replaceAll('2.6+t*.036', '5.2+t*.072')
+      .replace('2.6+start*.036', '5.2+start*.072')
+  }
+  const module = device.createShaderModule({ code: wgslCode })
   const info = await module.getCompilationInfo()
   for (const m of info.messages) if (m.type === 'error') throw Error(m.lineNum + ' ' + m.message)
   // Expand the four-channel latent mip chain once. The material pass then
@@ -427,11 +453,11 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     minFilter: 'linear',
     magFilter: 'linear',
   })
-  const shadow = tex([2048, 2048], 'depth32float')
+  const shadow = tex(mobile ? [512, 512] : [2048, 2048], 'depth32float')
   const fallback = tex([1, 1], format)
   const fallbackDepth = tex([1, 1], 'depth32float')
   const passes = [0, 1, 2].map((id) => {
-    const samples = id === 0 ? 4 : 1
+    const samples = id === 0 ? mainSamples : 1
     const fragment = id === 2 ? undefined : 'paint'
     const solid = { mirrored: +(id === 1), cutout: 0 }
     const cut = { ...solid, cutout: 1 }
@@ -465,7 +491,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     layout: 'auto', vertex: { module, entryPoint: 'sky' },
     fragment: { module, entryPoint: 'halve', targets: [{ format: lightFormat }] },
   })
-  const film = await createLens(device, format)
+  const film = await createLens(device, format, mobile ? 1 : 6)
   const shutter = createShutter(device, module, lightFormat, total)
   const lens = buffer(16, U.UNIFORM)
   let finishGroup, wetChain
@@ -478,23 +504,23 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     entries: Object.entries(resources).map(([binding, resource]) => ({ binding: Number(binding), resource })),
   })
   const camera = { buffer: passes[0].uniform }
-  const collapseGPU = createCollapseGPU(device, collapseAssets, module, camera, street.createView(), group, tex, upload, lightFormat)
+  const collapseGPU = createCollapseGPU(device, collapseAssets, module, camera, street.createView(), group, tex, upload, lightFormat, mainSamples)
   const heroTowers = findHeroTowers(forest.city)
   const collapseSim = new CollapseSim(collapseAssets.wasmModule)
   const collapsePassGroups = passes.map((p, id) => collapseGPU.makePassGroups(id, p.uniform))
-  const distantCity = pipe('skyline', [], 'farWindows', 4)
+  const distantCity = pipe('skyline', [], 'farWindows', mainSamples)
   const towers = group(distantCity, { 0: camera, 3: sampler, 26: street.createView() })
-  const aircraft = pipe('transport', [panel], 'enamel', 4)
+  const aircraft = pipe('transport', [panel], 'enamel', mainSamples)
   const flight = buffer(32, U.UNIFORM)
   const cabin = group(aircraft, { 0: camera, 40: { buffer: flight } })
   let plane, bank
   // Each link reads one level and writes the next.
   const mip = (texture, baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 })
   const link = (pipeline, from, to) => ({ pipeline, view: to, group: group(pipeline, { 3: sampler, 30: from }) })
-  const wetLevels = 6
-  // Double-buffered 256^2 rgba16float live car cubemap probe (9 mip levels: 256 -> 1).
-  const cubeSide = 256
-  const cubeMips = 9
+  const wetLevels = mobile ? 3 : 6
+  // Double-buffered live car cubemap probe (256^2 desktop / 128^2 mobile).
+  const cubeSide = mobile ? 128 : 256
+  const cubeMips = mobile ? 8 : 9
   const carProbes = [0, 1].map(() =>
     device.createTexture({
       size: [cubeSide, cubeSide, 6],
@@ -617,11 +643,12 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   function resize() {
     width = canvas.width = Math.round(innerWidth * renderScale())
     height = canvas.height = Math.round(innerHeight * renderScale())
-    for (const t of targets) t.destroy()
-    const half = [Math.ceil(width / 2), Math.ceil(height / 2)]
+    for (const t of targets) t?.destroy()
+    const wetDiv = mobile ? 4 : 2
+    const half = [Math.max(4, Math.ceil(width / wetDiv)), Math.max(4, Math.ceil(height / wetDiv))]
     targets = [
-      tex([width, height], lightFormat, 4),
-      tex([width, height], 'depth32float', 4),
+      mainSamples > 1 ? tex([width, height], lightFormat, mainSamples) : null,
+      tex([width, height], 'depth32float', mainSamples),
       tex(half, lightFormat, 1, wetLevels),
       tex(half, 'depth32float'),
       tex([width, height], lightFormat),
@@ -765,7 +792,9 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
   }
   resize()
   const uniforms = new Float32Array(16)
+  let frameIndex = 0
   function draw(s) {
+    frameIndex++
     if (
       width !== Math.round(innerWidth * renderScale()) ||
       height !== Math.round(innerHeight * renderScale())
@@ -786,7 +815,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     const speed = degrees === undefined && !s.finished
       ? motion ? Math.min(1, swing.follow[2]) : .52 * drive
       : 0
-    const lensed = speed > .01 || exposure
+    const lensed = !mobile && (speed > .01 || exposure)
     if (lensed) targets[5] ??= tex([width, height], lightFormat)
     if (speed > .01 && !finishGroup) {
       finishGroup = device.createBindGroup({
@@ -865,7 +894,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
     // Time-sliced double-buffered 256^2 rgba16float live car cubemap probe.
     // Runs in Drive mode only; Swing & Wingsuit skip probe updates cleanly.
     if (!swing && !s.probe) {
-      const movedFar = Math.hypot(s.x - probeCenter[0], s.z - probeCenter[2]) > 20
+      const movedFar = !mobile && Math.hypot(s.x - probeCenter[0], s.z - probeCenter[2]) > 20
       const carHillY = surfaceAt(s.x, s.z)
       if (probeNeedsInit || probeWeather !== s.weather || movedFar) {
         probeCenter[0] = s.x
@@ -876,7 +905,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         probeFace = 0
         probeNeedsInit = false
         probeWeather = s.weather
-      } else {
+      } else if (!mobile) {
         const writeProbe = 1 - activeProbe
         if (probeFace === 0) {
           probeCenter[0] = s.x
@@ -894,7 +923,20 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
         }
       }
     }
-    for (const id of s.mode ? [2, 1, 0] : [2, 0]) {
+    const passOrder = s.mode
+      ? mobile
+        ? frameIndex <= 2
+          ? [2, 1, 0]
+          : frameIndex % 4 === 0
+            ? [2, 0]
+            : frameIndex % 2 === 0
+              ? [1, 0]
+              : [0]
+        : [2, 1, 0]
+      : mobile && frameIndex > 2 && frameIndex % 4 !== 0
+        ? [0]
+        : [2, 0]
+    for (const id of passOrder) {
       const { pipelines, groups, probeGroups, uniform, storefronts, storefrontGroups, fleet, fleetGroup, hologram, hologramGroup, steam, steamGroup, wing, wingGroup } = passes[id]
       const hpScale = s.probe || reducedMotion.matches || swing ? 0 : 1
       const cam = s.cam
@@ -1003,10 +1045,10 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
             ? []
             : [
                 {
-                  view: id ? mip(targets[2], 0) : targets[0].createView(),
+                  view: id ? mip(targets[2], 0) : (mainSamples > 1 ? targets[0] : targets[4]).createView(),
                   loadOp: 'clear',
-                  storeOp: id ? 'store' : 'discard',
-                  resolveTarget: id ? undefined : targets[4].createView(),
+                  storeOp: id || mainSamples === 1 ? 'store' : 'discard',
+                  resolveTarget: id || mainSamples === 1 ? undefined : targets[4].createView(),
                 },
               ],
         depthStencilAttachment: {
@@ -1033,10 +1075,11 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       // while the moon ahead throws every shadow back toward it.
       const everything = s.probe || (id === 2 && [1, 3, 4].includes(s.weather))
       const passed = uniforms[2] - (id === 2 && districtMesh ? 50 : 12)
-      const farBound = refZ + 572
+      const farBound = refZ + (mobile ? (id === 0 ? 280 : 160) : 572)
       const meshes = districtMesh ? [city, districtMesh] : [city]
       const trimmed = districtMesh && !s.probe ? uniforms[2] + [150, 70, 90][id] : farBound
-      for (const part of [0, 4, 1, 2]) {
+      const partsOrder = mobile ? (id === 2 ? [0] : [0, 1, 2]) : [0, 4, 1, 2]
+      for (const part of partsOrder) {
         const shop = part === 1 || part === 2
         if (shop && storefronts.length) {
           pass.setPipeline(storefronts[part - 1])
@@ -1047,13 +1090,15 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           drawWrappedBoxes(pass, buffer, edges, passed, hi, everything)
         }
       }
-      const runs = visibleTiledTrees(ranges, uniforms, refZ, districtMesh && !s.probe && !aerialView ? [170, 60][id] : Infinity)
-      use(pipelines.length - 3)
-      pass.setVertexBuffer(0, branches)
-      for (const { start, end } of runs) pass.draw(42, end.branch - start.branch, 0, start.branch)
-      use(pipelines.length - 2)
-      pass.setVertexBuffer(0, sprays)
-      for (const { start, end } of runs) pass.draw(6, end.leaf - start.leaf, 0, start.leaf)
+      if (!mobile || id === 0) {
+        const runs = visibleTiledTrees(ranges, uniforms, refZ, mobile ? 100 : districtMesh && !s.probe && !aerialView ? [170, 60][id] : Infinity)
+        use(pipelines.length - 3)
+        pass.setVertexBuffer(0, branches)
+        for (const { start, end } of runs) pass.draw(42, end.branch - start.branch, 0, start.branch)
+        use(pipelines.length - 2)
+        pass.setVertexBuffer(0, sprays)
+        for (const { start, end } of runs) pass.draw(6, end.leaf - start.leaf, 0, start.leaf)
+      }
       use(1)
       pass.setVertexBuffer(0, vehicles)
       // Cull only raster work. Off-camera vehicles still contribute to paint and glass.
@@ -1092,15 +1137,17 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
           start = i + 1
         }
       }
-      if (!s.probe) {
+      if (!s.probe && (!mobile || id === 0)) {
         hauling()
         for (const { kind, vertices, first, count } of flights) pass.draw(vertices, count, 0, total + first)
       }
-      if (segments || strides) use(pipelines.length - 1)
-      for (const [rig, n] of [[walkers, strides], [limbs, segments]]) {
-        if (!n) continue
-        pass.setVertexBuffer(0, rig)
-        pass.draw(12 * 7 * 6, n)
+      if ((segments || strides) && (!mobile || id === 0)) {
+        use(pipelines.length - 1)
+        for (const [rig, n] of [[walkers, strides], [limbs, segments]]) {
+          if (!n) continue
+          pass.setVertexBuffer(0, rig)
+          pass.draw(12 * 7 * 6, n)
+        }
       }
       if (panels) {
         pass.setPipeline(wing)
@@ -1138,7 +1185,7 @@ export async function renderer(canvas, device, pack, code, materials, signs, fie
       if (!id && s.n) {
         use(3)
         pass.setVertexBuffer(0, points)
-        pass.draw(3, s.n)
+        pass.draw(3, mobile ? Math.min(s.n, 2048) : s.n)
       }
       if (steam && districtMesh && !s.probe) {
         pass.setPipeline(steam)

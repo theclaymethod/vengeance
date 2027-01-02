@@ -3,6 +3,13 @@ import {figures as cast, shots} from './cinema.js'
 
 const $ = s => document.querySelector(s)
 const canvas = $('canvas'), status = $('output'), params = new URLSearchParams(location.search)
+const isMobile =
+  !params.has('measure') &&
+  !params.has('replay') &&
+  !params.has('cinema') &&
+  params.get('capture') !== '1' &&
+  (innerWidth <= 768 || matchMedia('(pointer: coarse)').matches)
+const mainSamples = isMobile ? 1 : 4
 const ensemble = params.has('ensemble'), film = shots[ensemble ? 'ensemble' : 'solo'], portrait = () => innerWidth / innerHeight < 0.7
 const required = Error('WebGPU required')
 let stopped = false
@@ -90,7 +97,8 @@ async function start() {
   context.configure({device, format, alphaMode: 'opaque'})
   const text = file => fetch(file).then(r => r.text())
   const [model, cloth, frameCode, prepareCode, filmCode, windCode] = await Promise.all([unpack(), ...['cloth', 'frame', 'prepare', 'film', 'wind'].map(name => text(name + '.wgsl'))])
-  const modules = [cloth, cloth + frameCode, prepareCode, filmCode].map(code => device.createShaderModule({code}))
+  const filmSrc = isMobile ? filmCode.replaceAll('texture_depth_multisampled_2d', 'texture_depth_2d') : filmCode
+  const modules = [cloth, cloth + frameCode, prepareCode, filmSrc].map(code => device.createShaderModule({code}))
   for (const m of modules) {
     const errors = (await m.getCompilationInfo()).messages.filter(e => e.type === 'error')
     if (errors.length) throw Error(errors.map(e => e.lineNum + ': ' + e.message).join('\n'))
@@ -157,8 +165,9 @@ async function start() {
   for (const role of ensemble ? cast : [{at: [0, 0], yaw: 0, phase: 0}]) {
     const pose = posed([...role.at, role.yaw], role.silk, role.velvet)
     // A row of three steps twice as far through time, which halves the cost of each solver.
-    const wind = await createWind(device, windCode, home, noise.createView(), {STEP: ensemble ? 1 / 480 : 1 / 960, phase: role.phase})
-    const f = {role, pose, wind, scene: space(400, U.UNIFORM | U.COPY_DST), keyMap: shadow(2048), rimMap: shadow(2048),
+    const wind = await createWind(device, windCode, home, noise.createView(), {STEP: isMobile ? 1 / 120 : ensemble ? 1 / 480 : 1 / 960, phase: role.phase, rounds: isMobile ? 0 : 8, maxSubsteps: isMobile ? 2 : 0})
+    const shadowSize = isMobile ? 512 : 2048
+    const f = {role, pose, wind, scene: space(400, U.UNIFORM | U.COPY_DST), keyMap: shadow(shadowSize), rimMap: shadow(shadowSize),
       bounce: space(model.probes * 4), ground: texture([96, 96], 'rgba16float', T.TEXTURE_BINDING | T.STORAGE_BINDING).createView()}
     f.sceneGroup = group(sceneOnly, {0: f.scene, 11: pose})
     f.mirrorWorld = group(world, worldMap(f, blank))
@@ -183,7 +192,7 @@ async function start() {
       device.queue.submit([encoder.finish()])
       // The narrow sash needs the same pleats in its shadow and reflection.
       const coarse = indices(cols, rows, 2)
-      const far = ensemble && !silk ? indices(cols, rows, 4) : coarse
+      const far = (ensemble || isMobile) && !silk ? indices(cols, rows, 4) : coarse
       return {cols, rows, mesh, meshing: wind.moved.map(copy => bind(copy[silk], pose)), fine: indices(cols, rows, 1), coarse, far, group: group(sheetLayout, {0: sheet, 1: mesh, 2: glow}), dark: group(sheetLayout, {0: sheet, 1: mesh, 2: noGlow}), glowGroup: group(glowLayout, {2: glow})}
     })
     figures.push(f)
@@ -197,8 +206,8 @@ async function start() {
   const full = pipelineLayout(world, sheetLayout), flat = pipelineLayout(sceneOnly, sheetLayout)
   const hdr = 'rgba16float', depth = 'depth24plus'
   // Three figures stand small enough for their soft shadows to take fewer samples.
-  const soft = ['velvet', 'silk', 'plinthStone', 'backdrop'], taps = ensemble ? {NEAR_TAPS: 8, LIT_TAPS: 10} : {}
-  const draw = (vertex, fragment, {cull = 'none', count = 4, blend, write = true, test = 'less', l = full, zFormat = depth} = {}) => device.createRenderPipelineAsync({
+  const soft = ['velvet', 'silk', 'plinthStone', 'backdrop'], taps = isMobile ? {NEAR_TAPS: 4, LIT_TAPS: 6} : ensemble ? {NEAR_TAPS: 8, LIT_TAPS: 10} : {}
+  const draw = (vertex, fragment, {cull = 'none', count = mainSamples, blend, write = true, test = 'less', l = full, zFormat = depth} = {}) => device.createRenderPipelineAsync({
     layout: l, vertex: {module: surface, entryPoint: vertex}, fragment: fragment ? {module: surface, entryPoint: fragment, constants: soft.includes(fragment) ? taps : {}, targets: [{format: hdr, blend}]} : undefined,
     primitive: {cullMode: cull}, multisample: {count}, depthStencil: {format: zFormat, depthWriteEnabled: write, depthCompare: test}})
   const post = (entryPoint, target) => device.createRenderPipelineAsync({layout: 'auto', vertex: {module: post_, entryPoint: 'full'}, fragment: {module: post_, entryPoint, targets: [{format: target}]}})
@@ -219,13 +228,13 @@ async function start() {
   function resize(w, h) {
     targets?.owned.forEach(t => t.destroy())
     canvas.width = w; canvas.height = h
-    const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1), levels = Math.min(6, 1 + Math.floor(Math.log2(Math.max(hw, hh)))), attach = T.RENDER_ATTACHMENT, sampled = attach | T.TEXTURE_BINDING
-    const colour = texture([w, h], hdr, attach, {sampleCount: 4}), z = texture([w, h], depth, sampled, {sampleCount: 4}), flatImage = texture([w, h], hdr, sampled)
+    const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1), levels = Math.min(isMobile ? 3 : 6, 1 + Math.floor(Math.log2(Math.max(hw, hh)))), attach = T.RENDER_ATTACHMENT, sampled = attach | T.TEXTURE_BINDING
+    const colour = mainSamples > 1 ? texture([w, h], hdr, attach, {sampleCount: mainSamples}) : null, z = texture([w, h], depth, sampled, {sampleCount: mainSamples}), flatImage = texture([w, h], hdr, sampled)
     const halo = texture([hw, hh], hdr, sampled, {mipLevelCount: levels}), mirror = texture([hw, hh], hdr, sampled, {mipLevelCount: levels}), mirrorZ = texture([hw, hh], depth, attach)
     const mips = t => [...Array(levels)].map((_, baseMipLevel) => t.createView({baseMipLevel, mipLevelCount: 1}))
     const chain = views => views.slice(1).map((view, i) => ({view, group: group(shrink.getBindGroupLayout(0), {0: views[i], 1: linear})}))
     const haloMips = mips(halo), mirrorMips = mips(mirror)
-    targets = {owned: [colour, z, flatImage, halo, mirror, mirrorZ], colour: colour.createView(), z: z.createView(), flat: flatImage.createView(), mirror: mirrorMips[0], mirrorZ: mirrorZ.createView(), halo: haloMips[0],
+    targets = {owned: [colour, z, flatImage, halo, mirror, mirrorZ].filter(Boolean), colour: (colour ?? flatImage).createView(), z: z.createView(), flat: flatImage.createView(), mirror: mirrorMips[0], mirrorZ: mirrorZ.createView(), halo: haloMips[0],
       haloChain: chain(haloMips), mirrorChain: chain(mirrorMips), world: figures.map(f => group(world, worldMap(f, mirror.createView()))),
       lift: group(lift.getBindGroupLayout(0), {0: flatImage.createView(), 1: linear}), show: group(show.getBindGroupLayout(0), {0: flatImage.createView(), 1: linear, 2: halo.createView(), 3: z.createView(), 4: focus})}
   }
@@ -274,9 +283,9 @@ async function start() {
     const inverse = invert(view)
     const pixel = 2 * Math.tan(angleOfView / 2) * distance * fit / h
     const near = Math.min(1, Math.max(0, (0.0016 - pixel) / 0.001))
-    layers = near > 0 ? 6 : ensemble ? 0 : 3
+    layers = isMobile ? 0 : near > 0 ? 6 : ensemble ? 0 : 3
     // Triangles smaller than a few pixels cost more shading than they add detail.
-    detail = pixel > (ensemble ? 0.0024 : 0.0008) ? ensemble ? 'far' : 'coarse' : ensemble && pixel > 0.0008 ? 'coarse' : 'fine'
+    detail = isMobile ? 'far' : pixel > (ensemble ? 0.0024 : 0.0008) ? ensemble ? 'far' : 'coarse' : ensemble && pixel > 0.0008 ? 'coarse' : 'fine'
     // Every figure has the same lamps, standing around it.
     const ambientRim = shot === null && !params.has('step') && !follow
     const rimDrift = 64.6 + 8 * Math.sin(time * 0.27)
@@ -294,7 +303,9 @@ async function start() {
   }
 
   function render() {
-    const scale = Math.min(devicePixelRatio, 1920 / Math.max(innerWidth, innerHeight)), w = Math.round(innerWidth * scale), h = Math.round(innerHeight * scale)
+    const scale = isMobile
+      ? Math.min(devicePixelRatio, 0.75, Math.sqrt((320 * 1000) / Math.max(1, innerWidth * innerHeight)))
+      : Math.min(devicePixelRatio, 1920 / Math.max(innerWidth, innerHeight)), w = Math.round(innerWidth * scale), h = Math.round(innerHeight * scale)
     if (!w || !h) return
     if (!targets || w !== canvas.width || h !== canvas.height) resize(w, h)
     uniforms(w, h)
@@ -306,55 +317,67 @@ async function start() {
     // Shadows, reflections and fuzz stay on the surface the row is drawn with.
     const lod = detail === 'far' ? 'far' : 'coarse'
 
-    const first = encoder.beginComputePass(measure ? {timestampWrites: {querySet: query, beginningOfPassWriteIndex: 0}} : {})
-    // The rim light never moves, so its shadow can follow the cloth at half rate.
-    // A row takes turns at the contact shade on its stones, which moves far more slowly than its cloth.
-    if (blown) { figures.forEach((f, i) => f.wind.encode(first, frames % figures.length === i)); if (frames % 2) rimReady = false }
-    if (blown || (detail === 'fine' && meshed !== 'fine')) {
-      const step = detail === 'fine' ? 1 : 2
-      first.setPipeline(step === 1 ? every : sparse)
-      for (const f of figures) for (const sheet of f.sheets) { first.setBindGroup(0, sheet.meshing[f.wind.side]); first.dispatchWorkgroups(Math.ceil(sheet.cols / step / 8), Math.ceil(sheet.rows / step / 8)) }
-      meshed = detail; blown = false
+    const windDue = !isMobile || frames === 0 || frames % 3 === 0
+    const shadowDue = !isMobile || frames === 0 || frames % 3 === 1
+    const mirrorDue = !isMobile || frames === 0 || frames % 3 === 2
+    const stampOnFirst = measure && windDue
+    if (windDue || (detail === 'fine' && meshed !== 'fine')) {
+      const first = encoder.beginComputePass(stampOnFirst ? {timestampWrites: {querySet: query, beginningOfPassWriteIndex: 0}} : {})
+      if (blown && windDue) { figures.forEach((f, i) => f.wind.encode(first, !isMobile ? frames % figures.length === i : frames % 6 === 0)); if (frames % 2) rimReady = false }
+      if ((blown && windDue) || (detail === 'fine' && meshed !== 'fine')) {
+        const step = detail === 'fine' ? 1 : 2
+        first.setPipeline(step === 1 ? every : sparse)
+        for (const f of figures) for (const sheet of f.sheets) { first.setBindGroup(0, sheet.meshing[f.wind.side]); first.dispatchWorkgroups(Math.ceil(sheet.cols / step / 8), Math.ceil(sheet.rows / step / 8)) }
+        meshed = detail; blown = false
+      }
+      if (windDue) {
+        first.setPipeline(gather)
+        for (const f of figures) {
+          first.setBindGroup(0, f.sceneGroup); first.setBindGroup(1, emptyGroup); first.setBindGroup(2, f.gatherGroup)
+          first.dispatchWorkgroups(Math.ceil(model.probes / 64))
+        }
+      }
+      first.end()
     }
-    first.setPipeline(gather)
-    for (const f of figures) {
-      first.setBindGroup(0, f.sceneGroup); first.setBindGroup(1, emptyGroup); first.setBindGroup(2, f.gatherGroup)
-      first.dispatchWorkgroups(Math.ceil(model.probes / 64))
+    if (shadowDue) {
+      for (const f of figures) for (const [view, cloth, stone] of rimReady ? [[f.keyMap, keyDepth, keyPlinth]] : [[f.keyMap, keyDepth, keyPlinth], [f.rimMap, rimDepth, rimPlinth]]) {
+        const pass = encoder.beginRenderPass({colorAttachments: [], depthStencilAttachment: z(view, true)})
+        pass.setBindGroup(0, f.sceneGroup)
+        pass.setPipeline(cloth)
+        for (const sheet of f.sheets) { pass.setBindGroup(1, sheet.dark); indexed(pass, sheet, lod) }
+        pass.setPipeline(stone); pass.draw(48 * 256)
+        pass.end()
+      }
+      rimReady = true
     }
-    first.end()
-    for (const f of figures) for (const [view, cloth, stone] of rimReady ? [[f.keyMap, keyDepth, keyPlinth]] : [[f.keyMap, keyDepth, keyPlinth], [f.rimMap, rimDepth, rimPlinth]]) {
-      const pass = encoder.beginRenderPass({colorAttachments: [], depthStencilAttachment: z(view, true)})
-      pass.setBindGroup(0, f.sceneGroup)
-      pass.setPipeline(cloth)
-      for (const sheet of f.sheets) { pass.setBindGroup(1, sheet.dark); indexed(pass, sheet, lod) }
-      pass.setPipeline(stone); pass.draw(48 * 256)
-      pass.end()
+    if (shadowDue) {
+      const lit = encoder.beginComputePass()
+      lit.setPipeline(illuminate)
+      // A row is relit one figure a frame. Only its fuzz and reflection lag, by two frames at most.
+      for (const f of paused || !frames ? figures : [figures[frames % figures.length]]) for (const sheet of f.sheets) {
+        lit.setBindGroup(0, f.mirrorWorld); lit.setBindGroup(1, sheet.dark); lit.setBindGroup(2, sheet.glowGroup)
+        lit.dispatchWorkgroups(Math.ceil((sheet.cols + 1) / 16), Math.ceil((sheet.rows + 1) / 16))
+      }
+      lit.end()
     }
-    rimReady = true
-    const lit = encoder.beginComputePass()
-    lit.setPipeline(illuminate)
-    // A row is relit one figure a frame. Only its fuzz and reflection lag, by two frames at most.
-    for (const f of paused || !frames ? figures : [figures[frames % figures.length]]) for (const sheet of f.sheets) {
-      lit.setBindGroup(0, f.mirrorWorld); lit.setBindGroup(1, sheet.dark); lit.setBindGroup(2, sheet.glowGroup)
-      lit.dispatchWorkgroups(Math.ceil((sheet.cols + 1) / 16), Math.ceil((sheet.rows + 1) / 16))
-    }
-    lit.end()
 
-    const below = encoder.beginRenderPass({colorAttachments: [colour(targets.mirror)], depthStencilAttachment: z(targets.mirrorZ)})
-    for (const f of figures) {
-      below.setBindGroup(0, f.mirrorWorld)
-      below.setPipeline(mirrored)
-      for (const sheet of f.sheets) { below.setBindGroup(1, sheet.group); indexed(below, sheet, lod) }
-      below.setPipeline(mirroredPlinth); below.draw(48 * 256)
-    }
-    below.end()
     const quad = (view, pipeline, bound, end) => {
       const pass = encoder.beginRenderPass({colorAttachments: [colour(view)], timestampWrites: end && measure ? {querySet: query, endOfPassWriteIndex: 1} : undefined})
       pass.setPipeline(pipeline); pass.setBindGroup(0, bound); pass.draw(3); pass.end()
     }
-    for (const mip of targets.mirrorChain) quad(mip.view, shrink, mip.group)
+    if (mirrorDue) {
+      const below = encoder.beginRenderPass({colorAttachments: [colour(targets.mirror)], depthStencilAttachment: z(targets.mirrorZ)})
+      for (const f of figures) {
+        below.setBindGroup(0, f.mirrorWorld)
+        below.setPipeline(mirrored)
+        for (const sheet of f.sheets) { below.setBindGroup(1, sheet.group); indexed(below, sheet, lod) }
+        below.setPipeline(mirroredPlinth); below.draw(48 * 256)
+      }
+      below.end()
+      for (const mip of targets.mirrorChain) quad(mip.view, shrink, mip.group)
+    }
 
-    const main = encoder.beginRenderPass({colorAttachments: [colour(targets.colour, targets.flat)], depthStencilAttachment: z(targets.z, true)})
+    const main = encoder.beginRenderPass({colorAttachments: [colour(targets.colour, mainSamples > 1 ? targets.flat : undefined)], depthStencilAttachment: z(targets.z, true), timestampWrites: measure && !stampOnFirst ? {querySet: query, beginningOfPassWriteIndex: 0} : undefined})
     figures.forEach((f, i) => {
       main.setBindGroup(0, targets.world[i])
       const [gown, sash] = f.sheets

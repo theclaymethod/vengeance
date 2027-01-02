@@ -5,16 +5,16 @@ const light = 'rgba16float'
 const levels = 6
 
 // Each octave adds `spread` of the one outside it, so divide by the series sum.
-const series = (spread) => Array.from({ length: levels }, (_, k) => spread ** k).reduce((a, b) => a + b)
+const series = (spread, n = levels) => Array.from({ length: n }, (_, k) => spread ** k).reduce((a, b) => a + b)
 
-export function packShot(shot, width, height, seconds) {
+export function packShot(shot, width, height, seconds, mipLevels = levels) {
   const { bloom, halation, grain } = shot
   return new Float32Array([
     width, height, seconds, +(shot.curve === 'display'),
     2 ** shot.exposure, shot.speed, shot.contrast, shot.saturation,
     ...shot.fog, shot.vignette,
-    bloom.gain / series(bloom.spread), bloom.threshold, bloom.knee, bloom.spread,
-    halation.gain / series(halation.spread), halation.threshold, halation.spread, shot.fringe,
+    bloom.gain / series(bloom.spread, mipLevels), bloom.threshold, bloom.knee, bloom.spread,
+    halation.gain / series(halation.spread, mipLevels), halation.threshold, halation.spread, shot.fringe,
     ...halation.tint, shot.squeeze ?? 1,
     grain.amount, Math.max(1, (grain.size * height) / 1080), grain.chroma, 0,
   ])
@@ -29,7 +29,7 @@ export const flat = (shot) => ({
 // const lens = await createLens(device, navigator.gpu.getPreferredCanvasFormat())
 // lens.develop(encoder, sceneTexture, context.getCurrentTexture().createView(), 'neutral', seconds)
 // The scene is a full-size rgba16float texture of linear light with TEXTURE_BINDING usage.
-export async function createLens(device, format) {
+export async function createLens(device, format, maxLevels = levels) {
   const response = await fetch(new URL('lens.wgsl', import.meta.url))
   if (!response.ok) throw Error('Could not load lens.wgsl (' + response.status + ')')
   const module = device.createShaderModule({ label: 'lens', code: await response.text() })
@@ -57,7 +57,7 @@ export async function createLens(device, format) {
     sources.clear()
     pyramid = device.createTexture({
       label: 'lens pyramid', size: [Math.ceil(width / 4), Math.ceil(height / 4)], format: light,
-      mipLevelCount: Math.min(levels, 1 + Math.floor(Math.log2(Math.ceil(Math.max(width, height) / 4)))),
+      mipLevelCount: Math.min(maxLevels, 1 + Math.floor(Math.log2(Math.ceil(Math.max(width, height) / 4)))),
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     })
     views = Array.from({ length: pyramid.mipLevelCount }, (_, baseMipLevel) => pyramid.createView({ baseMipLevel, mipLevelCount: 1 }))
@@ -80,7 +80,7 @@ export async function createLens(device, format) {
       const shot = typeof profile === 'string' ? shots[profile] : profile
       if (!shot) throw Error('Unknown shot profile ' + profile)
       if (scene.width !== width || scene.height !== height) resize(scene)
-      device.queue.writeBuffer(uniform, 0, packShot(shot, width, height, seconds))
+      device.queue.writeBuffer(uniform, 0, packShot(shot, width, height, seconds, pyramid.mipLevelCount))
       const groups = groupsFor(scene)
       const draw = (stage, bound, view, over) => {
         const pass = encoder.beginRenderPass({
