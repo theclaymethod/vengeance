@@ -12,23 +12,17 @@ priv fn declare(name: str, n: u64, native: bool) -> str {
     if native { "float4 $name[$n];\n" } else { "var $name:array<vec4f,$n>;\n" }
 }
 
-// Each reduction computes four output channels. Both backends use the same
-// row order and offsets, including both reads of the shared FiLM matrix.
-// Planned kernels pin fused multiply-adds so branching around exact regions
-// cannot change contraction between the Metal and WGSL compilers.
 priv fn reduce4(src: str, n: u64, groups: u64, start: u64, fused:bool) -> str {
     let code = "var z=vec4f(0.0);\nfor(var i=0u;i<${n/4}u;i++){\nlet v=$src[i];\nlet k=${start}u+i*${4*groups}u+j;\n"
     for k in 0..4 {
         if fused { code.push("z=fma(vec4f(v[$k]),W[k+${k*groups}u],z);\n") }
         else { code.push("z+=v[$k]*W[k+${k*groups}u];\n") }
     }
-    code.push("}\n")
-    code
+    code.push("}\n"); code
 }
 
 priv fn hidden(mut body:str,n:u64,inputs:u64,native:bool,fused:bool) {
-    let g = n/4
-    let film = (inputs+n)*g
+    let (g,film) = (n/4,(inputs+n)*(n/4))
     let prev = "x"
     for pass in 0..3 {
         let dest = if pass == 0 { "a" } else if pass == 1 { "b" } else { "c" }
@@ -37,42 +31,29 @@ priv fn hidden(mut body:str,n:u64,inputs:u64,native:bool,fused:bool) {
         body.push(reduce4(prev,if pass == 0 { inputs } else { n },g,if pass == 0 { 0 } else { inputs*g },fused))
         if pass > 0 {
             let sign = if pass == 1 { "" } else { "-" }
-            if fused {
-                body.push("let t=vec4f(${sign}r.w);z=fma(z,fma(t,W[${film}u+j],vec4f(1.0)),t*W[${film+g}u+j]);\n")
-            } else { body.push("let t=${sign}r.w;z=z*(1.0+t*W[${film}u+j])+t*W[${film+g}u+j];\n") }
+            body.push(if fused { "let t=vec4f(${sign}r.w);z=fma(z,fma(t,W[${film}u+j],vec4f(1.0)),t*W[${film+g}u+j]);\n" }
+                else { "let t=${sign}r.w;z=z*(1.0+t*W[${film}u+j])+t*W[${film+g}u+j];\n" })
         }
-        body.push("$dest[j]=max(z,vec4f(0.0));\n}\n")
-        prev = dest
+        body.push("$dest[j]=max(z,vec4f(0.0));\n}\n"); prev = dest
     }
 }
 
 priv fn shader(ir: IR,source: str,native: bool,config:Relic) -> str {
-    let mask = config.exact_mask
-    let n = ir.width
+    let (mask,n) = (config.exact_mask,ir.width)
     let g = n/4
-    let film = (16+n)*g
-    let head = film+2*g
+    let head = (16+n+2)*g
     let vectors = head+n+if config.planned { 1u64 } else { 0u64 }
     let prefix = if mask == 0 { source.split(MARK)[0].clone() } else { source.clone() }
-    let code = if native {
-        "$METAL${msl(prefix)}float3 neural(float4 p,constant float4 *W){\n"
-    } else {
-        "$prefix\n@group(0) @binding(0) var<uniform> W:array<vec4f,${vectors}>;\nfn neural(p:vec4f)->vec3f {\n"
-    }
-    let body = ""
-    if mask != 0 {
-        // Route each lattice endpoint by its coordinates, including shared
-        // edges and the clamped final row and column.
-        body.push("let cell=min(3u,u32(p.x*4.0))+4u*min(3u,u32(p.y*4.0));\n")
-        body.push("if ((${mask}u & (1u << cell)) != 0u) { return teacher(p); }\n")
-    }
+    let code = if native { "$METAL${msl(prefix)}float3 neural(float4 p,constant float4 *W){\n" }
+        else { "$prefix\n@group(0) @binding(0) var<uniform> W:array<vec4f,${vectors}>;\nfn neural(p:vec4f)->vec3f {\n" }
+    let body = if mask != 0 {
+        "let cell=min(3u,u32(p.x*4.0))+4u*min(3u,u32(p.y*4.0));\nif ((${mask}u & (1u << cell)) != 0u) { return teacher(p); }\n"
+    } else { "" }
     body.push(declare("x",4,native))
     body.push("let r=p*2.0-1.0;\nx[0]=r;x[1]=sin(r*${ir.frequency}.0);x[2]=cos(r*${ir.frequency}.0);x[3]=vec4f(1.0,r.x*r.y,r.z*r.w,r.x*r.w);\n")
     hidden(mut body,n,16,native,config.planned)
-    body.push("let j=0u;\n")
-    body.push(reduce4("c",n,1,head,config.planned))
-    let output = rgb_expression(source,"z.xyz+base(p)")
-    body.push("return $output;\n}\n")
+    body.push("let j=0u;\n"); body.push(reduce4("c",n,1,head,config.planned))
+    body.push("return ${rgb_expression(source,"z.xyz+base(p)")};\n}\n")
     if native {
         code.push(msl(body))
         code.push("kernel void evaluate(constant float4* inputs [[buffer(0)]],device float4* pixels [[buffer(1)]],uint i [[thread_position_in_grid]]){float4 p=float4((float2(i%1920,i/1920)+0.5)/float2(1920,1080),0.43,0.57);pixels[i]=float4(neural(p,inputs),1);}\n")
@@ -81,7 +62,6 @@ priv fn shader(ir: IR,source: str,native: bool,config:Relic) -> str {
         code.push("@group(0) @binding(1) var<storage,read_write> pixels:array<vec4f>;\n@compute @workgroup_size(64) fn evaluate(@builtin(global_invocation_id) idx:vec3u){let i=idx.x;let p=vec4f((vec2f(f32(i%1920u),f32(i/1920u))+0.5)/vec2f(1920,1080),0.43,0.57);pixels[i]=vec4f(neural(p),1.0);}\n")
     }
     let view = if !config.planned { "0.43,0.57" } else if native { "inputs[${head+n}].xy" } else { "W[${head+n}].xy" }
-    // Only linear additive fields can separate the base after neural evaluation.
     let residual_tile = false
     if !config.planned && is_hdr(source) && config.pitch > 1 {
         for line in prefix.lines() {
@@ -89,8 +69,7 @@ priv fn shader(ir: IR,source: str,native: bool,config:Relic) -> str {
             if line.trim() == "// relic: tile-residual" { residual_tile = true }
         }
     }
-    code.push(tiled(native,config.pitch,view,residual_tile))
-    code
+    code.push(tiled(native,config.pitch,view,residual_tile)); code
 }
 
 @derive(std.Json)
@@ -109,13 +88,12 @@ priv fn emit(ir: IR, weights: Vec<u8>, code: str, wasm: [u8], config: Relic) -> 
     let count = size(ir)
     let decoded = Vec.filled(count,0.0f32)
     assert(decoder.unpack(weights,mut decoded) == 1)
-    let wgsl = shader(ir,code,false,config)
-    let metal = shader(ir,code,true,config)
+    let (wgsl,metal) = (shader(ir,code,false,config),shader(ir,code,true,config))
     let adapter = config.shared || !config.parent.is_empty()
     let manifest = std.json.encode(Manifest {
-        version:if config.planned { 3 } else if config.shared { 2 } else { 1 },room:config.room.clone(),exports:config.exports.clone(), target:config.kind.name(), ir, budget:config.limit, coarse_grid:config.pitch, count,
-        search:config.search,
-        exact_mask:if config.planned { .Some(config.exact_mask) } else { .None },
+        version:if config.planned { 3 } else if config.shared { 2 } else { 1 }, room:config.room.clone(),
+        exports:config.exports.clone(), target:config.kind.name(), ir, budget:config.limit, coarse_grid:config.pitch, count,
+        search:config.search, exact_mask:if config.planned { .Some(config.exact_mask) } else { .None },
         adapter, adapter_bytes:if adapter { 6*ir.width } else { 0 }, crc32:std.hash.crc32(weights),
         wasm_crc32:std.hash.crc32(wasm), shader_crc32:std.hash.crc32(std.bytes.of_str(wgsl)),
         teacher_crc32:std.hash.crc32(std.bytes.of_str(code))
@@ -125,8 +103,6 @@ priv fn emit(ir: IR, weights: Vec<u8>, code: str, wasm: [u8], config: Relic) -> 
 
 priv fn groups(extent:u64,pitch:u64) -> u64 { (extent+7*pitch-1)/(7*pitch) }
 
-// An optional screen-space evaluation schedule. 64 lanes share 8x8 endpoint
-// samples, then write 7x7 disjoint cells. Clamp the very last sample to 1.
 priv fn tiled(native: bool,pitch:u64,view:str,residual_tile:bool) -> str {
     let head = if native {
         "kernel void tiled(constant float4* inputs [[buffer(0)]],device float4* pixels [[buffer(1)]],uint group [[threadgroup_position_in_grid]],uint lane [[thread_index_in_threadgroup]]){threadgroup float3 tile[64];\n"
@@ -136,9 +112,7 @@ priv fn tiled(native: bool,pitch:u64,view:str,residual_tile:bool) -> str {
     let columns = groups(1920,pitch)
     let weights = if native { ",inputs" } else { "" }
     let subtract = if residual_tile { "-base(vec4f(q,$view))" } else { "" }
-    let restore = if residual_tile {
-        "+base(vec4f((vec2f(f32(x+k),f32(y+j))+0.5)/vec2f(1920.0,1080.0),$view))"
-    } else { "" }
+    let restore = if residual_tile { "+base(vec4f((vec2f(f32(x+k),f32(y+j))+0.5)/vec2f(1920.0,1080.0),$view))" } else { "" }
     let code = """
         let x=(group%${columns}u*7u+lane%8u)*${pitch}u;
         let y=(group/${columns}u*7u+lane/8u)*${pitch}u;
@@ -156,7 +130,6 @@ priv fn tiled(native: bool,pitch:u64,view:str,residual_tile:bool) -> str {
         }
         }
         """
-    if native { head.push(msl(code).replace("workgroupBarrier()","threadgroup_barrier(mem_flags::mem_threadgroup)")) }
-    else { head.push(code) }
+    head.push(if native { msl(code).replace("workgroupBarrier()","threadgroup_barrier(mem_flags::mem_threadgroup)") } else { code })
     head
 }

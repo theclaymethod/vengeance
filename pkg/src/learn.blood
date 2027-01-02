@@ -1,6 +1,5 @@
 namespace relic
 
-// Matrix storage is input-major throughout, including the GPU uniform.
 pub extern service Blas {
     fn gemm(layout: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, a: f32,
         @ptr x: [f32], ldx: i32, @ptr y: [f32], ldy: i32, b: f32,
@@ -8,18 +7,9 @@ pub extern service Blas {
 }
 
 @derive(Copy, std.Json)
-priv struct IR {
-    arch: u32
-    quant: u32
-    split: bool
-    frequency: u32
-    width: u64
-}
+priv struct IR { arch: u32, quant: u32, split: bool, frequency: u32, width: u64 }
 
-priv fn size(ir: IR) -> u64 {
-    let w = ir.width
-    w*(w+22)
-}
+priv fn size(ir: IR) -> u64 { ir.width*(ir.width+22) }
 
 priv fn shape(f: u32, budget: u64) -> IR {
     let ir = IR { arch:0, quant:0, split:true, frequency:f, width:4 }
@@ -33,39 +23,28 @@ priv fn random(mut state: u64) -> f32 {
     (state >> 8).to_f32()/16777216.0
 }
 
-// Normalize all coordinates, pad only the last SIMD group. The final vector
-// provides a constant feature and low-order interactions, as in the RGB model.
 priv fn features(p:[f32],freq:u32,dim:u64 = 4) -> Vec<f32> {
     let stride = (dim+3)/4*4
     let count = p.len()/dim
     let width = 3*stride+4
+    let f = freq.to_f32()
     let xs = Vec.filled(count*width,0.0f32)
     for i in 0..count {
         let start = i*width
         for j in 0..stride {
             let x = if j < dim { 2.0*p[i*dim+j]-1.0 } else { 0.0 }
             xs[start+j] = x
-            xs[start+stride+j] = (freq.to_f32()*x).sin()
-            xs[start+2*stride+j] = (freq.to_f32()*x).cos()
+            xs[start+stride+j] = (f*x).sin()
+            xs[start+2*stride+j] = (f*x).cos()
         }
         let tail = start+3*stride
-        xs[tail] = 1.0
-        xs[tail+1] = xs[start]*xs[start+1]
-        xs[tail+2] = xs[start+2]*xs[start+3]
-        xs[tail+3] = xs[start]*xs[start+3]
+        xs[tail] = 1.0; xs[tail+1] = xs[start]*xs[start+1]
+        xs[tail+2] = xs[start+2]*xs[start+3]; xs[tail+3] = xs[start]*xs[start+3]
     }
     xs
 }
 
-priv struct Layer {
-    r: u64
-    c: u64
-    master: Vec<f32>
-    w: Vec<f32>
-    grad: Vec<f32>
-    m: Vec<f32>
-    v: Vec<f32>
-}
+priv struct Layer { r: u64, c: u64, master: Vec<f32>, w: Vec<f32>, grad: Vec<f32>, m: Vec<f32>, v: Vec<f32> }
 
 priv fn layer(r: u64, c: u64, scale: f32, mut seed: u64) -> Layer {
     let n = r*c
@@ -75,10 +54,7 @@ priv fn layer(r: u64, c: u64, scale: f32, mut seed: u64) -> Layer {
 }
 
 priv fn fake(mut l: Layer, rounded: bool) {
-    for i in 0..l.w.len() {
-        let x = l.master[i]
-        l.w[i] = if rounded { (x*160.0).round()/160.0 } else { x }
-    }
+    for i in 0..l.w.len() { l.w[i] = if rounded { (l.master[i]*160.0).round()/160.0 } else { l.master[i] } }
 }
 
 priv fn update(mut l: Layer, rate: f32) {
@@ -91,33 +67,22 @@ priv fn update(mut l: Layer, rate: f32) {
 }
 
 priv fn forward(l: Layer, x: [f32], mut y: [f32]) needs { Blas } {
-    let r = l.r.to_i32()
-    let c = l.c.to_i32()
     let n = (x.len()/l.r).to_i32()
     assert(x.len()%l.r == 0 && y.len() == n.to_u64()*l.c)
-    Blas.gemm(101,111,111,n,c,r,1.0,x,r,l.w,c,0.0,mut y,c)
+    Blas.gemm(101,111,111,n,l.c.to_i32(),l.r.to_i32(),1.0,x,l.r.to_i32(),l.w,l.c.to_i32(),0.0,mut y,l.c.to_i32())
 }
 
 priv fn back(mut l: Layer, x: [f32], dy: [f32], mut dx: [f32], accumulate: f32) needs { Blas } {
-    let r = l.r.to_i32()
-    let c = l.c.to_i32()
-    let n = (x.len()/l.r).to_i32()
+    let (r,c,n) = (l.r.to_i32(),l.c.to_i32(),(x.len()/l.r).to_i32())
     assert(x.len()%l.r == 0 && dy.len() == n.to_u64()*l.c)
     Blas.gemm(101,112,111,r,c,n,1.0,x,r,dy,c,accumulate,mut l.grad,c)
-    if dx.len() > 0 {
-        assert(dx.len() == x.len())
-        Blas.gemm(101,111,112,n,r,c,1.0,dy,c,l.w,c,0.0,mut dx,r)
-    }
+    if dx.len() > 0 { assert(dx.len() == x.len()); Blas.gemm(101,111,112,n,r,c,1.0,dy,c,l.w,c,0.0,mut dx,r) }
 }
 
 priv struct Net { ir: IR, stem: Layer, body: Layer, film: Layer, head: Layer }
 
-priv fn init(ir: IR, inputs:u64, outputs:u64) -> Net {
-    init_seeded(ir,inputs,outputs,7351)
-}
-
 priv fn init_seeded(ir: IR, inputs:u64, outputs:u64, initial_seed: u64) -> Net {
-    let seed: u64 = initial_seed
+    let seed = initial_seed
     let w = ir.width
     let s = 1.4/w.to_f32().sqrt()
     Net { ir, stem:layer(inputs,w,0.31,mut seed), body:layer(w,w,s,mut seed),
@@ -125,43 +90,30 @@ priv fn init_seeded(ir: IR, inputs:u64, outputs:u64, initial_seed: u64) -> Net {
 }
 
 priv fn quantize(mut net: Net, rounded: bool) {
-    fake(mut net.stem,rounded)
-    fake(mut net.body,rounded)
-    fake(mut net.head,rounded)
-    fake(mut net.film,rounded)
+    fake(mut net.stem,rounded); fake(mut net.body,rounded); fake(mut net.head,rounded); fake(mut net.film,rounded)
 }
 
-priv struct Tape {
-    a: Vec<f32>, b: Vec<f32>, c: Vec<f32>, y: Vec<f32>
-    da: Vec<f32>, db: Vec<f32>, dc: Vec<f32>
-}
+priv struct Tape { a: Vec<f32>, b: Vec<f32>, c: Vec<f32>, y: Vec<f32>, da: Vec<f32>, db: Vec<f32>, dc: Vec<f32> }
 
 priv fn tape(w: u64,n: u64,channels:u64) -> Tape {
     Tape { a:Vec.filled(w*n,0.0), b:Vec.filled(w*n,0.0), c:Vec.filled(w*n,0.0), y:Vec.filled(channels*n,0.0),
         da:Vec.filled(w*n,0.0), db:Vec.filled(w*n,0.0), dc:Vec.filled(w*n,0.0) }
 }
 
-// The second FiLM pass reuses the transform with reversed conditioning.
 priv fn activate(net: Net, x: [f32], mut h: [f32], mut slope: [f32], pass: f32) {
     let w = net.ir.width
     for i in 0..h.len() {
         let v = h[i]
-        if pass != 0.0 {
-            let t = pass*x[net.stem.r*(i/w)+3]
-            v = v*(1.0+t*net.film.w[i%w])+t*net.film.w[w+i%w]
-        }
+        if pass != 0.0 { let t = pass*x[net.stem.r*(i/w)+3]; v = v*(1.0+t*net.film.w[i%w])+t*net.film.w[w+i%w] }
         slope[i] = if v > 0.0 { 1.0 } else { 0.0 }
         h[i] = std.num.max(v,0.0)
     }
 }
 
 priv fn predict(net: Net,x: [f32],mut t: Tape) needs { Blas } {
-    forward(net.stem,x,mut t.a)
-    activate(net,x,mut t.a,mut t.da,0.0)
-    forward(net.body,t.a,mut t.b)
-    activate(net,x,mut t.b,mut t.db,1.0)
-    forward(net.body,t.b,mut t.c)
-    activate(net,x,mut t.c,mut t.dc,-1.0)
+    forward(net.stem,x,mut t.a); activate(net,x,mut t.a,mut t.da,0.0)
+    forward(net.body,t.a,mut t.b); activate(net,x,mut t.b,mut t.db,1.0)
+    forward(net.body,t.b,mut t.c); activate(net,x,mut t.c,mut t.dc,-1.0)
     forward(net.head,t.c,mut t.y)
 }
 
@@ -183,13 +135,7 @@ priv const STEPS: u64 = 1600
 
 @derive(Copy, std.Json)
 priv struct TrainConfig {
-    steps: u64
-    lr: f32
-    cosine: bool
-    qat_start: f32
-    residual_weight: f32
-    tail_weight: f32
-    seed: u64
+    steps: u64, lr: f32, cosine: bool, qat_start: f32, residual_weight: f32, tail_weight: f32, seed: u64
 }
 
 priv fn baseline_train_config() -> TrainConfig {
@@ -201,79 +147,16 @@ priv fn train(ir: IR, xs: [f32], ys: [f32], frozen: [f32], previous: [f32]) -> N
 }
 
 priv fn train_with(ir: IR, xs: [f32], ys: [f32], cfg: TrainConfig) -> Net needs { Blas } {
-    let inputs: u64 = 16
-    let channels: u64 = 3
-    let outputs: u64 = 4
-    let net = init_seeded(ir,inputs,outputs,cfg.seed)
-    let t = tape(ir.width,B,outputs)
-    let d = Vec.filled(ir.width*B,0.0f32)
-    let e = Vec.filled(ir.width*B,0.0f32)
-    let empty: Vec<f32> = []
-    let batches = xs.len()/(inputs*B)
-    let steps = cfg.steps
-    let qat_step = (steps.to_f32()*cfg.qat_start).to_u64()
-    let warmup = std.num.max(1u64,steps/20)
-    for step in 0..steps {
-        let batch_idx = if cfg.cosine { (step*131+step/batches*17)%batches } else { step%batches }
-        let start = B*batch_idx
-        let x = xs[start*inputs..(start+B)*inputs]
-        quantize(mut net,step >= qat_step)
-        predict(net,x,mut t)
-        for s in 0..B {
-            let base_idx = (start+s)*2*outputs
-            let res_mag: f32 = 0.0
-            let err_mag: f32 = 0.0
-            for c in 0..channels {
-                let target = ys[base_idx+c]
-                let baseline = ys[base_idx+outputs+c]
-                let diff = t.y[s*outputs+c]+baseline-target
-                res_mag = std.num.max(res_mag,(target-baseline).abs())
-                err_mag = std.num.max(err_mag,diff.abs())
-            }
-            let scale: f32 = 1.0
-            if cfg.residual_weight > 0.0 {
-                scale += cfg.residual_weight*std.num.min(1.0,res_mag*3.0)
-            }
-            if cfg.tail_weight > 0.0 {
-                let ratio = std.num.min(2.0,err_mag*20.0)
-                scale *= 1.0+cfg.tail_weight*ratio*ratio
-            }
-            for c in 0..outputs {
-                let j = s*outputs+c
-                let offset = base_idx+c
-                t.y[j] = if c >= channels { 0.0 } else { (t.y[j]+ys[offset+outputs]-ys[offset])*scale }
-            }
-        }
-        for i in 0..ir.width*2 { net.film.grad[i] = 0.0 }
-        back(mut net.head,t.c,t.y,mut e,0.0)
-        film_grad(mut net,x,t.c,t.dc,mut e,-1.0)
-        back(mut net.body,t.b,e,mut d,0.0)
-        film_grad(mut net,x,t.b,t.db,mut d,1.0)
-        back(mut net.body,t.a,d,mut e,1.0)
-        for i in 0..e.len() { e[i] *= t.da[i] }
-        back(mut net.stem,x,e,mut empty,0.0)
-        let rate: f32 = if cfg.cosine {
-            if step < warmup {
-                cfg.lr*(step+1).to_f32()/warmup.to_f32()
-            } else {
-                let progress = (step-warmup).to_f32()/std.num.max(1u64,steps-warmup).to_f32()
-                cfg.lr*(0.025+0.975*0.5*(1.0+(3.14159265f32*progress).cos()))
-            }
-        } else {
-            cfg.lr*(1.04-step.to_f32()/steps.to_f32())
-        }
-        update(mut net.stem,rate)
-        update(mut net.body,rate)
-        update(mut net.head,rate)
-        update(mut net.film,rate)
-    }
-    quantize(mut net,true)
-    net
+    fit_net_cfg(ir,xs,ys,[],[],16,3,cfg)
 }
 
 priv fn fit_net(ir:IR,xs:[f32],ys:[f32],frozen:[f32],previous:[f32],inputs:u64,channels:u64) -> Net needs { Blas } {
+    fit_net_cfg(ir,xs,ys,frozen,previous,inputs,channels,baseline_train_config())
+}
+
+priv fn fit_net_cfg(ir:IR,xs:[f32],ys:[f32],frozen:[f32],previous:[f32],inputs:u64,channels:u64,cfg:TrainConfig) -> Net needs { Blas } {
     let outputs = (channels+3)/4*4
-    let net = init(ir,inputs,outputs)
+    let net = init_seeded(ir,inputs,outputs,cfg.seed)
     let count = ir.width*(inputs+ir.width+2+outputs)
     let warm = previous.len() == count
     let stem = inputs*ir.width
@@ -284,42 +167,58 @@ priv fn fit_net(ir:IR,xs:[f32],ys:[f32],frozen:[f32],previous:[f32],inputs:u64,c
         net.film.master = previous[trunk..trunk+ir.width*2].to_vec()
         net.head.master = previous[trunk+ir.width*2..count].to_vec()
     }
-    // Room fine-tuning keeps every stem and recurrent matrix coefficient fixed.
     if !frozen.is_empty() {
         net.stem.master = frozen[0..stem].to_vec()
-        net.body.master = frozen[stem..stem+ir.width*ir.width].to_vec()
+        net.body.master = frozen[stem..trunk].to_vec()
     }
     let t = tape(ir.width,B,outputs)
     let d = Vec.filled(ir.width*B,0.0f32)
     let e = Vec.filled(ir.width*B,0.0f32)
     let empty: Vec<f32> = []
-    let steps = if warm { 384u64 } else { STEPS }
+    let batches = xs.len()/(inputs*B)
+    let steps = if warm { 384u64 } else { cfg.steps }
+    let qat_step = (steps.to_f32()*cfg.qat_start).to_u64()
+    let warmup = std.num.max(1u64,steps/20)
+    let weighted = cfg.residual_weight > 0.0 || cfg.tail_weight > 0.0
     for step in 0..steps {
-        let start = B*(step%(xs.len()/(inputs*B)))
+        let start = B*(if cfg.cosine { (step*131+step/batches*17)%batches } else { step%batches })
         let x = xs[start*inputs..(start+B)*inputs]
-        // Float warm-up, then straight-through gradients through rounded weights.
-        quantize(mut net,warm || step*3 >= steps*2)
+        quantize(mut net,warm || if cfg.cosine { step >= qat_step } else { step*3 >= steps*2 })
         predict(net,x,mut t)
-        for j in 0..outputs*B {
-            let offset = (start+j/outputs)*2*outputs+j%outputs
-            let baseline: f32 = ys[offset+outputs]
-            t.y[j] = if j%outputs >= channels { 0.0 } else { t.y[j]+baseline-ys[offset] }
+        if weighted {
+            for s in 0..B {
+                let base_idx = (start+s)*2*outputs
+                let (res_mag,err_mag) = (0.0f32,0.0f32)
+                for c in 0..channels {
+                    let (target,baseline) = (ys[base_idx+c],ys[base_idx+outputs+c])
+                    res_mag = std.num.max(res_mag,(target-baseline).abs())
+                    err_mag = std.num.max(err_mag,(t.y[s*outputs+c]+baseline-target).abs())
+                }
+                let scale: f32 = 1.0 + if cfg.residual_weight > 0.0 { cfg.residual_weight*std.num.min(1.0,res_mag*3.0) } else { 0.0 }
+                if cfg.tail_weight > 0.0 { let r = std.num.min(2.0,err_mag*20.0); scale *= 1.0+cfg.tail_weight*r*r }
+                for c in 0..outputs {
+                    let j = s*outputs+c
+                    t.y[j] = if c >= channels { 0.0 } else { (t.y[j]+ys[base_idx+c+outputs]-ys[base_idx+c])*scale }
+                }
+            }
+        } else {
+            for j in 0..outputs*B {
+                let o = (start+j/outputs)*2*outputs+j%outputs
+                t.y[j] = if j%outputs >= channels { 0.0 } else { t.y[j]+ys[o+outputs]-ys[o] }
+            }
         }
         for i in 0..ir.width*2 { net.film.grad[i] = 0.0 }
-        back(mut net.head,t.c,t.y,mut e,0.0)
-        film_grad(mut net,x,t.c,t.dc,mut e,-1.0)
-        back(mut net.body,t.b,e,mut d,0.0)
-        film_grad(mut net,x,t.b,t.db,mut d,1.0)
+        back(mut net.head,t.c,t.y,mut e,0.0); film_grad(mut net,x,t.c,t.dc,mut e,-1.0)
+        back(mut net.body,t.b,e,mut d,0.0); film_grad(mut net,x,t.b,t.db,mut d,1.0)
         back(mut net.body,t.a,d,mut e,1.0)
         for i in 0..e.len() { e[i] *= t.da[i] }
         back(mut net.stem,x,e,mut empty,0.0)
-        let rate = (if warm { 0.0006f32 } else { 0.0045f32 })*(1.04-step.to_f32()/steps.to_f32())
-        if frozen.is_empty() {
-            update(mut net.stem,rate)
-            update(mut net.body,rate)
-        }
-        update(mut net.head,rate)
-        update(mut net.film,rate)
+        let rate: f32 = if cfg.cosine {
+            if step < warmup { cfg.lr*(step+1).to_f32()/warmup.to_f32() }
+            else { let p = (step-warmup).to_f32()/std.num.max(1u64,steps-warmup).to_f32(); cfg.lr*(0.025+0.975*0.5*(1.0+(3.14159265f32*p).cos())) }
+        } else { (if warm { 0.0006f32 } else { cfg.lr })*(1.04-step.to_f32()/steps.to_f32()) }
+        if frozen.is_empty() { update(mut net.stem,rate); update(mut net.body,rate) }
+        update(mut net.head,rate); update(mut net.film,rate)
     }
     quantize(mut net,true)
     net

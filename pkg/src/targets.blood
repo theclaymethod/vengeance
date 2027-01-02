@@ -1,7 +1,5 @@
 namespace relic
 
-// The Tally host owns bindings 1 onward, including its volume and particles.
-// Keep the inference function and uniform, strip all preview entry points.
 priv fn tally(wgsl:str,typed:bool) -> str {
     let src = wgsl.split("@group(0) @binding(1)")[0].clone()
     if typed { return src }
@@ -46,27 +44,17 @@ priv fn integrations(dir:str,requested:Vec<str>,wgsl:str,metal:str,typed:bool,ve
     needs { std.sys.Fs,std.sys.Stdio,vgpu_metal.Metal } fails { std.sys.IoError,std.Malformed,GpuError }
 {
     for target in requested {
-        let path = "$dir/tally.wgsl"
-        let code = ""
-        match target {
-            "tally" => { code = tally(wgsl,typed) }
+        let (path,code) = match target {
+            "tally" => ("$dir/tally.wgsl",tally(wgsl,typed))
             "pulse" => {
-                path = "$dir/pulse.metal"
-                code = pulse(metal,typed)
-                validate_pulse(code)?
+                let c = pulse(metal,typed)
+                try { let d = vgpu_metal.Device.open()?; defer d.close(); let _ = d.compute(d.shader(c)?,"pulseField")? }
+                catch { e => { std.sys.Stdio.eprintln(e.text()); fail GpuError {} } }
+                ("$dir/pulse.metal",c)
             }
-            _ => { reject("Use --emit tally, --emit pulse or --emit tally,pulse")? }
+            _ => { reject("Use --emit tally, --emit pulse or --emit tally,pulse")?; ("","") }
         }
-        if verify {
-            if std.sys.Fs.read_text(path)? != code { reject("Stale $path. Re-bake with --emit $target")? }
-        } else { save(path,code)? }
+        if verify { if std.sys.Fs.read_text(path)? != code { reject("Stale $path. Re-bake with --emit $target")? } }
+        else { save(path,code)? }
     }
-}
-
-priv fn validate_pulse(code:str) needs { vgpu_metal.Metal,std.sys.Stdio } fails { GpuError } {
-    try {
-        let d = vgpu_metal.Device.open()?
-        defer d.close()
-        let _ = d.compute(d.shader(code)?,"pulseField")?
-    } catch { e => { std.sys.Stdio.eprintln(e.text()); fail GpuError {} } }
 }

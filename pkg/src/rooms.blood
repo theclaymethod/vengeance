@@ -15,8 +15,6 @@ priv fn scene_path(room:str) -> str needs { std.sys.Stdio } fails { GpuError } {
     "rooms/$room.json"
 }
 
-// Preflight every scene before training. The first room learns the trunk and
-// has its head split out, exactly like the later frozen-trunk fits.
 pub fn Relic.sharedTrunk(move b:Relic,rooms:Vec<str>) -> Rooms
     needs { std.sys.Fs,std.sys.Stdio,vgpu_metal.Metal,Blas }
     fails { std.sys.IoError,std.Malformed,std.json.Bad,GpuError }
@@ -26,11 +24,8 @@ pub fn Relic.sharedTrunk(move b:Relic,rooms:Vec<str>) -> Rooms
     if ir.width < 52 { reject("Shared adapters need width ≥52. Omit --budget or set it to at least 3848")? }
     let root = b.dir.clone()
     std.sys.Fs.make_dir_all(root)?
-    if std.sys.Fs.exists("$root/relic.json")? {
-        reject("Keep the existing bundle intact. Choose a separate directory for the room collection")?
-    }
-    check_file("$root/rooms.json")?
-    check_file("$root/weights.int8.bin")?
+    if std.sys.Fs.exists("$root/relic.json")? { reject("Keep the existing bundle intact. Choose a separate directory for the room collection")? }
+    check_file("$root/rooms.json")?; check_file("$root/weights.int8.bin")?
     let seen:Vec<str> = []
     let sources:Vec<str> = []
     for room in rooms {
@@ -42,12 +37,11 @@ pub fn Relic.sharedTrunk(move b:Relic,rooms:Vec<str>) -> Rooms
         let dir = "$root/$room"
         check_bundle(b,dir,true)?
         if std.sys.Fs.exists("$dir/weights.int8.bin")? { reject("Keep the standalone bundle at $dir intact")? }
-        sources.push(room_source(b.kind,path)?)
+        sources.push(screen_source(b.kind,path)?)
     }
     b.shared = true
     for i in 0..rooms.len() {
-        b.room = rooms[i].clone()
-        b.dir = "$root/${b.room}"
+        b.room = rooms[i].clone(); b.dir = "$root/${b.room}"
         let cache = Cache.new()
         b.compile(sources[i],mut cache)?
         b.parent = "$root/${rooms[0]}"
@@ -64,11 +58,12 @@ pub fn readRooms(dir:str) -> Rooms needs { std.sys.Fs,std.sys.Stdio }
     let index:Rooms = std.json.decode(std.sys.Fs.read_text("$dir/rooms.json")?)?
     if index.rooms.len() < 2 { reject("Incomplete rooms.json. Re-bake the collection")? }
     let seen:Vec<str> = []
+    let trunk_len = std.sys.Fs.read("$dir/weights.int8.bin")?.len()
     for room in index.rooms {
         let _ = scene_path(room)?
         let m:Manifest = std.json.decode(std.sys.Fs.read_text("$dir/$room/relic.json")?)?
         if m.room != room || m.target != index.target || seen.contains(room) ||
-            index.adapter_bytes != m.adapter_bytes || index.trunk_bytes != std.sys.Fs.read("$dir/weights.int8.bin")?.len() {
+            index.adapter_bytes != m.adapter_bytes || index.trunk_bytes != trunk_len {
             reject("Room index does not match $room. Re-bake the collection")?
         }
         seen.push(room.clone())
