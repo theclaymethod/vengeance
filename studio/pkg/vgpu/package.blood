@@ -9,5 +9,5 @@ Package {
     ]
     caps: [.Env]
     test_caps: [.Env]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["optics_*"] }
 }

@@ -1,0 +1,90 @@
+/// Zero-import WASM entry point for Relic's Blood-first cinematic optics engine.
+/// Compiled with `blood build --target wasm32-unknown-unknown --emit cdylib --opt s`
+/// into `web/optics.wasm` (0 WebAssembly imports, exported linear memory).
+namespace vgpu
+
+priv fn resolve_preset_mode(scene_id: u32, mode: u32) -> OpticsPreset {
+    if scene_id >= SCENE_COUNT {
+        return default_optics_preset()
+    }
+    match mode {
+        0 => approved_preset_for_scene(scene_id, false) // Clayton's approved default
+        1 => approved_preset_for_scene(scene_id, true)  // Alternate DP Look (?look=alt)
+        2 => preset_for_scene(scene_id, LOOK_A)
+        3 => preset_for_scene(scene_id, LOOK_B)
+        _ => approved_preset_for_scene(scene_id, false)
+    }
+}
+
+@export("optics_resolve_scene")
+pub fn optics_resolve_scene(name_utf8: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(name_utf8) catch { _ => return -1 }
+    match scene_id_from_name(text) {
+        .Some(id) => id.to_i32()
+        .None => -1
+    }
+}
+
+@export("optics_resolve_stock")
+pub fn optics_resolve_stock(name_utf8: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(name_utf8) catch { _ => return -1 }
+    match stock_id_from_name(text) {
+        .Some(id) => id.to_i32()
+        .None => -1
+    }
+}
+
+@export("optics_scene_stock")
+pub fn optics_scene_stock(scene_id: u32, mode: u32) -> u32 {
+    resolve_preset_mode(scene_id, mode).stock_id
+}
+
+@export("optics_scene_needs_bloom")
+pub fn optics_scene_needs_bloom(scene_id: u32, mode: u32) -> u32 {
+    if preset_needs_bloom(resolve_preset_mode(scene_id, mode)) { 1 } else { 0 }
+}
+
+@export("optics_pack_scene_uniforms")
+pub fn optics_pack_scene_uniforms(
+    scene_id: u32
+    mode: u32
+    width: f32
+    height: f32
+    time: f32
+    input_is_display: u32
+    lut_size: u32
+    mut out: [f32]
+) -> u32 {
+    let preset = resolve_preset_mode(scene_id, mode)
+    pack_post_uniforms(preset, width, height, time, input_is_display != 0, lut_size, mut out)
+}
+
+@export("optics_lut_row_stride")
+pub fn optics_lut_row_stride(size: u32) -> u32 {
+    lut_bytes_per_row(size)
+}
+
+@export("optics_lut_byte_len")
+pub fn optics_lut_byte_len(size: u32) -> u32 {
+    lut_packed_byte_len(size)
+}
+
+@export("optics_lut_vram_bytes")
+pub fn optics_lut_vram_bytes(size: u32) -> u32 {
+    lut_vram_bytes(size)
+}
+
+@export("optics_build_stock_lut_f16")
+pub fn optics_build_stock_lut_f16(stock_id: u32, size: u32, mut out: [u8]) -> u32 {
+    build_stock_lut_f16(stock_id, size, mut out)
+}
+
+@export("optics_cube_lut_size")
+pub fn optics_cube_lut_size(cube_utf8: [u8]) -> u32 {
+    cube_lut_size(cube_utf8)
+}
+
+@export("optics_parse_cube_lut_f16")
+pub fn optics_parse_cube_lut_f16(cube_utf8: [u8], mut out: [u8]) -> u32 {
+    parse_cube_lut_f16(cube_utf8, mut out)
+}

@@ -1,0 +1,106 @@
+/// Unit tests for Blood cinematic optics, 3D LUT synthesis, `.cube` parsing, and DP presets.
+namespace vgpu
+
+test "clayton approved defaults match 1: BABB · 2: BBAA · 3: BABB" {
+    // Group 1: BABB
+    assert default_variant_for_scene(SCENE_SLOP_CITY) == LOOK_B
+    assert default_variant_for_scene(SCENE_MAVERICK) == LOOK_A
+    assert default_variant_for_scene(SCENE_FOREST_TRAIL) == LOOK_B
+    assert default_variant_for_scene(SCENE_DUNE_COLLAPSE) == LOOK_B
+    // Group 2: BBAA
+    assert default_variant_for_scene(SCENE_BREAKING_SURF) == LOOK_B
+    assert default_variant_for_scene(SCENE_WET_DOG) == LOOK_B
+    assert default_variant_for_scene(SCENE_KERR_AURORA) == LOOK_A
+    assert default_variant_for_scene(SCENE_LOW_ORBIT) == LOOK_A
+    // Group 3: BABB
+    assert default_variant_for_scene(SCENE_RAINFOREST_RAVINE) == LOOK_B
+    assert default_variant_for_scene(SCENE_VELVET_SILK) == LOOK_A
+    assert default_variant_for_scene(SCENE_ASPHALT) == LOOK_B
+    assert default_variant_for_scene(SCENE_WORMHOLE_TOKYO) == LOOK_B
+
+    // Spot-check approved stocks & focal lengths
+    assert approved_preset_for_scene(SCENE_SLOP_CITY, false).stock_id == STOCK_VISION3_500T
+    assert approved_preset_for_scene(SCENE_MAVERICK, false).stock_id == STOCK_KODAK_2383
+    assert approved_preset_for_scene(SCENE_FOREST_TRAIL, false).stock_id == STOCK_FUJI_3513
+    assert approved_preset_for_scene(SCENE_DUNE_COLLAPSE, false).stock_id == STOCK_BLEACH_BYPASS
+    assert approved_preset_for_scene(SCENE_KERR_AURORA, false).stock_id == STOCK_VISION3_500T
+    assert approved_preset_for_scene(SCENE_LOW_ORBIT, false).stock_id == STOCK_EKTACHROME
+    assert approved_preset_for_scene(SCENE_RAINFOREST_RAVINE, false).stock_id == STOCK_KODAK_2383
+    assert approved_preset_for_scene(SCENE_WORMHOLE_TOKYO, false).stock_id == STOCK_EKTACHROME
+
+    // Alternate look flips variant cleanly
+    assert approved_preset_for_scene(SCENE_FOREST_TRAIL, true).stock_id == STOCK_KODAK_2383
+    assert approved_preset_for_scene(SCENE_WORMHOLE_TOKYO, true).stock_id == STOCK_VISION3_500T
+}
+
+test "scene and stock name lookups resolve all entries" {
+    assert scene_id_from_name("forest-trail") == .Some(SCENE_FOREST_TRAIL)
+    assert scene_id_from_name("dune-collapse") == .Some(SCENE_DUNE_COLLAPSE)
+    assert scene_id_from_name("kerr-aurora") == .Some(SCENE_KERR_AURORA)
+    assert scene_id_from_name("low-orbit") == .Some(SCENE_LOW_ORBIT)
+    assert scene_id_from_name("rainforest-ravine") == .Some(SCENE_RAINFOREST_RAVINE)
+    assert scene_id_from_name("wormhole-tokyo") == .Some(SCENE_WORMHOLE_TOKYO)
+    assert scene_id_from_name("nonexistent") == .None
+
+    assert stock_id_from_name("agx") == .Some(STOCK_AGX)
+    assert stock_id_from_name("kodak2383") == .Some(STOCK_KODAK_2383)
+    assert stock_id_from_name("vision3_500t") == .Some(STOCK_VISION3_500T)
+    assert stock_id_from_name("fuji3513") == .Some(STOCK_FUJI_3513)
+    assert stock_id_from_name("ektachrome") == .Some(STOCK_EKTACHROME)
+    assert stock_id_from_name("bleach_bypass") == .Some(STOCK_BLEACH_BYPASS)
+    assert stock_id_from_name("nope") == .None
+}
+
+test "uniform packing matches PostUniforms 128-byte layout" {
+    let preset = approved_preset_for_scene(SCENE_KERR_AURORA, false)
+    let buf: Vec<f32> = Vec.filled(OPTICS_UNIFORM_FLOATS, 0.0)
+    let written = pack_post_uniforms(preset, 1920.0, 1080.0, 1.5, true, 17, mut buf)
+    assert written == 128
+    assert buf[0] == 1920.0
+    assert buf[1] == 1080.0
+    assert buf[2] == 1.5
+    assert buf[3] == 1.0
+    assert std.f32.abs(buf[4] - std.f32.exp2(0.10)) < 1e-5
+    assert buf[6] == 17.0
+    assert buf[15] == 2.0
+    assert std.f32.abs(buf[31] - (36.0 / 50.0)) < 1e-5
+    assert preset_needs_bloom(preset)
+}
+
+test "all 6 film print stocks synthesize clean 17^3 rgba16float LUTs" {
+    let size: u32 = 17
+    assert lut_bytes_per_row(size) == 256
+    assert lut_packed_byte_len(size) == 256 * 17 * 17
+    assert lut_vram_bytes(size) == 17 * 17 * 17 * 8
+
+    let packed: Vec<u8> = Vec.filled(lut_packed_byte_len(size).to_u64(), 0)
+    for stock in 0..STOCK_COUNT {
+        let n = build_stock_lut_f16(stock, size, mut packed)
+        assert n == lut_packed_byte_len(size)
+        // Check analytic range & trilinear accuracy at mid-grey 0.18
+        let (ar, ag, ab) = eval_stock_analytic(stock, 0.18, 0.18, 0.18)
+        assert ar > 0.0 && ar < 1.0
+        assert ag > 0.0 && ag < 1.0
+        assert ab > 0.0 && ab < 1.0
+        let f32_lut = build_stock_lut_f32(stock, size)
+        let (sr, sg, sb) = sample_lut_trilinear(size, f32_lut, 0.18, 0.18, 0.18)
+        assert std.f64.abs(sr - ar) < 0.02
+        assert std.f64.abs(sg - ag) < 0.02
+        assert std.f64.abs(sb - ab) < 0.02
+    }
+}
+
+test "cube 3D LUT parser handles valid 2^3 cube and rejects 1D LUTs" {
+    let cube = "TITLE \"Test Identity\"\nLUT_3D_SIZE 2\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n"
+    let bytes = std.bytes.of_str(cube)
+    assert cube_lut_size(bytes) == 2
+
+    let out: Vec<u8> = Vec.filled(lut_packed_byte_len(2).to_u64(), 0)
+    let parsed_size = parse_cube_lut_f16(bytes, mut out)
+    assert parsed_size == 2
+
+    // Reject 1D LUT
+    let bad = std.bytes.of_str("LUT_1D_SIZE 32\n0.0 0.0 0.0\n")
+    assert cube_lut_size(bad) == 0
+    assert parse_cube_lut_f16(bad, mut out) == 0
+}

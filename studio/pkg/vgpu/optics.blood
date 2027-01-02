@@ -1,0 +1,155 @@
+/// Physics-driven cinematic lens model and uniform packer for `web/post.wgsl`.
+/// Packs the 128-byte (8 x vec4f) `PostUniforms` block directly in Blood.
+namespace vgpu
+
+pub const OPTICS_UNIFORM_FLOATS: u64 = 32
+pub const OPTICS_UNIFORM_BYTES: u64 = 128
+
+pub const TONEMAP_AGX: u32 = 0
+pub const TONEMAP_ACES: u32 = 1
+pub const TONEMAP_LUT: u32 = 2
+
+@derive(Copy, Eq)
+pub struct OpticsPreset {
+    pub focal_length_mm: f32
+    pub f_stop: f32
+    pub anamorphic_squeeze: f32
+    pub stock_id: u32
+    pub lut_size: u32
+    pub bloom_intensity: f32
+    pub bloom_threshold: f32
+    pub bloom_knee: f32
+    pub bloom_radius: f32
+    pub flare_streaks: f32
+    pub flare_ghosts: f32
+    pub flare_starburst: f32
+    pub flare_tint_r: f32
+    pub flare_tint_g: f32
+    pub flare_tint_b: f32
+    pub halation_intensity: f32
+    pub halation_threshold: f32
+    pub halation_tint_r: f32
+    pub halation_tint_g: f32
+    pub halation_tint_b: f32
+    pub ca_strength: f32
+    pub vignette_strength: f32
+    pub vignette_softness: f32
+    pub tonemap_mode: u32
+    pub exposure: f32
+    pub lut_intensity: f32
+    pub grain_intensity: f32
+    pub grain_size: f32
+    pub grain_chroma: f32
+    pub sharpen_intensity: f32
+}
+
+pub fn default_optics_preset() -> OpticsPreset {
+    OpticsPreset {
+        focal_length_mm: 35.0
+        f_stop: 2.0
+        anamorphic_squeeze: 1.0
+        stock_id: STOCK_AGX
+        lut_size: 17
+        bloom_intensity: 0.28
+        bloom_threshold: 0.92
+        bloom_knee: 0.45
+        bloom_radius: 1.0
+        flare_streaks: 0.0
+        flare_ghosts: 0.08
+        flare_starburst: 0.06
+        flare_tint_r: 0.78
+        flare_tint_g: 0.88
+        flare_tint_b: 1.0
+        halation_intensity: 0.14
+        halation_threshold: 0.85
+        halation_tint_r: 1.0
+        halation_tint_g: 0.24
+        halation_tint_b: 0.06
+        ca_strength: 0.0015
+        vignette_strength: 0.30
+        vignette_softness: 0.72
+        tonemap_mode: TONEMAP_AGX
+        exposure: 0.0
+        lut_intensity: 1.0
+        grain_intensity: 0.032
+        grain_size: 1.35
+        grain_chroma: 0.30
+        sharpen_intensity: 0.16
+    }
+}
+
+pub fn preset_needs_bloom(preset: OpticsPreset) -> bool {
+    preset.bloom_intensity > 0.0
+        || preset.halation_intensity > 0.0
+        || preset.flare_streaks > 0.0
+        || preset.flare_ghosts > 0.0
+}
+
+/// Physical cos^4 edge falloff factor from focal length: wider lenses fall off faster.
+pub fn focal_falloff_factor(focal_length_mm: f32) -> f32 {
+    let f = if focal_length_mm > 0.0 { focal_length_mm } else { 35.0 }
+    std.f32.clamp(36.0 / std.f32.max(f, 14.0), 0.35, 2.2)
+}
+
+/// Pack `PostUniforms` (32 x f32 = 128 bytes) into `out`. Returns byte length written (128) or 0.
+pub fn pack_post_uniforms(
+    preset: OpticsPreset
+    width: f32
+    height: f32
+    time: f32
+    input_is_display: bool
+    lut_size: u32
+    mut out: [f32]
+) -> u32 {
+    if out.len() < OPTICS_UNIFORM_FLOATS {
+        return 0
+    }
+    let focal_factor = focal_falloff_factor(preset.focal_length_mm)
+    let exposure_gain = std.f32.exp2(preset.exposure)
+    let squeeze = std.f32.max(1.0, preset.anamorphic_squeeze)
+    let grain_scale = std.f32.max(1.0, preset.grain_size * std.f32.max(height / 1080.0, 0.75))
+    let resolved_lut = if lut_size >= 2 { lut_size } else { preset.lut_size }
+
+    // frame: [width, height, timeSeconds, inputIsDisplay]
+    out[0] = width
+    out[1] = height
+    out[2] = time
+    out[3] = if input_is_display { 1.0 } else { 0.0 }
+    // grade: [exposureGain, lutIntensity, lutSize, toneMapMode]
+    out[4] = exposure_gain
+    out[5] = preset.lut_intensity
+    out[6] = resolved_lut.to_f32()
+    out[7] = preset.tonemap_mode.to_f32()
+    // bloom: [bloomIntensity, bloomThreshold, bloomKnee, bloomRadius]
+    out[8] = preset.bloom_intensity
+    out[9] = preset.bloom_threshold
+    out[10] = preset.bloom_knee
+    out[11] = preset.bloom_radius
+    // optics: [halationIntensity, halationThreshold, caStrength, anamorphicSqueeze]
+    out[12] = preset.halation_intensity
+    out[13] = preset.halation_threshold
+    out[14] = preset.ca_strength
+    out[15] = squeeze
+    // halationTintVig: [halationR, halationG, halationB, vignetteStrength]
+    out[16] = preset.halation_tint_r
+    out[17] = preset.halation_tint_g
+    out[18] = preset.halation_tint_b
+    out[19] = preset.vignette_strength
+    // flare: [streakIntensity, ghostIntensity, starburstIntensity, vignetteSoftness]
+    out[20] = preset.flare_streaks
+    out[21] = preset.flare_ghosts
+    out[22] = preset.flare_starburst
+    out[23] = preset.vignette_softness
+    // flareTintSharp: [flareTintR, flareTintG, flareTintB, sharpenIntensity]
+    out[24] = preset.flare_tint_r
+    out[25] = preset.flare_tint_g
+    out[26] = preset.flare_tint_b
+    out[27] = preset.sharpen_intensity
+    // grain: [grainIntensity, grainSize, grainChroma, focalFactor]
+    out[28] = preset.grain_intensity
+    out[29] = grain_scale
+    out[30] = preset.grain_chroma
+    out[31] = focal_factor
+
+    128
+}
