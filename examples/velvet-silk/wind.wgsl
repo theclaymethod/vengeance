@@ -29,9 +29,9 @@ const HALF_AIR = 0.6;
 // Contact pressure over cloth mass, in m/s2. Infinite at zero gap whatever this is.
 const FIRM = 220.0;
 // Silk and velvet start to push at REACH and are never allowed within KEEP.
-const REACH = 0.0090;
-const CORE = 0.0030;
-const KEEP = 0.0025;
+const REACH = 0.0155;
+const CORE = 0.0060;
+const KEEP = 0.0055;
 
 struct Site { silk: bool, at: vec2i }
 fn site(i: i32) -> Site {

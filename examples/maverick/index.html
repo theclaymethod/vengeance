@@ -52,6 +52,9 @@
     display: flex;
     gap: 6px;
   }
+  html[data-relic-nav] nav {
+    top: calc(max(12px, env(safe-area-inset-top)) + 52px);
+  }
   button {
     color: inherit;
     font: inherit;
@@ -144,4 +147,5 @@
 </nav>
 <strong role="alert"></strong>
 <output></output>
+<script type="module" src="../../web/nav.js"></script>
 <script type="module" src="flight.js"></script>

@@ -41,24 +41,24 @@ fn centerline(r:Ribbon,s:f32,t:f32)->vec3f{
 }
 
 struct Mood { zenith:vec3f, horizon:vec3f, inks:array<vec3f,12> }
-// Each swatch runs from sunlit top to shaded underside.
+// Cohesive 2-tone matte ceramic (slate obsidian + warm alabaster) with brushed metallic bronze/champagne accent.
 const moods=array<Mood,4>(
-  Mood(vec3f(.93,.965,.985),vec3f(.47,.62,.79),array<vec3f,12>(
-    vec3f(.58,.62,.95),vec3f(.028,.16,.80),vec3f(.010,.040,.50),vec3f(.006,.010,.16),
-    vec3f(.88,.92,.70),vec3f(.34,.76,.42),vec3f(.42,.52,.04),vec3f(.17,.20,.006),
-    vec3f(.86,.90,.97),vec3f(.50,.58,.80),vec3f(.20,.27,.50),vec3f(.030,.042,.13))),
-  Mood(vec3f(.96,.955,1.),vec3f(.53,.58,.88),array<vec3f,12>(
-    vec3f(.78,.76,.97),vec3f(.16,.10,.86),vec3f(.045,.016,.50),vec3f(.010,.004,.11),
-    vec3f(.94,.91,.72),vec3f(.90,.68,.10),vec3f(.90,.25,.015),vec3f(.68,.022,.004),
-    vec3f(.78,.74,.98),vec3f(.36,.17,.82),vec3f(.13,.032,.46),vec3f(.012,.005,.05))),
-  Mood(vec3f(.985,.935,.89),vec3f(.80,.60,.52),array<vec3f,12>(
-    vec3f(.95,.74,.68),vec3f(.88,.10,.05),vec3f(.55,.008,.008),vec3f(.08,.003,.009),
-    vec3f(.94,.88,.74),vec3f(.92,.46,.05),vec3f(.76,.15,.012),vec3f(.32,.018,.004),
-    vec3f(.94,.84,.76),vec3f(.85,.22,.07),vec3f(.36,.02,.02),vec3f(.035,.004,.02))),
-  Mood(vec3f(.94,.97,.88),vec3f(.49,.70,.54),array<vec3f,12>(
-    vec3f(.74,.88,.70),vec3f(.05,.46,.13),vec3f(.005,.16,.045),vec3f(.002,.034,.011),
-    vec3f(.90,.94,.62),vec3f(.55,.78,.05),vec3f(.20,.46,.012),vec3f(.04,.17,.006),
-    vec3f(.88,.92,.97),vec3f(.56,.65,.72),vec3f(.26,.33,.39),vec3f(.045,.065,.085))));
+  Mood(vec3f(.31,.32,.345),vec3f(.028,.032,.042),array<vec3f,12>(
+    vec3f(.20,.22,.26),vec3f(.11,.125,.155),vec3f(.062,.072,.092),vec3f(.032,.038,.050),
+    vec3f(.82,.79,.74),vec3f(.66,.63,.58),vec3f(.44,.42,.39),vec3f(.24,.23,.21),
+    vec3f(.86,.74,.54),vec3f(.72,.58,.38),vec3f(.50,.38,.24),vec3f(.28,.20,.12))),
+  Mood(vec3f(.32,.32,.335),vec3f(.032,.034,.040),array<vec3f,12>(
+    vec3f(.22,.23,.25),vec3f(.12,.13,.15),vec3f(.068,.074,.086),vec3f(.036,.040,.048),
+    vec3f(.84,.80,.73),vec3f(.68,.64,.57),vec3f(.46,.43,.38),vec3f(.26,.24,.21),
+    vec3f(.88,.72,.52),vec3f(.74,.56,.36),vec3f(.52,.37,.22),vec3f(.30,.19,.11))),
+  Mood(vec3f(.315,.31,.32),vec3f(.034,.032,.038),array<vec3f,12>(
+    vec3f(.21,.215,.235),vec3f(.115,.12,.138),vec3f(.065,.068,.080),vec3f(.034,.036,.044),
+    vec3f(.83,.79,.74),vec3f(.67,.63,.58),vec3f(.45,.42,.38),vec3f(.25,.23,.21),
+    vec3f(.84,.72,.56),vec3f(.70,.56,.40),vec3f(.48,.36,.25),vec3f(.27,.19,.13))),
+  Mood(vec3f(.305,.318,.340),vec3f(.026,.031,.040),array<vec3f,12>(
+    vec3f(.195,.215,.25),vec3f(.108,.122,.148),vec3f(.060,.070,.088),vec3f(.030,.036,.048),
+    vec3f(.81,.79,.74),vec3f(.65,.63,.58),vec3f(.43,.42,.39),vec3f(.24,.23,.21),
+    vec3f(.85,.74,.56),vec3f(.71,.58,.40),vec3f(.49,.38,.25),vec3f(.28,.20,.13))));
 fn ink(mood:Mood,swatch:u32,h:f32)->vec3f{
   let i=swatch*4u;
   let shaded=mix(mood.inks[i+3u],mood.inks[i+2u],smoothstep(-.9,-.3,h));
@@ -261,8 +261,9 @@ fn pour(@builtin(global_invocation_id) id:vec3u){
       if(cover>0.){atomicAdd(&cells[indexOf(vec3u(vec3i(x,y,z)))],u32(cover*192.));}
     }}}
   }
+  let mat=select(rand(seed+7u)*.45,.55+rand(seed+7u)*.45,swatch==2u);
   let body=Body(p,size,vec2u(pack2x16snorm(rot.xy),pack2x16snorm(rot.zw)),
-    pack4x8unorm(vec4f(sqrt(paint),rand(seed+7u))),flight.stretch);
+    pack4x8unorm(vec4f(sqrt(paint),mat)),flight.stretch);
 
   let lit=p-cam.focus.xyz;
   let extent=cam.sunRight.w+size;
@@ -272,7 +273,7 @@ fn pour(@builtin(global_invocation_id) id:vec3u){
   let xy=abs(vec2f(dot(q,cam.right.xyz),dot(q,cam.up.xyz)));
   if(z<.03||any(xy>z*vec2f(cam.right.w,cam.up.w)+size*1.6)){return;}
   let pixels=size*cam.forward.w/z;
-  if(pixels<.3){return;}
+  if(pixels<.95){return;}
   if(pixels<select(9.,3.5,r.kind==SPHERE)){emit(3u+r.kind,body);}
   else if(r.kind==SPHERE&&pixels<26.){emit(6u,body);}
   else{emit(r.kind,body);}
@@ -358,22 +359,27 @@ fn cyclorama(pixel:vec2f)->vec3f{
   let size=vec2f(cam.right.w,cam.up.w)*cam.forward.w*2.;
   let uv=pixel/size;
   let studio=studioMood();
-  let glow=length((uv-vec2f(.42,.2))*vec2f(.8,1.));
-  return mix(studio.zenith,studio.horizon,smoothstep(.08,1.02,glow));
+  // Soft studio cyclorama sweep: luminous center-upper key pool falling off smoothly to a deep studio perimeter.
+  let d=(uv-vec2f(.48,.34))*vec2f(1.35,1.55);
+  let pool=exp(-dot(d,d)*2.1);
+  let vertical=smoothstep(1.08,-.08,uv.y);
+  let base=mix(studio.horizon,studio.zenith,pool*.72+vertical*.28);
+  let vig=1.-.48*dot(uv-.5,uv-.5);
+  return base*vig;
 }
 fn develop(rgb:vec3f,pixel:vec2f)->vec4f{
   let noise=fract(52.9829*fract(dot(pixel,vec2f(.06711,.00584))))-.5;
   return vec4f(pow(max(rgb,vec3f(0)),vec3f(1./2.2))+noise/255.,1);
 }
 // A studio sweep with an overhead softbox and a side strip, blurred by roughness.
-fn reflection(r:vec3f,rough:f32,studio:Studio,key:f32)->vec3f{
-  let sweep=mix(pow(studio.horizon,vec3f(3))*.55,studio.zenith,smoothstep(-.45,.75,r.y));
-  let soft=.5*rough;
-  let overhead=smoothstep(.86-soft,.93+soft,dot(r,cam.sun.xyz));
+fn reflection(r:vec3f,rough:f32,studio:Studio,key:f32,tiny:f32)->vec3f{
+  let sweep=mix(studio.horizon*.7,studio.zenith*1.85,smoothstep(-.45,.75,r.y));
+  let soft=.65*rough+.14*tiny;
+  let overhead=smoothstep(.82-soft,.94+soft,dot(r,cam.sun.xyz));
   let side=normalize(cam.up.xyz*.15-cam.right.xyz-cam.forward.xyz*.45);
-  let strip=smoothstep(.72-soft,.86+soft,dot(r,side))*
-    (1.-smoothstep(.22,.34+soft,abs(dot(r,cam.up.xyz)-.12)));
-  return sweep+overhead*1.9*key+strip*1.1;
+  let strip=smoothstep(.68-soft,.86+soft,dot(r,side))*
+    (1.-smoothstep(.22,.36+soft,abs(dot(r,cam.up.xyz)-.12)));
+  return sweep+(overhead*1.15*key+strip*.65)*(1.-.55*tiny);
 }
 @fragment fn shade(s:Surface)->@location(0) vec4f{
   let n=normalize(s.n);
@@ -386,28 +392,38 @@ fn reflection(r:vec3f,rough:f32,studio:Studio,key:f32)->vec3f{
   let ao=1./(1.+.85*crowd);
   let studio=studioMood();
   let spin=6.283185*fract(52.9829*fract(dot(s.clip.xy,vec2f(.06711,.00584))));
-  let open=sunlight(s.p,n,spin,s.size*cam.forward.w*s.clip.w);
+  let px=s.size*cam.forward.w*s.clip.w;
+  let tiny=1.-smoothstep(1.8,7.5,px);
+  let rawOpen=sunlight(s.p,n,spin,px);
+  // Blend out noisy 1-tap shadow aliasing on sub-pixel particles in the collision core.
+  let open=mix(flux.y,rawOpen,smoothstep(1.4,5.,px));
 
   let half=normalize(sun+view);
   let nl=saturate(dot(n,sun));
   let nv=max(dot(n,view),.001);
   let nh=saturate(dot(n,half));
-  let rough=mix(.2,.4,s.paint.w);
-  // Curvature under one pixel widens the lobe, so small bevels do not sparkle.
-  let a2=saturate(rough*rough*rough*rough+min(.5*dot(bend,bend),.18));
+  let metallic=smoothstep(.47,.53,s.paint.w);
+  let baseRough=select(mix(.48,.68,s.paint.w/.45),mix(.28,.40,(s.paint.w-.55)/.45),s.paint.w>.5);
+  // Specular anti-aliasing: widen roughness with screen-space normal curvature and small particle footprint.
+  let nvVar=min(dot(bend,bend)*.45,.55);
+  let rough=clamp(sqrt(baseRough*baseRough+nvVar+tiny*.42),.26,.92);
+  let a2=rough*rough*rough*rough;
   let lobe=nh*nh*(a2-1.)+1.;
   let visible=.5/(nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2)+.0001);
-  let schlick=.04+.96*pow(1.-saturate(dot(view,half)),5.);
-  let lamp=vec3f(1.,.975,.94)*1.62*flux.y*mix(.1,1.,open);
-  let glint=min(a2/(lobe*lobe)*visible*schlick*nl,2.5)*lamp*open;
+  let f0=mix(vec3f(.035),paint,metallic);
+  let schlick=f0+(vec3f(1.)-f0)*pow(1.-saturate(dot(view,half)),5.);
+  let lamp=vec3f(1.,.975,.94)*1.55*flux.y*mix(.14,1.,open);
+  let rawGlint=min(a2/(lobe*lobe)*visible*nl,1.8)*schlick*lamp*open*(1.-.78*tiny);
+  let glint=rawGlint/(vec3f(1.)+.7*rawGlint);
 
-  let wrap=saturate((dot(n,sun)+.08)/1.08);
-  let sky=mix(pow(studio.horizon,vec3f(3))*.9,studio.zenith,smoothstep(-.7,1.,n.y)*(.2+.8*open*flux.y))*flux.x*(.42+.16*open)*ao;
-  let bounce=paint*flux.z*.5*ao;
-  let mirror=.04+(max(1.-rough,.04)-.04)*pow(1.-nv,5.);
-  let gloss=reflection(reflect(-view,n),rough,studio,open*flux.y)*mirror*ao*(.4+.6*open*flux.y);
-  var rgb=paint*(lamp*wrap+sky+bounce)*(1.-mirror)+gloss+glint;
-  rgb=rgb*(1.+rgb*.18)/(1.+rgb*.24);
+  let wrap=mix(saturate((dot(n,sun)+.10)/1.10),.52,tiny*.55);
+  let sky=mix(studio.horizon*.85,studio.zenith*2.0,smoothstep(-.7,1.,n.y)*(.25+.75*open*flux.y))*flux.x*(.52+.20*open)*ao;
+  let bounce=paint*flux.z*.45*ao;
+  let envF=f0+(max(vec3f(1.-rough),f0)-f0)*pow(1.-nv,5.);
+  let gloss=reflection(reflect(-view,n),rough,studio,open*flux.y,tiny)*envF*ao*(.45+.55*open*flux.y);
+  let diffuse=paint*(1.-metallic*.88);
+  var rgb=diffuse*(lamp*wrap+sky+bounce)*(vec3f(1.)-envF*.5)+gloss+glint;
+  rgb=rgb*(2.51*rgb+.03)/(rgb*(2.43*rgb+.59)+.14);
   let haze=1.-exp(-.011*max(0.,dot(s.p-cam.focus.xyz,cam.forward.xyz)+.5));
   return develop(mix(rgb,cyclorama(s.clip.xy),haze),s.clip.xy);
 }

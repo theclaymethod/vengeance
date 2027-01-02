@@ -116,6 +116,13 @@ fn crown(x:f32)->f32{return max(0.,8.5-abs(x))*.02;}
   b.normal.x+=sign(center.x)*.02*b.normal.y;
  }
  b.pos=project(b.world);
+ // Clear overhead lantern strings and their thin wires from the foreground
+ // corridor between the elevated swing camera and the hero silhouette.
+ let isOverheadLantern=(code.x==82u && ((code.y>>4)&3u)==3u) || (code.x==34u && size.y<.06);
+ if(isOverheadLantern && c.params.w==0. && center.y>5. && c.eye.y>2.4 &&
+    abs(center.y-c.eye.y)<4.5 && center.z>c.eye.z-1. && center.z<c.eye.z+10.){
+  b.pos=vec4f(2.,2.,2.,1.);
+ }
  // Collapse faces that point away. Passes that discard would shade them anyway.
  let warped=code.x==12u || code.x==35u || code.x==40u || code.x==60u || code.x==71u || code.x==82u;
  let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1.,-1.,1.),c.params.w==1.);
@@ -1921,10 +1928,10 @@ fn dash(t:f32,duty:f32,w:f32)->f32 {
  let b=t+w*.5;
  return (floor(b)*duty+min(fract(b),duty)-floor(a)*duty-min(fract(a),duty))/max(w,1e-4);
 }
-// Standing water lies in the wheel ruts and along the kerb.
-fn pools(p:vec2f,rut:f32)->f32 {
- let field=swell(p*vec2f(.34,.17)+5.)*.62+swell(p*vec2f(.9,.5)+17.)*.27+swell(p*2.7)*.11;
- return field+.055*rut+.12*smoothstep(5.8,8.3,abs(p.x));
+// Standing water pools in low spots, lane centers, and along the kerb.
+fn pools(p:vec2f,centerPool:f32)->f32 {
+ let field=swell(p*vec2f(.24,.13)+5.)*.58+swell(p*vec2f(.78,.42)+17.)*.28+swell(p*2.4)*.14;
+ return field+.11*centerPool+.17*smoothstep(5.6,8.3,abs(p.x));
 }
 // Blur the planar reflection by roughness and by how far the reflected thing
 // stands from the road, so tyres meet their image and towers run down the lane.
@@ -1933,7 +1940,7 @@ fn roadMirror(uv:vec2f,rough:f32,here:f32)->vec3f {
  let at=clamp(vec2i(uv*size),vec2i(0),vec2i(size)-1);
  let there=.12/max(.0004,1.-textureLoad(mirrorDepth,at,0));
  let apart=saturate((there-here)/there);
- let reach=rough*rough*.3*smoothstep(0.,.8,apart)+.0006;
+ let reach=rough*rough*.42*smoothstep(0.,.75,apart)+.0005;
  let lod=max(0.,log2(reach*size.y*.3));
  var sum=vec3f(0.);
  var total=0.;
@@ -2168,45 +2175,48 @@ fn lampOffset(p:vec3f,district:bool)->vec3f {
   color=mix(color,vec3f(1.,.66,.18)*(.35+.65*chipped),divider*(.45+.55*chipped));
   let ripple=(water.rg-.502)*.12+vec2f(.006,-.014)*live.y+vec2f(hash(floor(p.xz*49.))-.5)*select(.005,0.,district);
   if(district){
-   let rut=1.-smoothstep(.12,.55,track);
-   let level=pools(p.xz,rut*step(l,6.6))+.5*water.a;
+   let rut=1.-smoothstep(.12,.58,track);
+   // Passing tires squeegee water out of the wheel tracks, leaving drier,
+   // higher-roughness ruts alongside mirror-like puddle patches.
+   let dryTrack=rut*step(l,6.6)*(.62+.38*swell(p.xz*vec2f(1.2,.11)+3.7));
+   let centerPool=(1.-smoothstep(.18,.68,middle))*step(l,6.6);
+   let level=pools(p.xz,centerPool)-.21*dryTrack+.35*water.a;
    let shore=max(.012,.05*pixel.y);
-   let deep=smoothstep(.63-shore,.645+shore,level);
-   let damp=smoothstep(.44,.63,level);
+   let deep=smoothstep(.59-shore,.625+shore,level);
+   let damp=smoothstep(.38,.59,level);
    // Roughness of the stones, plus the slopes this pixel is too wide to show.
    let scale=vec2f(4.7);
    let moment=textureSampleGrad(moments,tile,coords/scale,dx/scale,dy/scale).rgb;
    let mean=moment.gb-.5;
    let variance=max(0.,moment.r*.125-dot(mean,mean));
-   let polish=max(worn*.5,oil*.7);
-   let micro=mix(.5,.36,max(polish,white*.8))-.12*damp;
-   let rough=mix(pow(pow(micro,4.)+2.2*variance*(1.-.6*damp),.25),.045,deep);
+   let micro=mix(.54,.38,max(oil*.7,white*.6))+.28*dryTrack*(1.-deep)-.16*damp;
+   let rough=mix(clamp(pow(pow(micro,4.)+2.6*variance*(1.-.55*damp),.25),.24,.88),.024,deep);
    // Close up the same stones tilt the film one by one.
    let slope=vec2f(base_.a,response.x)-.5;
-   let tilt=(ripple*.8+slope*.05*(1.-deep))*(1.-.65*damp)+ripple*deep*.5;
+   let tilt=(ripple*.8+slope*.065*(1.-deep))*(1.-.58*damp)+ripple*deep*.5;
    let depth=distance(p,c.eye.xyz);
    let uv=b.pos.xy/c.screen.xy+tilt*smoothstep(.0,7.,depth);
    let facing=saturate(-ray.y);
    let fresnel=.02+.98*pow(1.-facing,5.);
-   let film=mix(.34+.3*damp,1.,deep);
+   let film=mix(mix(.11,.42,damp)*(1.-.48*dryTrack),1.,deep);
    // Gaps between stones hide part of the sky from the film. A puddle's surface
    // lies above them, so give back exactly what that occlusion took.
    let ao=saturate(1.-.42*joint-.5*(1.-response.z)-.2*response.w);
    let visible=max(.3,saturate(pow(facing+ao,exp2(-16.*rough-1.))-1.+ao));
    let lift=mix(1.,1./visible,deep);
-   let body=mix(.17,.05,deep);
-   roadReflection=roadMirror(uv,rough,depth)*(fresnel*1.5+body)*film*visible*lift;
+   let body=mix(.06+.09*damp,.04,deep);
+   roadReflection=roadMirror(uv,rough,depth)*(fresnel*1.55+body)*film*visible*lift;
    // The mirror is too coarse for so small a moon, so the wet stones catch it here.
    let facet=normalize(vec3f(-slope.x*.34*(1.-.8*deep)-ripple.x*1.6,1.,-slope.y*.34*(1.-.8*deep)-ripple.y*1.6));
    let between=normalize(moonDir-ray);
-   let alpha=max(.05,rough*rough);
+   let alpha=max(.04,rough*rough);
    let lobe=saturate(dot(facet,between));
    let peak=lobe*lobe*(alpha*alpha-1.)+1.;
    let spark=min(14.,alpha*alpha/(3.14159*peak*peak));
    let bend=.02+.98*pow(1.-saturate(dot(between,moonDir)),5.);
    roadReflection+=moonlight()*spark*bend*moonDir.y*film*visible*shadow*1.6;
-   // Foam, tyre spray and the dark rim a pool leaves as it dries.
-   color*=1.-.5*deep-.22*damp*(1.-deep);
+   // Foam, tyre spray, dark wet puddles, and lighter matte-dry tire tracks.
+   color*=1.-.52*deep-.22*damp*(1.-deep)+.16*dryTrack*(1.-deep);
    roadReflection*=1.-.35*live.x*(1.-deep);
   }else if(rainy){
    let reflected=textureSampleLevel(mirror,linearSampler,b.pos.xy/c.screen.xy+ripple,0.).rgb;
@@ -2501,6 +2511,7 @@ struct Limb {
  @location(0) normal:vec3f,
  @location(1) color:vec3f,
  @location(2) @interpolate(flat) solid:f32,
+ @location(3) world:vec3f,
 }
 @vertex fn limb(@builtin(vertex_index) id:u32,@location(0) a:vec4f,
  @location(1) b:vec4f,@location(2) color:vec4f)->Limb {
@@ -2513,21 +2524,38 @@ struct Limb {
  let end=select(a,b,ring>3);
  let lat=(f32(ring)-select(3.,4.,ring>3))*.5235988;
  let n=axis*sin(lat)+(u*cos(angle)+cross(axis,u)*sin(angle))*cos(lat);
+ let worldPos=end.xyz+n*end.w;
  var o:Limb;
- o.pos=project(end.xyz+n*end.w);
+ o.pos=project(worldPos);
  o.normal=n;
  o.color=color.xyz;
  o.solid=color.w;
+ o.world=worldPos;
  return o;
 }
 @fragment fn suit(o:Limb)->@location(0) vec4f {
  let n=normalize(o.normal);
+ let eye=select(c.eye.xyz,c.eye.xyz*vec3f(1,-1,1),c.params.w==1.);
+ let view=normalize(eye-o.world);
+ let fresnel=1.-saturate(abs(dot(n,view)));
  let lit=.59+.46*max(0.,dot(n,sunDir()))+.17*n.y;
- let rim=pow(1.-abs(n.z),3.);
+ let hero=o.solid<.5;
+ let rim=pow(fresnel,select(3.,2.15,hero));
+ let crisp=pow(fresnel,3.8);
  if(c.params.z>=5. && o.color.x<=1.){
   let noir=c.params.z==6.;
   let value=dot(o.color,vec3f(.3,.59,.11));
   let soaked=mix(vec3f(value),o.color,select(.62,.5,noir))*(.1+.36*lit)*select(1.,.72,noir);
+  if(hero){
+   // Dual-tone neon avenue rim (warm amber signage left, cool cyan right) plus
+   // moonlight crown rim so the swinging silhouette separates cleanly from dark streets.
+   let warmRim=select(vec3f(1.,.52,.22),vec3f(.86,.56,.3),noir);
+   let coolRim=select(vec3f(.26,.86,1.),vec3f(.62,.72,.82),noir);
+   let sideTint=mix(warmRim,coolRim,smoothstep(-.45,.45,n.x));
+   let crownRim=moonlight()*select(.55,.45,noir)*saturate(n.y+.35);
+   let heroRim=(sideTint*(.58+.42*abs(n.x))+crownRim)*rim+mix(sideTint,vec3f(.95,.97,1.),.35)*crisp*.55;
+   return vec4f(exposed(soaked+heroRim),o.solid);
+  }
   let edge=select(vec3f(.62,.4,.2),vec3f(.7,.42,.2),noir)*(.45+.55*abs(n.x))+moonlight()*.3*saturate(n.y+.35);
   return vec4f(exposed(soaked+edge*rim),o.solid);
  }
@@ -2535,7 +2563,7 @@ struct Limb {
   let key=max(0.,dot(n,sunDir()));
   return vec4f(o.color*(vec3f(.46,.5,.57)+.14*n.y+vec3f(.72,.56,.37)*key)+vec3f(.44,.31,.17)*rim*(.4+.6*key),o.solid);
  }
- return vec4f(select(o.color*lit+vec3f(.22,.28,.31)*rim,o.color,o.color.x>1.),o.solid);
+ return vec4f(select(o.color*lit+vec3f(.22,.28,.31)*rim*select(1.,1.45,hero),o.color,o.color.x>1.),o.solid);
 }
 
 // Wingsuit fabric triangles written by swing/motion.blood.

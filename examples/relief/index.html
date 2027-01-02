@@ -8,6 +8,7 @@
 * { box-sizing:border-box }
 body { margin:0; background:#111415; color:#f5f4ee; font:15px/1.5 system-ui; font-variant-numeric:tabular-nums }
 main { width:min(1220px,92%); margin:max(clamp(20px,4vh,50px),env(safe-area-inset-top)) auto max(60px,env(safe-area-inset-bottom)) }
+html[data-relic-nav] main { margin-top:calc(max(clamp(20px,4vh,50px),env(safe-area-inset-top)) + 44px) }
 header, figcaption, .control { display:flex; align-items:baseline; justify-content:space-between; gap:6px }
 h1,h2,p,figure { margin:0 }
 h1 { font-size:clamp(30px,3.4vw,48px); line-height:1.1; font-weight:520; letter-spacing:-.05em }
@@ -90,5 +91,6 @@ let roughness = p.roughness;</code></pre>
     <p>For Pulse, compile <a href="../../dist/relief/pulse.metal">pulse.metal</a> and run one <code>pulseField</code> thread per UV pair. See the <a href="./README.md">host recipe</a> for buffer layout and decoding.</p>
   </section>
 </main>
+<script type="module" src="../../web/nav.js"></script>
 <script type="module" src="./view.js"></script>
 </html>

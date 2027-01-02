@@ -474,21 +474,27 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let is_wheel = in.obj_flags.z > 0.5;
     let mode = frame.scene_flags.x;
 
+    // Screen-space footprints in uniform control flow for analytic pre-filtering of brushed steel.
+    let brush_coord = select(in.local_pos.y, in.local_pos.x, abs(in.local_nrm.y) > 0.6);
+    let fw_brush = length(vec2<f32>(dpdx(brush_coord), dpdy(brush_coord)));
+    let fw_z = length(vec2<f32>(dpdx(in.local_pos.z), dpdy(in.local_pos.z)));
+
     // ---------- Material Overrides matching src/look.py ----------
     if (in.mat_class == 1u) {
-        // Brushed stainless steel (fine horizontal mill hairlines, cool neutral silver, NOT bronze!)
-        let brush_coord = select(in.local_pos.y, in.local_pos.x, abs(in.local_nrm.y) > 0.6);
-        let hair = noise2(vec2<f32>(brush_coord * 3.8, in.local_pos.z * 210.0));
-        let streak = noise2(vec2<f32>(brush_coord * 1.1, in.local_pos.z * 85.0));
+        // Brushed stainless steel (analytically pre-filtered horizontal mill hairlines to prevent moiré)
+        let keep_hi = (1.0 - smoothstep(0.28, 0.95, fw_brush * 3.8)) * (1.0 - smoothstep(0.28, 0.95, fw_z * 210.0));
+        let keep_lo = (1.0 - smoothstep(0.28, 0.95, fw_brush * 1.1)) * (1.0 - smoothstep(0.28, 0.95, fw_z * 85.0));
+        let hair = mix(0.5, noise2(vec2<f32>(brush_coord * 3.8, in.local_pos.z * 210.0)), keep_hi);
+        let streak = mix(0.5, noise2(vec2<f32>(brush_coord * 1.1, in.local_pos.z * 85.0)), keep_lo);
         let micro = mix(hair, streak, 0.35);
         // Subtle lower-edge road dust spray (look.py brushed())
         let dust_spray = is_rover && in.local_pos.z < 1.08;
         let low_d = select(0.0, clamp((1.08 - in.local_pos.z) / 0.55, 0.0, 1.0) * (0.35 + 0.65 * noise2(in.local_pos.yz * 4.5)), dust_spray);
         let steel_base = mix(vec3<f32>(0.48, 0.49, 0.51), vec3<f32>(0.64, 0.65, 0.68), micro);
         albedo = mix(steel_base, vec3<f32>(0.24, 0.16, 0.11), low_d * 0.46);
-        rough = clamp(0.24 + (0.5 - micro) * 0.05 + low_d * 0.24, 0.18, 0.58);
+        rough = clamp(0.24 + (0.5 - micro) * 0.05 + low_d * 0.24 + (1.0 - keep_hi) * 0.032, 0.18, 0.58);
         metal = mix(0.84, 0.30, low_d * 0.60);
-        let b = (hair - 0.5) * 0.012;
+        let b = (hair - 0.5) * 0.012 * keep_hi;
         N = normalize(N + vec3<f32>(0.0, 0.0, b));
     } else if (in.mat_class == 2u || is_wheel) {
         // Wheel grouser drum: clean dark anodized gunmetal-charcoal (no leopard spots on hubs!)

@@ -13,7 +13,7 @@ header{top:max(4vh,env(safe-area-inset-top));pointer-events:none}
 h1{font:normal clamp(32px,6vh,64px) Georgia,serif;letter-spacing:-.055em;margin:0}
 p{margin:.55em 0;font-size:15px;color:#d3dfdc}
 footer{bottom:max(3vh,env(safe-area-inset-bottom));display:grid;justify-items:center;gap:5px}
-nav{display:flex;gap:6px}
+nav{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:calc(100% - 16px)}
 button{font:inherit;color:inherit;background:#ffffff14;border:none;border-radius:24px;padding:0 20px;min-width:44px;min-height:44px;cursor:pointer}
 button[aria-pressed=true]{background:#ffefd0;color:#13272b}
 input{width:min(72vw,310px);height:44px;cursor:ew-resize;touch-action:none;accent-color:#ffe4af;margin:0}
@@ -23,7 +23,8 @@ canvas:focus-visible{outline-offset:-4px}
 output{position:absolute;top:50%;left:0;right:0}
 .failed footer,.failed p{display:none}
 @media(max-width:720px){button{padding:0 12px;font-size:15px}a{position:static}footer{gap:2px}}
-@media(max-width:365px){button{padding:0 9px;font-size:14px}nav{gap:4px}}
+@media(max-width:420px){button{padding:0 10px;font-size:14px;min-height:44px}nav{gap:4px}}
+@media(max-width:640px){html[data-relic-nav] header{padding-top:calc(max(4vh,env(safe-area-inset-top)) + 42px)}}
 @media(max-height:500px){header{top:6px}h1{font-size:23px}p{display:none}footer{bottom:max(6px,env(safe-area-inset-bottom));display:flex;justify-content:center;gap:12px}button{font-size:14px;padding:0 9px;min-height:44px}input{width:21vw}a{position:static;font-size:12px}}
 @media(max-height:500px) and (max-width:510px){footer{display:grid;gap:1px}input{height:44px;width:50vw}}
 </style>
@@ -40,6 +41,7 @@ output{position:absolute;top:50%;left:0;right:0}
 <input type="range" min="0" max="1000" value="0" aria-label="Fold progress">
 </footer>
 <output hidden role="alert"></output>
+<script type="module" src="../../web/nav.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

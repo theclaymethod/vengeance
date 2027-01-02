@@ -147,7 +147,9 @@
         nav {
           width: min(94%, 436px);
           bottom: max(22px, calc(env(safe-area-inset-bottom) + 12px));
+          flex-wrap: wrap;
           justify-content: center;
+          white-space: normal;
           gap: 6px;
         }
         button {
@@ -174,6 +176,17 @@
           font-size: 14px;
         }
       }
+      @media (max-width: 420px) {
+        nav {
+          width: calc(100% - 16px);
+          gap: 6px;
+        }
+        button {
+          padding-inline: 10px;
+          font-size: 13px;
+          min-height: 44px;
+        }
+      }
       @media (max-width: 365px) {
         #lamp svg,
         #forward svg {
@@ -182,10 +195,12 @@
         #forward {
           min-width: 52px;
         }
-        button {
-          padding-inline: 9px;
-          font-size: 13px;
-        }
+      }
+      html[data-relic-nav] main {
+        padding-top: calc(max(22px, env(safe-area-inset-top)) + 52px);
+      }
+      html[data-relic-nav] aside {
+        top: calc(max(18px, env(safe-area-inset-top)) + 48px);
       }
       @media (max-height: 495px) {
         main {
@@ -270,6 +285,7 @@
       </nav>
     </main>
     <div id="error" role="status">Preparing Singularity…</div>
+    <script type="module" src="../../web/nav.js"></script>
     <script type="module" src="controls.bundle.js"></script>
     <script type="module" src="game.js"></script>
   </body>

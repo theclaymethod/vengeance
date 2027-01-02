@@ -40,8 +40,11 @@ fn hash(p:vec2f)->f32 {
 @fragment fn ground(s:Surface)->@location(0) vec4f {
  let r=length(s.uv-vec2f(-.3,.36));
  let light=shadow(s.world,.009,.0005);
+ let contact=shadow(s.world,.0016,.00025);
+ let mid=shadow(s.world,.0042,.0004);
+ let contactAO=mix(.56,1.,contact)*mix(.82,1.,mid);
  let c=mix(vec3f(.17,.29,.31),vec3f(.035,.081,.112),smoothstep(.0,1.65,r));
- return vec4f(c*(.41+.59*light)+.018*(hash(s.clip.xy)-.5),.64);
+ return vec4f(c*(.41+.59*light)*contactAO,.64);
 }
 // Value noise in [-.5,.5] with its analytic gradient in yz.
 fn pulp(p:vec2f)->vec3f {
@@ -209,11 +212,34 @@ fn paperHit(q:Footprint,v:vec3f,l:vec3f,front:bool)->vec3f {
  let f0=mix(vec3f(.04),vec3f(.94,.69,.29),foil);
  let fresnel=f0+(1.-f0)*pow(1.-halfDir.z,5.);
  let key=lit*nl;
- let light=(.52+.10*n.y+.58*key*(1.-fresnel))*(1.-foil);
+ // Tight contact AO between overlapping folded layers, inside folded valleys, and at ground contact.
+ let layerAO=mix(.64,1.,shadow(s.world,.0036,.00085));
+ let foldDepth=smoothstep(.03,.38,1.-abs(n.z));
+ let creasePinch=saturate(fold.z*1.15)*foldDepth;
+ let centerPinch=(1.-smoothstep(.02,.24,length(coord)))*foldDepth;
+ let floorAO=mix(.78,1.,smoothstep(0.,.14,max(0.,s.world.z-view.floorZ)));
+ let contactAO=layerAO*(1.-.24*creasePinch)*(1.-.22*centerPinch)*floorAO;
+ let light=((.52+.10*n.y)*contactAO+.58*key*(1.-fresnel))*(1.-foil);
  let reflected=reflect(vec3f(0.,0.,-1.),n);
- let fill=foil*f0*(.63+.36*reflected.y+.15*reflected.z)*(.55+.45*lit);
+ let fill=foil*f0*(.63+.36*reflected.y+.15*reflected.z)*(.55+.45*lit)*contactAO;
  let diffuse=base*light*(.98+.11*s.world.y-.065*s.world.x);
  let detail=.05*grain.x+.034*laid.x+.026*crossed.x+.022*cloud.x+.022*fold.z+.14*rim;
- let color=diffuse+fill+1.82*key*ggx*smith*fresnel+detail+vec3f(.01,.026,.05)*(1.-lit);
+ let color=diffuse+fill+1.82*key*ggx*smith*fresnel+detail+vec3f(.01,.026,.05)*(1.-lit)*contactAO;
  return vec4f(color,.72*smoothstep(.055,.48,abs(s.world.z)));
+}
+// Interleaved Gradient Noise (Jimenez) triangular-PDF dither at 16f -> 8-bit swapchain boundary.
+@group(0) @binding(0) var developedTex: texture_2d<f32>;
+fn ign(p:vec2f)->f32 {
+ return fract(52.9829189*fract(dot(p,vec2f(.06711056,.00583715))));
+}
+fn triDither(p:vec2f)->vec3f {
+ let n=vec3f(ign(p),ign(p+vec2f(17.,31.)),ign(p+vec2f(47.,13.)));
+ return select(sqrt(2.*n)-1.,1.-sqrt(2.-2.*n),n>=vec3f(.5));
+}
+@vertex fn presentVert(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+ return vec4f(f32((i<<1u)&2u)*2.-1.,f32(i&2u)*2.-1.,0.,1.);
+}
+@fragment fn presentDither(@builtin(position) p:vec4f)->@location(0) vec4f {
+ let c=textureLoad(developedTex,vec2i(p.xy),0).rgb;
+ return vec4f(clamp(c+triDither(p.xy)*(1.25/255.),vec3f(0.),vec3f(1.)),1.);
 }

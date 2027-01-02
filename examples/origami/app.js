@@ -19,8 +19,9 @@ function fail(error) {
 }
 async function start() {
   const {device, format, context:ctx} = await openCanvas(canvas, fail)
+  const hdr='rgba16float'
   const module = await loadShader(device, './paper.wgsl')
-  const lens=await macroLens(device,format)
+  const lens=await macroLens(device,hdr)
   const vertices=device.createBuffer({size:fold(0).byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST})
   const uniform=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
   const depth='depth32float'
@@ -31,12 +32,16 @@ async function start() {
   function pipeline(vertex,fragment){
     return device.createRenderPipelineAsync({
       layout:'auto',vertex:{module,entryPoint:vertex,buffers:vertex==='table'?[]:buffers},
-      fragment:fragment?{module,entryPoint:fragment,targets:[{format}]}:undefined,
+      fragment:fragment?{module,entryPoint:fragment,targets:[{format:hdr}]}:undefined,
       multisample:{count:fragment?4:1},
       depthStencil:{format:depth,depthCompare:'less',depthWriteEnabled:true}
     })
   }
-  const [cast,table,sheet]=await Promise.all([pipeline('castShadow'),pipeline('table','ground'),pipeline('sheet','paper')])
+  const presentPipe=device.createRenderPipelineAsync({
+    layout:'auto',vertex:{module,entryPoint:'presentVert'},
+    fragment:{module,entryPoint:'presentDither',targets:[{format}]}
+  })
+  const [cast,table,sheet,present]=await Promise.all([pipeline('castShadow'),pipeline('table','ground'),pipeline('sheet','paper'),presentPipe])
   const sampler=device.createSampler({compare:'less-equal',minFilter:'linear',magFilter:'linear'})
   function group(pipeline){
     return device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
@@ -44,7 +49,7 @@ async function start() {
     ]})
   }
   const background=group(table),paper=group(sheet)
-  let color,z,w,h,space,offset
+  let color,z,developed,presentGroup,w,h,space,offset
   const query=new URLSearchParams(location.search)
   // Preserve the original plane-to-cat capture URLs.
   let [left,right]=query.has('fold') ? ['plane','cat'] : ['butterfly','lotus']
@@ -60,8 +65,11 @@ async function start() {
     const target=format=>device.createTexture({size,format,sampleCount:4,usage:GPUTextureUsage.RENDER_ATTACHMENT})
     color?.destroy()
     z?.destroy()
-    color=target(format)
+    developed?.destroy()
+    color=target(hdr)
     z=target(depth)
+    developed=device.createTexture({size,format:hdr,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING})
+    presentGroup=device.createBindGroup({layout:present.getBindGroupLayout(0),entries:[{binding:0,resource:developed.createView()}]})
     const top=$('header').getBoundingClientRect().bottom,bottom=$('footer').getBoundingClientRect().top
     space=Math.max(1,bottom-top)
     offset=(top+bottom-h)/2
@@ -102,7 +110,12 @@ async function start() {
     scene.setVertexBuffer(0,vertices)
     scene.draw(mesh.length/5)
     scene.end()
-    lens.develop(encoder,ctx.getCurrentTexture().createView())
+    lens.develop(encoder,developed.createView())
+    const outPass=encoder.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),loadOp:'clear',clearValue:[0,0,0,1],storeOp:'store'}]})
+    outPass.setPipeline(present)
+    outPass.setBindGroup(0,presentGroup)
+    outPass.draw(3)
+    outPass.end()
     device.queue.submit([encoder.finish()])
     range.value=Math.round(t*1000)
     range.setAttribute('aria-label',label(left)+' to '+label(right))

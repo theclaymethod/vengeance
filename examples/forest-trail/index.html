@@ -11,8 +11,8 @@ output,nav{position:fixed}
 output{text-shadow:0 1px 6px #0009;text-align:center;padding:0 24px;pointer-events:none;text-wrap:balance}
 output.hint{bottom:calc(max(18px,env(safe-area-inset-bottom)) + 66px);transition:opacity .5s}
 output.hint.done,body:has(details[open]) output.hint{opacity:0}
-nav{bottom:max(18px,env(safe-area-inset-bottom));background:#17130fd9;border-radius:28px;padding:4px;white-space:nowrap}
-nav:not([hidden]){display:flex;gap:2px}
+nav{bottom:max(18px,env(safe-area-inset-bottom));background:#17130fd9;border-radius:28px;padding:4px;max-width:calc(100vw - 16px)}
+nav:not([hidden]){display:flex;flex-wrap:wrap;justify-content:center;gap:2px}
 button,summary{display:grid;place-items:center;box-sizing:border-box;min-height:46px;min-width:94px;padding:0 14px;border:0;border-radius:24px;background:none;color:inherit;font:500 15px system-ui;cursor:pointer;touch-action:manipulation;list-style:none}
 summary::-webkit-details-marker{display:none}
 button:active{transform:scale(.96)}
@@ -28,6 +28,7 @@ fieldset input{position:absolute;opacity:0;width:1px;height:1px}
 label:has(:checked){background:#fff2;color:white}
 label:has(:focus-visible),button:focus-visible,summary:focus-visible{outline:2px solid #ffcf82}
 input[type=range]{flex:1;min-width:0;height:44px;margin:0;accent-color:#ffcf82;touch-action:none}
+@media(max-width:420px){button,summary{min-width:0;min-height:44px;padding:0 12px;font-size:14px}}
 @media(min-width:700px){section{position:fixed;left:auto;right:max(18px,env(safe-area-inset-right));bottom:calc(max(18px,env(safe-area-inset-bottom)) + 64px);translate:none}}
 small{display:block;padding:4px 10px;color:#fffc;font-size:13px}
 </style>
@@ -44,4 +45,5 @@ small{display:block;padding:4px 10px;color:#fffc;font-size:13px}
 <label><input type="radio" name="light" value="dusk">Dusk</label></fieldset>
 <label>Sun <input type="range" min="-80" max="80" value="-38"></label>
 <small>Inspired by foresttrail.pages.dev</small></section></details></nav>
+<script type="module" src="../../web/nav.js"></script>
 <script type="module" src="trail.js"></script>

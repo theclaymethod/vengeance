@@ -15,6 +15,7 @@
     font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   }
   header { padding: max(14px, env(safe-area-inset-top)) max(clamp(14px, 3vw, 36px), env(safe-area-inset-right)) 12px max(clamp(14px, 3vw, 36px), env(safe-area-inset-left)); display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+  html[data-relic-nav] header { padding-top: calc(max(14px, env(safe-area-inset-top)) + 50px); }
   h1 { font-size: 17px; font-weight: 600; white-space: nowrap; }
   .credit { font-size: 13px; color: var(--muted); }
   .credit a { color: inherit; }
@@ -103,6 +104,7 @@
     <div id="debug" hidden></div>
   </footer>
 
+  <script type="module" src="../../web/nav.js"></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

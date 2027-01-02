@@ -6,6 +6,7 @@
   <title>SDF Singularity</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="style.css" />
+  <style>html[data-relic-nav] .times{top:calc(var(--top) + 60px)}</style>
   <canvas tabindex="-1" aria-label="Hover racer. Steer with A and D. Airbrake with Q and E. Hold Space to boost. R restarts."></canvas>
   <main hidden>
     <div id="steer"><span>Drag to steer, flick to drift</span></div>
@@ -78,5 +79,6 @@
     </footer>
   </main>
   <div id="message" role="alert">Starting engines…</div>
+  <script type="module" src="../../web/nav.js"></script>
   <script type="module" src="race.js"></script>
 </html>

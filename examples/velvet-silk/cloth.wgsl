@@ -105,9 +105,33 @@ fn glint(l: vec3f, v: vec3f, silk: bool, blur: f32) -> vec3f {
   let flake = share * density(h, a) * finish(specA, c, film) + (1.0 - share) * density(h, b) * finish(specB, c, film);
   return flake * 0.25 * l.z * (1.0 - exp(-depth * (si / l.z + so / v.z))) / (si * v.z + so * l.z);
 }
+// Charlie-style grazing microfiber sheen + deep matte light-absorbing core for velvet.
+fn velvetSheen(l: vec3f, v: vec3f, blur: f32) -> vec3f {
+  let h = normalize(l + v);
+  let nh = saturate(h.z);
+  let sin2h = max(1.0 - nh * nh, 0.0078125);
+  let alpha = clamp(0.46 + blur * 1.5, 0.36, 0.88);
+  let invR = 1.0 / alpha;
+  let dCharlie = (2.0 + invR) * pow(sin2h, 0.5 * invR) / (2.0 * PI);
+  let grazeV = pow(1.0 - saturate(v.z), 2.15);
+  let grazeL = pow(1.0 - saturate(l.z), 1.35);
+  let vis = 1.0 / max(4.0 * (l.z + v.z - l.z * v.z), 0.35);
+  let sheen = dCharlie * vis * l.z * (0.10 + 0.90 * grazeV) * (0.32 + 0.68 * grazeL);
+  let matte = vec3f(0.011, 0.011, 0.013) * l.z / PI;
+  let sheenTint = vec3f(0.18, 0.185, 0.215);
+  return matte + sheenTint * sheen;
+}
 fn cloth(l: vec3f, v: vec3f, silk: bool, blur: f32) -> vec3f {
-  var c = glint(l, v, silk, blur);
-  if (scene.network > 0.0) { c += scattered(l, v, silk) * scene.network; }
+  if (!silk) {
+    var c = velvetSheen(l, v, blur);
+    if (scene.network > 0.0) {
+      let graze = 0.20 + 0.80 * pow(1.0 - saturate(v.z), 1.75);
+      c += scattered(l, v, false) * scene.network * 0.24 * graze;
+    }
+    return c;
+  }
+  var c = glint(l, v, true, blur);
+  if (scene.network > 0.0) { c += scattered(l, v, true) * scene.network; }
   return c;
 }
 
@@ -153,7 +177,7 @@ fn shade(map: texture_depth_2d, view: mat4x4f, p: vec3f, n: vec3f, l: vec3f, sof
 }
 fn rimShade(p: vec3f, n: vec3f) -> f32 {
   let d = normalize(scene.rim.xyz - p);
-  if (dot(n, d) <= 0.0) { return 0.0; }
+  if (dot(n, d) <= -0.22) { return 0.0; }
   return shade(rimMap, scene.rimView, p, n, d, 1.0);
 }
 // Multisample edges average in a display-like range. film.wgsl undoes this.
@@ -214,15 +238,21 @@ fn light(p: vec3f, f: mat3x3f, v: vec3f, silk: bool, blur: f32, open: vec4f, red
     if (k == 1) { at = scene.rim; colour = scene.rimColor.rgb; spread = 0.01; }
     if (k == 2) { at = scene.fill; colour = scene.fillColor.rgb; spread = select(0.02, 0.14, silk); }
     let d = normalize(at.xyz - p);
-    let wrap = select(0.0, 0.06, k == 0 && !silk);
+    let wrap = select(0.0, select(0.06, 0.26, k == 1), !silk && (k == 0 || k == 1));
     let z = (dot(d, f[2]) + wrap) / (1.0 + wrap);
     if (z <= 0.0) { continue; }
     let l = normalize(vec3f(dot(d, f[0]), dot(d, f[1]), max(z, 0.02)));
-    var c = cloth(l, normalize(view), silk, select(min(blur, 0.03), blur, silk) + spread) * lamp(at, colour, p) * smoothstep(0.0, select(0.06, 0.22, k == 1), z);
+    var c = cloth(l, normalize(view), silk, select(min(blur, 0.03), blur, silk) + spread) * lamp(at, colour, p) * smoothstep(0.0, select(0.06, select(0.22, 0.12, !silk), k == 1), z);
     if (k == 0) { out.key = c; continue; }
     if (k == 1) { c *= rimmed * select(scene.sheen, 1.0, silk); }
     if (k == 2) { c *= open.w * open.w * (0.35 + 0.65 * saturate(dot(open.xyz, d))); }
     out.rest += c;
+  }
+  if (!silk) {
+    let rimDir = normalize(scene.rim.xyz - p);
+    let rimGraze = pow(1.0 - view.z, 2.5);
+    let rimWrap = smoothstep(-0.22, 0.55, dot(f[2], rimDir));
+    out.rest += lamp(scene.rim, scene.rimColor.rgb, p) * rimmed * scene.sheen * rimGraze * rimWrap * 0.085;
   }
   let silkTint = vec3f(0.34, 0.0070, 0.010);
   let e = lamp(scene.key, scene.keyColor.rgb, p) * red;

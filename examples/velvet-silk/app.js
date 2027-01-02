@@ -232,10 +232,10 @@ async function start() {
 
   // ---- State ----
   const rad = Math.PI / 180, centre = [0.1, -0.1, 0.7], views = {
-    whole: ensemble ? [0, -0.35, 0.72, -90, 9, 10.5] : [0.18, -0.2, 0.645, -87, 7, 5.6], silk: [0.045, -0.20, 1.17, -74, 10, 0.68], velvet: [-0.20, -0.20, 0.42, -122, 12, 1.05]}
+    whole: ensemble ? [0, -0.35, 0.72, -90, 9, 11.55] : [0.18, -0.2, 0.645, -87, 7, 6.2], silk: [0.045, -0.20, 1.17, -74, 10, 0.68], velvet: [-0.20, -0.20, 0.42, -122, 12, 1.05]}
   // Too narrow for the row side by side, so a tall screen sees it from upwind, one figure behind another.
   const whole = views.whole
-  const stand = () => { views.whole = !portrait() ? whole : ensemble ? [0.1, -0.2, 0.5, -150, 11, 13.5] : [0.4, -0.2, 0.7, -87, 7, 5.6] }
+  const stand = () => { views.whole = !portrait() ? whole : ensemble ? [0.1, -0.2, 0.5, -150, 11, 14.85] : [0.4, -0.2, 0.7, -87, 7, 6.2] }
   stand()
   let goal = [...(views[params.get('view')] || views.whole)], camera = [...goal], speed = goal.map(() => 0)
   let network = params.get('network') === '0' ? 0 : 1, blend = network, angle = Number(params.get('light')) || 0, time = Number(params.get('t')) || 0
@@ -267,8 +267,8 @@ async function start() {
     // In the shot the rim lamp stays behind the figure, wherever the camera goes.
     const behind = az + 120 - 57, back = 57 + (behind - 360 * Math.round(behind / 360)) * follow
         const edge = 1 + (rimGain - 1) * follow, soft = 1 + (fillGain - 1) * follow
-    // The studio's cool rim turns black velvet navy once it swells, so the shot warms it.
-    const rimColour = [4.6, 5.2, 6.4].map((c, i) => (c + ([5.6, 5.0, 5.0][i] - c) * follow) * edge)
+    // Cool back rim separates the matte velvet silhouette cleanly from the dark backdrop.
+    const rimColour = [5.6, 7.2, 9.8].map((c, i) => (c + ([6.2, 7.2, 9.0][i] - c) * follow) * edge)
     // Dim the key as it swings behind the camera. Front light would wash black velvet grey.
     const front = Math.max(0, Math.cos((angle - az) * rad)), power = 1 - 0.62 * front * front
     const inverse = invert(view)
@@ -280,7 +280,7 @@ async function start() {
     // Every figure has the same lamps, standing around it.
     for (const f of figures) {
       const [dx, dy] = f.role.at, here = p => [p[0] + dx, p[1] + dy, p[2]], middle = here(centre)
-      const key = around(middle, 3.4, angle * rad, 25 * rad), rim = follow ? around(middle, 3.7, back * rad, 26 * rad) : here([1.9, 2.7, 2.35]), fill = here([0.6, -2.6, 3.6])
+      const key = around(middle, 3.4, angle * rad, 25 * rad), rim = follow ? around(middle, 3.7, back * rad, 26 * rad) : here([1.35, 2.85, 2.25]), fill = here([0.6, -2.6, 3.6])
       const mapped = p => multiply(lens(40 * rad, 1, 1.6, 6.5), look(p, here([0.1, -0.1, 0.62])))
       const data = new Float32Array(100)
       data.set(view, 0); data.set(mapped(key), 16); data.set(mapped(rim), 32); data.set(inverse, 48)
@@ -491,7 +491,7 @@ async function start() {
   breeze.value = strength
   pause.onclick = () => setPaused(!paused)
   pause.textContent = paused ? 'Play' : 'Pause'
-  const limit = () => { goal[4] = Math.min(62, Math.max(1, goal[4])); goal[5] = Math.min(ensemble ? 14 : 7, Math.max(0.45, goal[5])) }
+  const limit = () => { goal[4] = Math.min(62, Math.max(1, goal[4])); goal[5] = Math.min(ensemble ? 16 : 8, Math.max(0.45, goal[5])) }
   const turn = (x, y) => { take(); goal[3] -= x; goal[4] += y; limit(); refresh() }
   const zoom = k => { take(); goal[5] *= k; limit(); refresh() }
   const fingers = new Map(), span = () => { const [a, b] = fingers.values(); return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) }

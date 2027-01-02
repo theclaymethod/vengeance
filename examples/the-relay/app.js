@@ -67,6 +67,12 @@ const captureMode = params.get("capture") === "1";
 const debugMode = params.has("debug");
 
 const canvas = document.getElementById("gpu");
+const frameEl = canvas.closest(".frame");
+if (!captureMode && frameEl) {
+  frameEl.style.width = "100%";
+  frameEl.style.height = "100%";
+  frameEl.style.aspectRatio = "auto";
+}
 const elShot = document.getElementById("shot");
 const elMessage = document.getElementById("message");
 const elDebug = document.getElementById("debug");
@@ -1154,13 +1160,23 @@ async function main() {
   let T = null;
   const blurUniforms = [];
   function buildTargets() {
-    const width = captureMode ? MAX_RENDER_WIDTH
-      : Math.round(Math.min(MAX_RENDER_WIDTH, Math.max(640, canvas.clientWidth * devicePixelRatio)));
-    if (width === W) return;
+    let width, height;
+    if (captureMode) {
+      width = MAX_RENDER_WIDTH;
+      height = Math.round(width * FILM_ASPECT);
+    } else {
+      const cw = Math.max(1, canvas.clientWidth);
+      const ch = Math.max(1, canvas.clientHeight);
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      const scale = Math.min(dpr, MAX_RENDER_WIDTH / Math.max(cw, ch));
+      width = Math.max(320, Math.round(cw * scale) & ~3);
+      height = Math.max(240, Math.round(ch * scale) & ~3);
+    }
+    if (width === W && height === H) return;
     T?.textures.forEach((t) => t.destroy());
     blurUniforms.splice(0).forEach((b) => b.destroy());
     W = width;
-    H = Math.round(width * FILM_ASPECT);
+    H = height;
     canvas.width = W;
     canvas.height = H;
     const textures = [];
@@ -1294,6 +1310,22 @@ async function main() {
     const r04Off = 128 + RIG_R04 * 16;
     frameData[132] = out[r04Off + 12]; frameData[133] = out[r04Off + 13]; frameData[134] = out[r04Off + 14]; frameData[135] = r04Vis;
     frameData.set(otherPose.subarray(32, 48), 136);
+    // Adapt projection aspect to fill the viewport cleanly without stretching (captureMode stays exact 1920/804).
+    const filmAspect = 1 / FILM_ASPECT;
+    const viewAspect = W / H;
+    if (Math.abs(viewAspect - filmAspect) > 1e-3) {
+      if (viewAspect < filmAspect) {
+        const sy = viewAspect / filmAspect;
+        for (const base of [16, 32, 136]) {
+          for (const k of [1, 5, 9, 13]) frameData[base + k] *= sy;
+        }
+      } else {
+        const sx = filmAspect / viewAspect;
+        for (const base of [16, 32, 136]) {
+          for (const k of [0, 4, 8, 12]) frameData[base + k] *= sx;
+        }
+      }
+    }
     frameData.set(hasRoverShadow ? buildSkyVP(rcx, rcy, rcz, 6.5, 4.0, 8.0) : identityMat, 152);
     const lamps = r04Vis > 0.5 ? 1 : 0;
     frameData.set([...transformPoint(out, r04Off, 8.75, -13.70, 1.60), lamps], 168);

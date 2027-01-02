@@ -62,6 +62,9 @@ fn place(at: vec2u) {
     p += q * bu[c] * bv[r]; du += q * su[c] * bv[r]; dv += q * bu[c] * sv[r];
   } }
   let n = normalize(cross(dv, du));
+  // Inset the velvet skirt and shoulder slightly above the plinth hem so the silk sash clears cleanly.
+  let inset = select(0.0032 * smoothstep(0.08, 0.35, p.z), 0.0, sheet.silk > 0.5);
+  p -= n * inset;
   let clear = points[min(u32(b.y), (sheet.rows - 1u) / 2u) * select((sheet.cols + 1u) / 2u, (sheet.cols - 1u) / 2u, sheet.wrap == 1u) + u32(b.x) % select((sheet.cols + 1u) / 2u, (sheet.cols - 1u) / 2u, sheet.wrap == 1u)].w * sheet.silk;
   let turn = n - unpack4x8snorm(mesh[i].rest).xyz;
   mesh[i].p = spun(p) + vec3f(pose.at, 0.0); mesh[i].n = spun(n); mesh[i].t = spun(normalize(dv));

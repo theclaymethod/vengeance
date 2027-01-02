@@ -526,6 +526,9 @@ fn hero_surface(in: MeshOut) -> Surface {
     let wheel = in.obj_flags.z > 0.5;
 
     let along = select(lp.y, lp.x, abs(in.local_nrm.y) > 0.6);
+    // Screen-space footprints in uniform control flow for analytic pre-filtering of brushed steel.
+    let fw_along = length(vec2<f32>(dpdx(along), dpdy(along)));
+    let fw_z = length(vec2<f32>(dpdx(lp.z), dpdy(lp.z)));
     let wear_uv = vec2<f32>(along, lp.z) * 1.29;
     let wear = textureSample(detail_tex, aniso_samp, wear_uv, L_SCUFF).r;
     let grime = textureSample(detail_tex, aniso_samp, wear_uv * 0.7 + 0.37, L_GRAIN).r;
@@ -555,12 +558,17 @@ fn hero_surface(in: MeshOut) -> Surface {
     switch in.mat_class {
         case 1u: {
             if (rover) {
-                let hair = noise2(vec2<f32>(along * 2.6, lp.z * 155.0)) * 0.55 + noise2(vec2<f32>(along * 1.1, lp.z * 61.0)) * 0.45;
+                let keep_hi = (1.0 - smoothstep(0.28, 0.95, fw_along * 2.6)) * (1.0 - smoothstep(0.28, 0.95, fw_z * 155.0));
+                let keep_lo = (1.0 - smoothstep(0.28, 0.95, fw_along * 1.1)) * (1.0 - smoothstep(0.28, 0.95, fw_z * 61.0));
+                let n_hi = mix(0.5, noise2(vec2<f32>(along * 2.6, lp.z * 155.0)), keep_hi);
+                let n_lo = mix(0.5, noise2(vec2<f32>(along * 1.1, lp.z * 61.0)), keep_lo);
+                let hair = n_hi * 0.55 + n_lo * 0.45;
                 let low = clamp(1.543 - (wear * 0.571 + lp.z + 0.02), 0.0, 1.0) * 0.716;
                 s.albedo = mix(mix(vec3<f32>(0.455, 0.424, 0.385), vec3<f32>(0.640, 0.603, 0.560), hair), vec3<f32>(0.183, 0.087, 0.042), low);
                 s.metal = 0.823 * (1.0 - low * 0.55);
-                s.rough = 0.233 + low * 0.28 + (grime - 0.5) * 0.10;
-                s.N = normalize(s.N + vec3<f32>(0.0, 0.0, (hair - 0.5) * 0.030));
+                s.rough = 0.233 + low * 0.28 + (grime - 0.5) * 0.10 + (1.0 - keep_hi) * 0.032;
+                let bump_w = max(keep_hi, keep_lo * 0.75);
+                s.N = normalize(s.N + vec3<f32>(0.0, 0.0, (hair - 0.5) * 0.030 * bump_w));
             } else {
                 let plate = noise2(vec2<f32>(atan2(lp.y, lp.x) * 9.0, lp.z * 0.55));
                 let ring = smoothstep(0.90, 1.0, abs(fract(lp.z / 1.83) * 2.0 - 1.0));

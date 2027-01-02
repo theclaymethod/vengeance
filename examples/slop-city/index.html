@@ -182,8 +182,17 @@
       h1 { display: none; }
       #wing { margin-left: 0; }
       #swing { min-width: 0; margin-right: auto; }
+      header { flex-wrap: wrap; }
       header button, summary { padding: 0 12px; white-space: nowrap; }
       #panel { max-height: 46dvh; }
+    }
+    @media (max-width: 420px) {
+      header { gap: 6px; }
+      header button, summary { padding: 0 10px; font-size: 14px; }
+      footer { gap: 6px; }
+    }
+    html[data-relic-nav] main {
+      padding-top: calc(max(12px, env(safe-area-inset-top)) + 56px);
     }
     @media (orientation: landscape) and (max-height: 540px) {
       #panel {
@@ -254,5 +263,6 @@
     </footer>
   </main>
   <p id="msg">Loading Slop City…</p>
+  <script type="module" src="../../web/nav.js"></script>
   <script type="module" src="main.js"></script>
 </html>

@@ -26,7 +26,7 @@ output{position:fixed;inset:0;display:grid;place-items:center;pointer-events:non
 output[hidden]{display:none}
 body.fail :is(h1,footer,canvas),body.clean :is(h1,footer){display:none}
 @media(max-width:760px),(max-height:480px){
-footer{gap:8px;flex-wrap:nowrap;padding:0 12px}
+footer{gap:8px;flex-wrap:wrap;padding:0 12px}
 nav button{height:44px}
 #adjust{display:block}
 #panel:not(:popover-open){display:none}
@@ -36,6 +36,8 @@ nav button{height:44px}
 #panel input{flex:1;min-width:0;height:44px}
 h1{left:0;right:0;text-align:center}
 }
+@media(max-width:420px){footer{gap:6px;padding:0 8px}nav#views{flex-wrap:wrap;justify-content:center}nav button{min-height:44px;padding:0 11px;font-size:14px}#adjust{min-height:44px;height:44px;padding:0 14px}}
+html[data-relic-nav] h1{top:calc(max(5vh,env(safe-area-inset-top)) + 48px)}
 @media(max-height:480px){h1{display:none}footer{bottom:max(6px,env(safe-area-inset-bottom))}#panel:popover-open{bottom:calc(max(6px,env(safe-area-inset-bottom)) + 58px);right:max(12px,env(safe-area-inset-right));margin:0 0 0 auto;max-width:330px}}
 </style>
 </head>
@@ -53,6 +55,7 @@ h1{left:0;right:0;text-align:center}
 </div>
 </footer>
 <output>Draping…</output>
+<script type="module" src="../../web/nav.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

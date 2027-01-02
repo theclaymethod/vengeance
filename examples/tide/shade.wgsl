@@ -85,13 +85,26 @@ fn rock(q:vec2f,y:f32)->vec3f {
     let gloss=pow(max(0.,dot(norm,normalize(vec3f(-.26,.085,1.)))),16.);
     let mineral=.86+.51*b.z+.55*b.w;
     let edge=q+norm.xy*.065;
-    let wet=exp(-max(y-water(edge).x,0.)*14.);
+    let heightAbove=max(y-water(edge).x,0.);
+    let waterlineWet=exp(-heightAbove*6.5);
+    let sprayWet=.42*exp(-heightAbove*2.3)*(.65+.35*b.w);
+    let wet=clamp(waterlineWet+sprayWet,0.,1.);
     let top=vec3f(.098,.119,.166)*key+vec3f(.154,.132,.154)*gloss;
     let bounced=wet*(.56*glow(edge)+.31*glow(q+norm.xy*.15)+.13*glow(q+norm.xy*.25));
     let view=normalize(vec3f(-q,1.-y));
-    let sheen=pow(1.-clamp(dot(norm,view),0.,1.),4.)*wet;
-    return (vec3f(.032,.038,.055)+top)*(mineral*(1.-.28*wet))+vec3f(.012,.4,.92)*bounced
-        +vec3f(.195,.26,.39)*sheen*(.3+.7*key);
+    let ndv=clamp(dot(norm,view),0.,1.);
+    let fresnel=(.04+.96*pow(1.-ndv,4.0))*wet;
+    let reflDir=reflect(-view,norm);
+    let duskRefl=exp(-sq((reflDir.x+.29)*2.0));
+    let skyRefl=mix(vec3f(.08,.15,.25),vec3f(.30,.40,.56),smoothstep(-.15,.55,reflDir.z))
+        +vec3f(.26,.14,.10)*duskRefl*smoothstep(-.1,.25,reflDir.z);
+    let wetSpec=pow(max(0.,dot(norm,normalize(vec3f(-.28,-.22,.93)))),38.)*wet;
+    let underFace=clamp(.65-.55*norm.z,0.,1.);
+    let cyanMask=(.4+.6*b.w)*(.45+.55*smoothstep(.05,.45,fresnel+key*.4));
+    let cyanBounce=vec3f(.015,.46,.92)*bounced
+        +vec3f(.02,.46,.82)*underFace*exp(-heightAbove*8.5)*(.028+.11*wet)*cyanMask;
+    return (vec3f(.032,.038,.055)+top)*(mineral*(1.-.26*wet))+cyanBounce
+        +skyRefl*fresnel*(.55+.45*key)+vec3f(.30,.40,.56)*wetSpec;
 }
 // Rare single cells blinking on their own in still water.
 fn twinkle(p:vec2f,t:f32)->f32 {
@@ -107,13 +120,14 @@ fn twinkle(p:vec2f,t:f32)->f32 {
 }
 fn reflections(p:vec2f,ripple:vec2f,rough:f32)->vec3f {
     let y=p.y;
-    let sweep=p.x+ripple.x*(.008+.103*y);
+    let organic=n(vec2f(p.x*9.+f.time*.02,log(max(1./max(.002,y),1.))*3.4-f.time*.07)).xy;
+    let sweep=p.x+ripple.x*(.008+.103*y)+organic.x*(.005+.012*exp(-y*8.));
     var col=vec3f(0.);
     for(var j=0;j<7;j++) {
         let x=lights[j];
         let w=.0024+y*.036;
         let dx=(sweep-x)/w;
-        let glint=exp(-dx*dx)*smoothstep(.25,.69,rough+.15);
+        let glint=exp(-dx*dx)*smoothstep(.25,.69,rough+.15+organic.y*.18);
         let strength=exp(-y*(5.+1.3*sin(x*27.)));
         col+=strength*(gold*(.236*exp(-abs(dx)*.62)+glint*2.12)+vec3f(.43,.48,.52)*glint);
     }
@@ -136,21 +150,31 @@ fn sea(p:vec2f)->vec3f {
     let tx=vec2f(.018,0);
     let touched=vec2f(touchHeight(q+tx)-touchHeight(q-tx),touchHeight(q+tx.yx)-touchHeight(q-tx.yx))*inside/.036;
     let drift=vec2f(-.39,.78)*t;
-    let broad=n(q*vec2f(1.6,3.9)+drift);
-    let wind=n(q*vec2f(5.6,13.)+broad.xy*.74+drift*1.87);
-    let chop=n(q*vec2f(13.,31.)+wind.zw+drift*2.45);
-    let fine=n(q*vec2f(36,69)+chop.xy+drift*3.);
-    let ripple=(broad.xy+wind.yz*.55+chop.xy*.31+fine.zw*.16)*(.46+.46*f.drive)+slope*3.6+touched*1.5;
+    let far=exp(-p.y*7.0);
+    let logz=log(max(z,1.));
+    let hFlow1=n(vec2f(p.x*5.5+logz*1.15+t*.018,logz*2.1-p.x*1.4-t*.05));
+    let hFlow2=n(vec2f(p.x*14.-logz*1.9-t*.028,logz*4.6+p.x*2.8+t*.075));
+    let organicWarp=hFlow1.xy*.65+hFlow2.zw*.35;
+    let qw=q+organicWarp*vec2f(.42,.68)*(.25+1.35*far);
+    let chopFade=smoothstep(.008,.085,p.y);
+    let fineFade=smoothstep(.022,.16,p.y);
+    let broad=n(qw*vec2f(1.6,3.9)+drift);
+    let wind=n(qw*vec2f(5.6,13.)+broad.xy*.74+drift*1.87);
+    let chop=n(qw*vec2f(13.,31.)+wind.zw+drift*2.45)*chopFade;
+    let fine=n(qw*vec2f(36,69)+chop.xy+drift*3.)*fineFade;
+    let farRipple=organicWarp*far*.62;
+    let ripple=(broad.xy*(.45+.55*chopFade)+wind.yz*.55*(.3+.7*chopFade)+chop.xy*.31+fine.zw*.16+farRipple)*(.46+.46*f.drive)+slope*3.6+touched*1.5;
     // Directional gravity waves perturb the reflected sky under the capillary ripples.
-    let swell=sin(dot(q,vec2f(2.32,13.4))+t*10.4+1.4*broad.x)
-        +.56*sin(dot(q,vec2f(-5.5,22.1))+t*14.7+1.6*wind.z);
-    let facets=clamp(.5+ripple.y+.14*swell*smoothstep(.085,.38,p.y),0.,1.);
-    let facing=exp(-p.y*4.7);
+    let swell=sin(dot(qw,vec2f(2.32,13.4))+t*10.4+1.4*broad.x)
+        +.56*sin(dot(qw,vec2f(-5.5,22.1))+t*14.7+1.6*wind.z);
+    let facets=clamp(.5+ripple.y+.14*swell*smoothstep(.085,.38,p.y)+organicWarp.y*.16*far,0.,1.);
+    let pyOrg=max(.001,p.y+organicWarp.y*.009*far);
+    let facing=exp(-pyOrg*4.7);
     let dusk=exp(-sq((p.x+.29)*2.45));
     let tint=vec3f(.166,.236,.359)+vec3f(.309,.116,.058)*dusk;
     let mirror=mix(vec3f(.048,.085,.133),tint,facing);
     let surfaceLight=mirror*(.47+.78*facets)+vec3f(.17,.185,.24)*sq(facets)*(.22+facing);
-    let reflected=mix(mirror*.83,surfaceLight,smoothstep(.002,.083,p.y));
+    let reflected=mix(mirror*.83,surfaceLight,smoothstep(.002,.083,pyOrg));
     var seaColor=reflected+reflections(p,ripple,wind.z+chop.x*.68+broad.y*.28+fine.y*.34);
     if(z<7.) {
         // Probe a reflected ray above the horizon for dark outcrop silhouettes.
