@@ -36,7 +36,7 @@ Pin upstream commit/assets and seal disjoint `train`, `val`, and `heldout_*` (pa
 
 ## 2. `relic teacher` (`rsp-v1`) & Offline Simulators (Mode 2)
 
-Every offline teacher communicates via an immutable, SHA-256-verified **`rsp-v1`** pack (`manifest.json`, `features.f32`, `base.f32`, `target.f32`, `importance.f32`, `splits.bin`, `ref_hi/`). See [docs/teachers.md](../../docs/teachers.md) and [docs/techniques.md](../../docs/techniques.md).
+Every offline teacher communicates via an immutable, SHA-256-verified **`rsp-v1`** pack (`manifest.json`, `features.f32`, `base.f32`, `target.f32`, `importance.f32`, `splits.bin`, `ref_hi/`). See [docs/teachers.md](../../docs/teachers.md), [docs/techniques.md](../../docs/techniques.md), and the 10-trick simulation/hardware router in [docs/techniques/INDEX.md](../../docs/techniques/INDEX.md) (`./relic techniques`).
 ```sh
 ./relic teacher list [--json]
 ./relic teacher bake <spec.json> --out <pack_dir>
