@@ -1011,18 +1011,21 @@ async function start() {
         .replace('if(wall*facing>0.){', 'if(false && wall*facing>0.){')
     } else if (name === 'clouds') {
       out = out
-        .replace('for(var j=0;j<88;j++){', 'for(var j=0;j<24;j++){')
-        .replace('let step=3.2+max(t-60.,0.)*.026;', 'let step=10.5+max(t-60.,0.)*.085;')
+        .replace('for(var j=0;j<88;j++){', 'for(var j=0;j<36;j++){')
+        .replace(
+          'return mix(2.,3.2,smoothstep(8.,48.,t))+max(t-60.,0.)*.026;',
+          'return mix(3.2,6.8,smoothstep(10.,65.,t))+max(t-70.,0.)*.068;',
+        )
     } else if (name === 'post') {
       out = out
         .replace('let stride=(leave-enter)/44.;', 'let stride=(leave-enter)/10.;')
         .replace('for(var j=0;j<44;j++){', 'for(var j=0;j<10;j++){')
-        .replace('for(var k=0;k<9;k++){', 'for(var k=0;k<3;k++){')
-        .replace('let f=(f32(k)+jitter)/9.-.5;', 'let f=(f32(k)+jitter)/3.-.5;')
-        .replace('bg/=9.;', 'bg/=3.;')
+        .replace('for(var k=0;k<9;k++){', 'for(var k=0;k<5;k++){')
+        .replace('let f=(f32(k)+jitter)/9.-.5;', 'let f=(f32(k)+jitter)/5.-.5;')
+        .replace('bg/=9.;', 'bg/=5.;')
         .replace(
           'fn upsample(uv:vec2f)->Vapour{',
-          'fn upsample(uv:vec2f)->Vapour{return Vapour(textureSampleLevel(cloudTotal,linearClamp,uv,0.),textureSampleLevel(cloudNear,linearClamp,uv,0.));} fn upsample_full(uv:vec2f)->Vapour{'
+          'fn upsample(uv:vec2f)->Vapour{return upsampleTent(uv);} fn upsample_full(uv:vec2f)->Vapour{'
         )
     }
     return out
@@ -1470,8 +1473,8 @@ async function start() {
       jetDepth: make('depth32float', 1, mainSamples),
       jet: make(HDR),
       blast: make(HDR, 2),
-      total: make(HDR, isMobile ? 4 : 3),
-      near: make(HDR, isMobile ? 4 : 3),
+      total: make(HDR, 3),
+      near: make(HDR, 3),
       hdr: make(HDR),
       bloom: (isMobile ? [3] : [2, 3, 4, 5, 6]).map((d) => make(HDR, d)),
       shadow: shadow.createView(),
@@ -1743,9 +1746,7 @@ async function start() {
         draw(p, 'vapour', count)
       },
     )
-    if (!isMobile || drawCount <= 2 || drawCount % 2 === 1) {
-      pass([color(T.total), color(T.near)], null, (p) => draw(p, 'clouds', 3))
-    }
+    pass([color(T.total), color(T.near)], null, (p) => draw(p, 'clouds', 3))
     if (live) pass([color(T.blast)], null, (p) => draw(p, 'burn', 3))
     pass([color(T.hdr)], null, (p) => draw(p, 'composite', 3))
     pass([color(T.bloom[0])], null, (p) => draw(p, 'threshold', 3))
