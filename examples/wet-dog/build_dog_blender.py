@@ -1,0 +1,630 @@
+"""Sculpt, groom, bake and reference-render the Wet Dog in headless Blender 5.3.
+
+    Blender -b --factory-startup -P examples/wet-dog/build_dog_blender.py -- [bake] [ref] [face]
+
+bake  writes dog_mesh.bin, dog_locks.bin and the coat / flow+AO bakes next to this file.
+ref   renders .scratch/wet-dog-opus/blender_ref.png with Cycles hair from the same lock data.
+face  renders a portrait of the same scene.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+import sys
+import time
+from pathlib import Path
+
+import bpy
+import numpy as np
+import openvdb
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+SCRATCH = ROOT / ".scratch" / "wet-dog-opus"
+sys.path.insert(0, str(HERE))
+
+import dog_groom as G  # noqa: E402
+import dog_sculpt as S  # noqa: E402
+
+ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else ["bake", "ref"]
+BODY_VERTS = 20000
+TEX = 1024
+GUIDE_SCALE = 0.2
+rng = np.random.default_rng(20270101)
+T0 = time.time()
+
+
+def log(*a):
+    print(f"[{time.time() - T0:6.1f}s]", *a, flush=True)
+
+
+def to_blender(p):
+    p = np.asarray(p, float)
+    return np.stack([p[..., 0], -p[..., 2], p[..., 1]], -1)
+
+
+def to_app(p):
+    return np.stack([p[..., 0], p[..., 2], -p[..., 1]], -1)
+
+
+def add_mesh(name, verts, faces, uv=None):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(to_blender(verts).tolist(), [], [list(map(int, f)) for f in faces])
+    me.update()
+    me.shade_smooth()
+    if uv is not None:
+        layer = me.uv_layers.new(name="UVMap")
+        idx = np.empty(len(me.loops), np.int32)
+        me.loops.foreach_get("vertex_index", idx)
+        layer.data.foreach_set("uv", uv[idx].astype(np.float32).ravel())
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def volume_mesh(name, grid, cell, lo):
+    vdb = openvdb.FloatGrid(1.0)
+    vdb.copyFromArray(grid.astype(np.float32))
+    v, t, q = vdb.convertToPolygons(isovalue=0.0, adaptivity=0.0)
+    return add_mesh(name, v * cell + lo, [*t, *q])
+
+
+def activate(ob):
+    bpy.ops.object.select_all(action="DESELECT")
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+
+
+def positions(ob):
+    v = np.empty(len(ob.data.vertices) * 3, np.float32)
+    ob.data.vertices.foreach_get("co", v)
+    return to_app(v.reshape(-1, 3))
+
+
+def sculpt_body(grid):
+    ob = volume_mesh("body", grid, S.CELL, S.LO)
+    activate(ob)
+    smooth = ob.modifiers.new("relax", "CORRECTIVE_SMOOTH")
+    smooth.iterations, smooth.factor, smooth.use_only_smooth = 3, 0.5, True
+    bpy.ops.object.modifier_apply(modifier="relax")
+    p = positions(ob)
+    face = G.smoothstep(0.42, 0.47, S.to_head(G.folded(p))[:, 2]) * (p[:, 1] > 0.55)
+    paws = G.smoothstep(0.06, 0.03, p[:, 1])
+    r = G.rig(p)
+    thin = np.maximum(r["is_ear"], r["is_tail"]).astype(float)
+    group = ob.vertex_groups.new(name="coarse")
+    keep = np.round(np.clip(1 - 0.85 * face - 0.5 * paws - 0.8 * thin, 0.05, 1) * 10).astype(int)
+    for level in range(1, 11):
+        group.add(np.flatnonzero(keep == level).tolist(), level / 10, "REPLACE")
+    dec = ob.modifiers.new("dec", "DECIMATE")
+    dec.ratio = BODY_VERTS / len(p)
+    dec.vertex_group, dec.vertex_group_factor = "coarse", 1.0
+    bpy.ops.object.modifier_apply(modifier="dec")
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.quads_convert_to_tris()
+    bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.004)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    ob.data.shade_smooth()
+    log("body", len(ob.data.vertices), "verts")
+    return ob
+
+
+def sculpt_nose():
+    c = 0.00115 * S.NOSE_SCALE
+    lo = np.array([-0.026, -0.024, -0.024]) * S.NOSE_SCALE
+    n = (np.array([0.052, 0.046, 0.050]) * S.NOSE_SCALE / c).astype(int)
+    ax = [lo[i] + c * np.arange(n[i]) for i in range(3)]
+    grid = S.nose_sdf(np.stack(np.meshgrid(*ax, indexing="ij"), -1) / S.NOSE_SCALE) * S.NOSE_SCALE
+    ob = volume_mesh("nose", grid, c, lo + S.NOSE)
+    activate(ob)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.quads_convert_to_tris()
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return ob
+
+
+def sphere_patch(center, radius, fwd, lat0, lat1, nu, nv):
+    """Latitude band of a sphere whose pole is `fwd`; uv = gaze-plane coordinates."""
+    b = S.basis(fwd, (0, 0, -1) if abs(fwd[1]) > 0.9 else (0, 1, 0))
+    a, t = np.meshgrid(np.linspace(0, 2 * np.pi, nu + 1), np.linspace(lat0, lat1, nv + 1))
+    d = np.stack([np.sin(t) * np.cos(a), np.sin(t) * np.sin(a), np.cos(t)], -1)
+    v = center + radius * d.reshape(-1, 3) @ b
+    f = []
+    for j in range(nv):
+        for i in range(nu):
+            k = j * (nu + 1) + i
+            f += [(k, k + nu + 1, k + 1), (k + 1, k + nu + 1, k + nu + 2)]
+    return v, f, np.stack([(t / np.pi).ravel(), (a / (2 * np.pi)).ravel()], -1)
+
+
+def sew_bandana(field):
+    """Rolled collar plus a triangular drape that slides down the chest over the coat."""
+    up = np.array([0.0, 0.90, 0.43])
+    up /= np.linalg.norm(up)
+    center = np.array([0.0, 0.588, 0.240])
+    front = np.array([0.0, 0.0, 1.0])
+    front = front - up * (front @ up)
+    front /= np.linalg.norm(front)
+    side = np.cross(up, front)
+    nphi, rows = 144, 30
+    phi = np.linspace(-np.pi, np.pi, nphi + 1)
+    e = np.cos(phi)[:, None] * front + np.sin(phi)[:, None] * side
+    taper = np.clip(1 - np.abs(phi) / math.radians(118), 0, 1)
+
+    def press(p, h):
+        for _ in range(10):
+            p = p + field.grad(p, 0.008) * (h - field(p))[:, None]
+        return p
+
+    sheet, arc = [], []
+    for k, (along, puff) in enumerate([(0.016, 0.018), (0.014, 0.0245), (0.006, 0.0285), (-0.004, 0.0285), (-0.010, 0.0255), (-0.013, 0.0235)]):
+        roll = 0.0016 * np.sin(phi * 7 + k * 1.1) + 0.0011 * np.sin(phi * 17 - k * 1.7)
+        r = np.full(nphi + 1, 0.075)
+        start = center + up * (along + 0.35 * roll)[:, None]
+        for _ in range(40):
+            r = r + np.clip((puff + roll) - field(start + e * r[:, None]), -0.01, 0.01)
+        sheet.append(start + e * r[:, None])
+        arc.append(np.full(nphi + 1, k * 0.008))
+    p = sheet[-1].copy()
+    drop = 0.158 * taper**0.92
+    for j in range(1, rows + 1):
+        g = field.grad(p, 0.010)
+        down = np.array([0.0, -1.0, 0.0]) - g * (-g[:, 1:2])
+        down[:, 0] -= 1.3 * p[:, 0] * (j / rows)
+        down /= np.maximum(np.linalg.norm(down, axis=-1, keepdims=True), 1e-6)
+        p = p + down * (drop / rows)[:, None]
+        v = j / rows
+        fold = 0.0034 * np.sin(phi * 6.0 + 2.2 * v + 0.6) * np.sin(np.pi * min(v * 1.2, 1)) * taper
+        fold += 0.0020 * np.sin(phi * 13.0 - 3.0 * v) * (1 - v)
+        p = press(p, 0.0255 + 0.004 * v + fold)
+        sheet.append(p.copy())
+        arc.append(0.040 + drop * v)
+    v = np.concatenate(sheet)
+    uv = np.stack([np.tile(phi * 0.098, len(sheet)), np.concatenate(arc)], -1)
+    f = []
+    for j in range(len(sheet) - 1):
+        for i in range(nphi):
+            if j >= 5 and max(drop[i], drop[i + 1]) <= 0:
+                continue
+            k = j * (nphi + 1) + i
+            f += [(k, k + 1, k + nphi + 1), (k + 1, k + nphi + 2, k + nphi + 1)]
+    ob = add_mesh("bandana", v, f, uv)
+    log("bandana", len(v), "verts")
+    return ob
+
+
+def mesh_arrays(ob):
+    """Indexed vertex arrays split on UV seams."""
+    me = ob.data
+    me.calc_loop_triangles()
+    tri = np.empty(len(me.loop_triangles) * 3, np.int32)
+    me.loop_triangles.foreach_get("loops", tri)
+    vi = np.empty(len(me.loops), np.int32)
+    me.loops.foreach_get("vertex_index", vi)
+    nrm = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("normal", nrm)
+    st = np.zeros(len(me.loops) * 2, np.float32)
+    if me.uv_layers:
+        me.uv_layers.active.data.foreach_get("uv", st)
+    st = st.reshape(-1, 2)
+    key = np.concatenate([vi[:, None], np.round(st * 1e5).astype(np.int64)], 1)
+    _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    return positions(ob)[vi[first]], to_app(nrm.reshape(-1, 3))[vi[first]], st[first], inv.reshape(-1)[tri]
+
+
+def scatter_roots(ob):
+    me = ob.data
+    me.calc_loop_triangles()
+    tv = np.empty(len(me.loop_triangles) * 3, np.int32)
+    me.loop_triangles.foreach_get("vertices", tv)
+    p = positions(ob)
+    nrm = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("normal", nrm)
+    nrm = to_app(nrm.reshape(-1, 3))
+    a, b, c = (p[tv[k::3]] for k in range(3))
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=-1) / 2
+    log("skin area %.3f m2" % area.sum())
+    pick = rng.choice(len(area), 320000, p=area / area.sum())
+    r1, r2 = np.sqrt(rng.random(len(pick))), rng.random(len(pick))
+    w = np.stack([1 - r1, r1 * (1 - r2), r1 * r2], -1)
+    tri = tv.reshape(-1, 3)[pick]
+    pts = (p[tri] * w[..., None]).sum(1)
+    n = (nrm[tri] * w[..., None]).sum(1)
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    r = G.rig(pts)
+    h = S.to_head(G.folded(pts))
+    eye = (h - S.HEAD_EYE) @ S.basis(S.EYE_FWD).T
+    clear_eye = (np.hypot(eye[:, 0] / 0.0150, eye[:, 1] / 0.0122) > 1) | (eye[:, 2] < -0.002)
+    nose = (pts - S.NOSE) / (np.array([0.0215, 0.0165, 0.0190]) * S.NOSE_SCALE)
+    clear_nose = np.linalg.norm(nose, axis=-1) > 1
+    lip = (np.abs(h[:, 1] - (0.6815 - 0.24 * h[:, 0])) > 0.0022) | (h[:, 2] < 0.50)
+    sole = (pts[:, 1] > 0.004) & (n[:, 1] > -0.75) | (pts[:, 1] > 0.06)
+    ok = clear_eye & clear_nose & lip & sole
+    pts, n = pts[ok], n[ok]
+    gap = G.spacing(pts, {k: v[ok] for k, v in r.items()})
+    cell = np.floor(pts / (gap * 0.55)[:, None]).astype(np.int64)
+    _, first = np.unique(np.concatenate([cell, np.round(gap * 1e4).astype(np.int64)[:, None]], 1), axis=0, return_index=True)
+    first = rng.permutation(first)
+    kd = KDTree(len(first))
+    for i, q in enumerate(pts[first]):
+        kd.insert(q, i)
+    kd.balance()
+    alive = np.ones(len(first), bool)
+    for i, j in enumerate(first):
+        if alive[i]:
+            for _, k, _ in kd.find_range(pts[j], gap[j] * 0.92):
+                if k > i:
+                    alive[k] = False
+    keep = first[alive]
+    return pts[keep], n[keep], gap[keep]
+
+
+def sky_exposure(ob, p, n, rays=40, reach=0.45):
+    """Cosine-weighted visibility at coat height, with a damp-floor bounce."""
+    bvh = BVHTree.FromPolygons([tuple(v) for v in positions(ob)], [tuple(f.vertices) for f in ob.data.polygons])
+    i = np.arange(rays) + 0.5
+    z, a = np.sqrt(1 - i / rays), np.pi * (1 + 5**0.5) * i
+    hemi = np.stack([np.sqrt(1 - z * z) * np.cos(a), np.sqrt(1 - z * z) * np.sin(a), z], -1)
+    out = np.empty(len(p))
+    for k in range(len(p)):
+        b = S.basis(n[k], (0.01, 1, 0) if abs(n[k][1]) < 0.9 else (1, 0, 0))
+        dirs = hemi @ b
+        o = Vector(p[k] + n[k] * 0.026)
+        vis = 0.0
+        for d in dirs:
+            if bvh.ray_cast(o, Vector(d), reach)[0] is None:
+                vis += 1.0 if d[1] > -0.1 else 0.30
+        out[k] = vis / rays
+    return out
+
+
+def image(name, size, pixels=None, non_color=True):
+    im = bpy.data.images.new(name, size, size, float_buffer=True, alpha=False)
+    if non_color:
+        im.colorspace_settings.name = "Non-Color"
+    if pixels is not None:
+        im.pixels.foreach_set(pixels.astype(np.float32).ravel())
+    return im
+
+
+def read(im):
+    px = np.empty(im.size[0] * im.size[1] * 4, np.float32)
+    im.pixels.foreach_get(px)
+    return px.reshape(-1, 4)
+
+
+def bake(ob, kind, size, samples, socket=None):
+    im = image("bake_" + kind, size)
+    mat = bpy.data.materials.new("bake")
+    nt = mat.node_tree
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = im
+    nt.nodes.active = tex
+    if socket:
+        geo = nt.nodes.new("ShaderNodeNewGeometry")
+        em = nt.nodes.new("ShaderNodeEmission")
+        nt.links.new(geo.outputs[socket], em.inputs["Color"])
+        nt.links.new(em.outputs[0], nt.nodes["Material Output"].inputs["Surface"])
+    ob.data.materials.clear()
+    ob.data.materials.append(mat)
+    activate(ob)
+    sc = bpy.context.scene
+    sc.cycles.samples = samples
+    sc.render.bake.margin = 6
+    bpy.ops.object.bake(type=kind)
+    return read(im)
+
+
+def save_webp(name, rgb, quality):
+    """rgb is already display-encoded, bottom-up rows."""
+    im = image(name, int(math.sqrt(len(rgb))), np.concatenate([rgb, np.ones((len(rgb), 1))], 1))
+    sc = bpy.context.scene
+    fmt = sc.render.image_settings
+    fmt.file_format, fmt.color_mode, fmt.quality = "WEBP", "RGB", quality
+    sc.view_settings.view_transform = "Raw"
+    im.save_render(str(HERE / name), scene=sc)
+    log(name, (HERE / name).stat().st_size, "B")
+
+
+def flood(rgb, live):
+    """Push-pull fill so seams and mips never read empty atlas texels."""
+    n = int(math.sqrt(len(rgb)))
+    c, w = rgb.reshape(n, n, 3) * live.reshape(n, n, 1), live.reshape(n, n, 1).astype(float)
+    levels = [(c, w)]
+    while n > 1:
+        n //= 2
+        c, w = (a.reshape(n, 2, n, 2, -1).sum((1, 3)) for a in levels[-1])
+        levels.append((c / np.maximum(w, 1), np.minimum(w, 1)))
+    fill = levels[-1][0]
+    for c, w in levels[-2::-1]:
+        up = fill.repeat(2, 0).repeat(2, 1)
+        fill = np.where(w > 0, c / np.maximum(w, 1e-6), up)
+    return fill.reshape(-1, 3)
+
+
+def encode_srgb(c):
+    c = np.clip(c, 0, 1)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
+
+
+def octa(n):
+    n = n / np.maximum(np.abs(n).sum(-1, keepdims=True), 1e-9)
+    xz = n[:, [0, 2]]
+    flip = (1 - np.abs(xz[:, ::-1])) * np.where(xz >= 0, 1, -1)
+    return np.where(n[:, 1:2] < 0, flip, xz) * 0.5 + 0.5
+
+
+def u8(v):
+    return np.clip(np.round(np.asarray(v) * 255), 0, 255).astype(np.uint8)
+
+
+def pack_mesh(parts):
+    """u32 header [DOG1, parts, vertices, indices, (first index, count, base vertex) x parts]; 24-byte vertices; u16 indices."""
+    verts, idx, ranges, base = [], [], [], 0
+    for p, n, uv, tri in parts:
+        r = G.rig(p)
+        rec = np.zeros(len(p), dtype=[("p", "<u2", 4), ("n", "i1", 4), ("uv", "<f2", 2), ("w", "u1", 4), ("s", "u1", 4)])
+        rec["p"][:, :3] = np.round(np.clip((p - S.LO) / (S.HI - S.LO), 0, 1) * 65535)
+        rec["n"][:, :3] = np.round(n * 127)
+        rec["uv"] = uv
+        side = np.sign(p[:, 0])
+        rec["w"] = np.stack([u8(r["twist"]), u8(r["head"]), u8(0.5 + 0.5 * r["ear"] * side), u8(r["tail"])], -1)
+        rec["s"] = np.stack([u8(r["u"]), u8(r["ang"]), np.zeros(len(p), np.uint8), np.zeros(len(p), np.uint8)], -1)
+        ranges.append((sum(len(i) for i in idx), len(tri), base))
+        assert len(p) < 65536
+        verts.append(rec.tobytes())
+        idx.append(tri.astype("<u2"))
+        base += len(p)
+    head = struct.pack("<4sIII", b"DOG1", len(parts), base, sum(map(len, idx))) + b"".join(struct.pack("<III", *r) for r in ranges)
+    (HERE / "dog_mesh.bin").write_bytes(head + b"".join(verts) + np.concatenate(idx).tobytes())
+    log("dog_mesh.bin", (HERE / "dog_mesh.bin").stat().st_size, "B", ranges)
+
+
+def pack_locks(L):
+    """u32 header [LOCK, count, guide points, 0]; u16 root[3]; i16 guide offsets[3 x 7]; u8 meta[16]."""
+    N = len(L["root"])
+    r = G.rig(L["root"])
+    side = np.sign(L["root"][:, 0])
+    root = np.round(np.clip((L["root"] - S.LO) / (S.HI - S.LO), 0, 1) * 65535).astype("<u2")
+    off = np.round(np.clip((L["guides"][:, 1:] - L["guides"][:, :1]) / GUIDE_SCALE, -1, 1) * 32767).astype("<i2")
+    meta = np.stack([
+        *octa(L["normal"]).T * 255, *np.sqrt(L["color"]).T * 255, L["ao"] * 255,
+        L["curl"] / 0.010 * 255, L["wave"] / 0.10 * 255, L["radius"] / 0.016 * 255,
+        r["u"] * 255, r["ang"] * 255, r["twist"] * 255, r["head"] * 255,
+        (0.5 + 0.5 * r["ear"] * side) * 255, r["tail"] * 255, L["length"] / 0.20 * 255,
+    ], -1)
+    blob = struct.pack("<4sIII", b"LOCK", N, G.GUIDE_POINTS, 0) + root.tobytes() + off.tobytes()
+    blob += np.clip(np.round(meta), 0, 255).astype(np.uint8).tobytes()
+    (HERE / "dog_locks.bin").write_bytes(blob)
+    log("dog_locks.bin", len(blob), "B", N, "locks")
+
+
+def principled(name, color, rough, **inputs):
+    m = bpy.data.materials.new(name)
+    b = m.node_tree.nodes["Principled BSDF"]
+    b.inputs["Base Color"].default_value = (*color, 1)
+    b.inputs["Roughness"].default_value = rough
+    for k, v in inputs.items():
+        b.inputs[k].default_value = v
+    return m
+
+
+def vertex_color(ob, rgb, mat):
+    at = ob.data.color_attributes.new("Col", "FLOAT_COLOR", "POINT")
+    at.data.foreach_set("color", np.concatenate([rgb, np.ones((len(rgb), 1))], 1).astype(np.float32).ravel())
+    nt = mat.node_tree
+    node = nt.nodes.new("ShaderNodeVertexColor")
+    node.layer_name = "Col"
+    nt.links.new(node.outputs["Color"], nt.nodes["Principled BSDF"].inputs["Base Color"])
+    ob.data.materials.clear()
+    ob.data.materials.append(mat)
+
+
+def plaid(uv):
+    """Bias-cut burgundy / rust / cream / navy flannel, linear RGB."""
+    a, b = (uv[:, 0] + uv[:, 1]) / math.sqrt(2), (uv[:, 0] - uv[:, 1]) / math.sqrt(2)
+    wine, rust, cream, navy = G.srgb(98, 38, 46), G.srgb(206, 96, 52), G.srgb(238, 208, 160), G.srgb(52, 78, 128)
+
+    def warp(t):
+        t = np.mod(t / 0.052, 1.0)
+        c = np.tile(wine, (len(t), 1))
+        for lo, hi, col in ((0.30, 0.56, rust), (0.56, 0.66, cream), (0.70, 0.82, navy), (0.90, 0.925, cream), (0.14, 0.165, navy)):
+            c = np.where(((t > lo) & (t < hi))[:, None], col, c)
+        return c
+
+    return 0.5 * (warp(a) + warp(b))
+
+
+def reference_scene(body, nose, eyes, bandana, L):
+    sc = bpy.context.scene
+    body_p = positions(body)
+    vertex_color(body, G.coat_color(body_p) * 0.4, principled("skin", (0.1, 0.1, 0.1), 0.8))
+    nose.data.materials.clear()
+    nose.data.materials.append(principled("leather", (0.012, 0.010, 0.011), 0.34, **{"Coat Weight": 0.5, "Coat Roughness": 0.18}))
+    for ob, iris in eyes:
+        st = np.empty(len(ob.data.loops) * 2, np.float32)
+        ob.data.uv_layers.active.data.foreach_get("uv", st)
+        vi = np.empty(len(ob.data.loops), np.int32)
+        ob.data.loops.foreach_get("vertex_index", vi)
+        t = np.zeros(len(ob.data.vertices))
+        az = np.zeros(len(ob.data.vertices))
+        t[vi], az[vi] = st[0::2] * np.pi, st[1::2]
+        fib = 0.75 + 0.5 * G.value_noise(np.stack([az * 60, t * 4, t * 0], -1))
+        c = iris * fib[:, None] * (1 - 0.75 * G.smoothstep(0.62, 0.84, t))[:, None]
+        c = np.where((t < 0.42)[:, None], 0.002, c)
+        c = np.where((t > 0.86)[:, None], G.srgb(120, 96, 86), c)
+        vertex_color(ob, c, principled("eye", (0, 0, 0), 0.25, **{"Coat Weight": 1.0, "Coat Roughness": 0.02}))
+    st = np.empty(len(bandana.data.loops) * 2, np.float32)
+    bandana.data.uv_layers.active.data.foreach_get("uv", st)
+    vi = np.empty(len(bandana.data.loops), np.int32)
+    bandana.data.loops.foreach_get("vertex_index", vi)
+    uv = np.zeros((len(bandana.data.vertices), 2))
+    uv[vi] = st.reshape(-1, 2)
+    lo, hi = uv.min(0), uv.max(0)
+    bandana.data.uv_layers.active.data.foreach_set("uv", ((st.reshape(-1, 2) - lo) / (hi - lo)).astype(np.float32).ravel())
+    k = (np.arange(1024) + 0.5) / 1024
+    gx, gy = np.meshgrid(k, k)
+    texel = plaid(np.stack([gx.ravel(), gy.ravel()], -1) * (hi - lo) + lo)
+    flannel = principled("flannel", (0.2, 0.05, 0.05), 0.9, **{"Sheen Weight": 0.4})
+    tex = flannel.node_tree.nodes.new("ShaderNodeTexImage")
+    tex.image = image("plaid", 1024, np.concatenate([texel, np.ones((len(texel), 1))], 1))
+    flannel.node_tree.links.new(tex.outputs["Color"], flannel.node_tree.nodes["Principled BSDF"].inputs["Base Color"])
+    bandana.data.materials.append(flannel)
+
+    children, pts = 22, 12
+    phase = rng.uniform(0, 2 * np.pi, len(L["root"]))
+    st = G.expand_strands(L["guides"], L["normal"], L["radius"], L["length"], L["curl"], L["wave"], phase, children, pts, rng)
+    count = st.shape[0] * children
+    curves = bpy.data.hair_curves.new("coat")
+    curves.add_curves([pts] * count)
+    curves.attributes["position"].data.foreach_set("vector", to_blender(st.reshape(-1, 3)).astype(np.float32).ravel())
+    rad = curves.attributes.get("radius") or curves.attributes.new("radius", "FLOAT", "POINT")
+    taper = np.tile(0.00016 * (1 - 0.75 * np.linspace(0, 1, pts) ** 2), count)
+    rad.data.foreach_set("value", taper.astype(np.float32))
+    col = np.repeat(L["color"], children, 0) * rng.uniform(0.72, 1.25, (count, 1))
+    at = curves.attributes.new("tint", "FLOAT_COLOR", "CURVE")
+    at.data.foreach_set("color", np.concatenate([col, np.ones((count, 1))], 1).astype(np.float32).ravel())
+    ob = bpy.data.objects.new("coat", curves)
+    sc.collection.objects.link(ob)
+    m = bpy.data.materials.new("hair")
+    nt = m.node_tree
+    nt.nodes.clear()
+    hair = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
+    hair.parametrization = "COLOR"
+    hair.inputs["Roughness"].default_value = 0.34
+    hair.inputs["Radial Roughness"].default_value = 0.5
+    attr = nt.nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "tint"
+    nt.links.new(attr.outputs["Color"], hair.inputs["Color"])
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    nt.links.new(hair.outputs[0], out.inputs[0])
+    curves.materials.append(m)
+    log("cycles hair", count, "strands")
+
+    w = bpy.data.worlds.new("sky")
+    sc.world = w
+    w.node_tree.nodes["Background"].inputs[0].default_value = (0.50, 0.56, 0.66, 1)
+    w.node_tree.nodes["Background"].inputs[1].default_value = 0.55
+    bpy.ops.mesh.primitive_plane_add(size=12)
+    bpy.context.object.data.materials.append(principled("slate", (0.05, 0.052, 0.055), 0.35))
+    for kind, loc, energy, size, color in (("AREA", (-1.3, -2.2, 1.9), 62, 1.4, (1, 0.97, 0.93)), ("AREA", (1.5, 1.9, 1.3), 90, 0.5, (1.0, 0.74, 0.46))):
+        data = bpy.data.lights.new("l", kind)
+        data.energy, data.size, data.color = energy, size, color
+        lo = bpy.data.objects.new("l", data)
+        lo.location = loc
+        lo.rotation_euler = (Vector(loc) - Vector((0, -0.1, 0.4))).to_track_quat("Z", "Y").to_euler()
+        sc.collection.objects.link(lo)
+
+
+def shoot(path, az, el, dist, target, size, lens=58, samples=72):
+    sc = bpy.context.scene
+    cam = sc.camera or bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    if not sc.camera:
+        sc.collection.objects.link(cam)
+        sc.camera = cam
+    t = Vector(to_blender(np.array(target)))
+    d = Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
+    cam.location = t + d * dist
+    cam.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
+    cam.data.lens = lens
+    sc.render.resolution_x, sc.render.resolution_y = size
+    sc.cycles.samples, sc.cycles.use_denoising = samples, True
+    sc.render.image_settings.file_format = "PNG"
+    sc.view_settings.view_transform = "AgX"
+    sc.view_settings.look = "AgX - Medium High Contrast"
+    sc.view_settings.exposure = 0.75
+    sc.render.filepath = str(path)
+    bpy.ops.render.render(write_still=True)
+    log("rendered", path.name)
+
+
+def main():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    prefs.compute_device_type = "METAL"
+    prefs.get_devices()
+    for d in prefs.devices:
+        d.use = d.type == "METAL"
+    sc.cycles.device = "GPU"
+
+    grid = S.sample_grid()
+    field = S.Field(grid)
+    log("volume", grid.shape)
+    body, nose = sculpt_body(grid), sculpt_nose()
+    bandana = sew_bandana(field)
+    eyes, lids = [], []
+    for side, iris in ((-1, G.srgb(126, 72, 38)), (1, G.srgb(150, 142, 104))):
+        c, f = S.EYE * np.array([side, 1, 1]), S.EYE_FWD * np.array([side, 1, 1])
+        v, t, uv = sphere_patch(c, S.EYE_R, f, 0.0, 1.9, 48, 30)
+        eyes.append((add_mesh("eye", v, t, uv), iris))
+        v, t, uv = sphere_patch(c, S.EYE_R + 0.0012, np.array([0.0, 1.0, 0.0]), 0.0, 1.72, 36, 12)
+        lids.append(add_mesh("lid", v, t, uv))
+        lids[-1].hide_render = True
+
+    root, normal, gap = scatter_roots(body)
+    log(len(root), "locks")
+    cloth = positions(bandana)
+    used = np.zeros(len(cloth), bool)
+    used[[i for p in bandana.data.polygons for i in p.vertices]] = True
+    kd = KDTree(int(used.sum()))
+    for i, q in enumerate(cloth[used]):
+        kd.insert(q, i)
+    kd.balance()
+
+    def under_cloth(p):
+        return G.smoothstep(0.0265, 0.0400, np.array([kd.find(q)[2] for q in p]))
+
+    r = G.rig(root)
+    guides, length, curl, wave = G.grow_locks(root, normal, r, field, rng, under_cloth)
+    inner = r["is_ear"] & (normal[:, 0] * np.sign(root[:, 0]) < -0.3)
+    L = dict(
+        root=root, normal=normal, guides=guides, length=length, curl=curl, wave=wave, radius=gap * 0.66,
+        color=np.clip(G.coat_color(root + rng.normal(0, 0.0012, root.shape)) * rng.uniform(0.86, 1.14, (len(root), 1)) * np.where(inner, 0.35, 1.0)[:, None], 0, 1),
+        ao=sky_exposure(body, root, normal),
+    )
+    log("groomed")
+
+    if "bake" in ARGS:
+        parts = [mesh_arrays(o) for o in (body, nose, bandana, eyes[0][0], eyes[1][0], lids[0], lids[1])]
+        parts[0][2][:, 1] = 1 - parts[0][2][:, 1]
+        pack_mesh(parts)
+        pack_locks(L)
+        for o in (nose, bandana, *lids, *(e for e, _ in eyes)):
+            o.hide_render = True
+        pos = to_app(bake(body, "EMIT", TEX, 1, "Position")[:, :3].astype(float))
+        nrm = to_app(bake(body, "EMIT", TEX, 1, "Normal")[:, :3].astype(float))
+        ao = bake(body, "AO", TEX, 48)[:, 0]
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-6)
+        live = np.abs(pos).sum(-1) > 1e-6
+        rgb, flow = np.zeros((len(pos), 3)), np.zeros((len(pos), 3))
+        idx = np.flatnonzero(live)
+        for part in np.array_split(idx, max(1, len(idx) // 120000)):
+            rr = G.rig(pos[part])
+            rgb[part] = encode_srgb(G.coat_color(pos[part], rr))
+            comb, _ = G.groom_params(pos[part], nrm[part], rr)
+            flow[part] = np.concatenate([octa(comb), ao[part][:, None]], 1)
+        save_webp("coat.webp", flood(rgb, live), 86)
+        save_webp("flow_ao.webp", flood(flow, live), 84)
+        for o in (nose, bandana, *(e for e, _ in eyes)):
+            o.hide_render = False
+
+    if "ref" in ARGS or "face" in ARGS:
+        reference_scene(body, nose, eyes, bandana, L)
+        if "ref" in ARGS:
+            shoot(SCRATCH / "blender_ref.png", 0.62, 0.10, 2.15, (0.0, 0.43, 0.02), (1280, 1000), samples=64)
+        if "face" in ARGS:
+            shoot(SCRATCH / "blender_face.png", 0.14, 0.16, 1.05, (0.0, 0.640, 0.36), (700, 700), samples=32)
+            shoot(SCRATCH / "blender_side.png", 1.50, 0.08, 2.15, (0.0, 0.43, 0.00), (600, 600), samples=20)
+    log("done")
+
+
+main()
