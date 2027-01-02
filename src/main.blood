@@ -23,6 +23,7 @@ priv const HELP:str = """
                        [--trials 2..64] [--max-seconds 5..300] [--out dist] [--coarse-grid pixels] [--emit tally,pulse]
     Each completed search captures its saved winner with Pulse (requires node, pulse and Chrome WebGPU).
     relic watch [--target light|sim|material] [--budget bytes] [--coarse-grid pixels] [--out dist]
+    relic teacher <list|bake|pack|inspect|verify|dispatch> [options]
     relic verify [--out dist | --all]
     Run relic init in an empty directory, then relic bake and relic verify.
     Budget is 1024..8192 bytes. Grid spacing is 1..32 pixels.
@@ -104,18 +105,38 @@ priv fn verify_rooms(root:str,dir:str) needs { std.sys.Fs,std.sys.Stdio,std.sys.
 @derive(std.Json)
 priv struct Header { target:str }
 
+priv fn teacher(root:str,args:Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let proc = std.sys.command("node")
+    proc.args = ["$root/teacher.mjs"]
+    let i:u64 = 1
+    while i < args.len() {
+        proc.args.push(args[i].clone())
+        i += 1
+    }
+    proc.stdout = .Inherit
+    proc.stderr = .Inherit
+    proc.timeout_ns = 3600000000000
+    let _ = std.sys.Process.run(proc) catch {
+        std.sys.Nonzero { .. } => return 1
+        _ => ?
+    }
+    0
+}
+
 priv fn run() -> u8 needs { Mac,std.sys.Host,vgpu_metal.Metal,relic.Blas }
     fails { relic.GpuError, std.sys.IoError, std.Malformed, std.json.Bad, std.sys.Nonzero, NotFound }
 {
     let a = std.os.args()
-    if a.is_empty() || a.contains("--help") || a.contains("-h") { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
+    if a.is_empty() { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
     let cmd = a[0]
     let root = home()?
+    if cmd == "teacher" { return teacher(root,a)? }
+    if a.contains("--help") || a.contains("-h") { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
     if cmd == "init" {
         if a.len() != 1 { return usage("init takes no options. Run it in the new project directory") }
         return init(root)?
     }
-    if cmd != "bake" && cmd != "verify" && cmd != "watch" && cmd != "autoresearch" { return usage("Choose init, bake, autoresearch, watch or verify") }
+    if cmd != "bake" && cmd != "verify" && cmd != "watch" && cmd != "autoresearch" { return usage("Choose init, bake, autoresearch, teacher, watch or verify") }
     std.sys.Fs.make_dir_all(".scratch")?
     if cmd == "watch" { return execute(a,root)? }
     // Native and browser replay exchange target-named files even for different --out paths.

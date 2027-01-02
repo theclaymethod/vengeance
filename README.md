@@ -26,6 +26,22 @@ Run `relic autoresearch --target light --budget 1024 --trials 2 --max-seconds 5 
 
 To try an editable material from this checkout, run `node teachers/edit-fit.mjs --out dist/clay-01`. Then run `node teachers/edit-fit.mjs --from dist/clay-01/teacher.wgsl --set wetness=0.96 --out dist/clay-02`. Each revision saves the source, fitted scattering and analytic highlights. Run `./relic verify --out dist/clay-02` in the original checkout to compare the exported Metal and WebGPU shaders. Search scores use validation views. The independent result is in `certificate.json`.
 
+## Offline teachers (`rsp-v1`) & neural techniques
+
+Use `relic teacher` to probe host adapters, bake or pack offline truth into immutable `rsp-v1` sample packs, verify pack invariants, or emit a Smarty dispatch manifest:
+
+```sh
+relic teacher list [--json]
+relic teacher bake <spec.json> --out <pack_dir>
+relic teacher pack <native_artifact> --adapter <name> --out <pack_dir>
+relic teacher inspect <pack_dir> [--json]
+relic teacher verify <pack_dir>
+relic teacher dispatch <spec.json> --host smarty
+```
+
+- [Offline Teachers & `rsp-v1` Reference](docs/teachers.md) — `relic teacher` CLI, `rsp-v1` pack specification, offline teacher catalog (WGSL, Physika, Bloodshot, Cycles, Warp/Taichi/Genesis, MatDuet), Smarty dispatch, and curated WebGPU visual references.
+- [Neural Lighting & Simulation Techniques](docs/techniques.md) — The six `840–4,920 B` INT8 residual techniques (hybrid BRDF, shared-trunk FiLM GI, iterative-solver surrogate, refractive caustics, band-limited glints/POM, and subspace secondary motion), plus the 5-rung ablation gate and `rsp-v1` training handshake.
+
 ## Explore the WebGPU examples
 
 Serve this checkout with `python3 -m http.server 17907 --bind 127.0.0.1` and open [the homepage](http://127.0.0.1:17907/) in a WebGPU browser to play the live demos and walk the gallery. Add `?bundle=./dist/relic.json` to view a baked field instead. See the full [examples directory](examples/README.md) (backed by [`examples/catalog.json`](examples/catalog.json)).
