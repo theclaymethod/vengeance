@@ -56,7 +56,7 @@
   }
   button {
     min-height: 44px;
-    padding: 0 18px;
+    padding: 0 16px;
     border: 0;
     border-radius: 22px;
     background: transparent;
@@ -71,21 +71,27 @@
     background: rgba(235, 144, 68, 0.24);
     color: #ffe3c4;
   }
+  button#quake[aria-pressed="true"] {
+    background: rgba(242, 164, 78, 0.34);
+    color: #fff0d8;
+  }
   @media (hover: hover) {
     button:hover { background: rgba(255, 232, 210, 0.14); }
     button#step:hover { background: rgba(235, 144, 68, 0.36); }
+    button#quake[aria-pressed="true"]:hover { background: rgba(242, 164, 78, 0.46); }
   }
   button:active { transform: scale(0.96); }
   button:focus-visible { outline: 2px solid #ffcf8a; outline-offset: 2px; }
   @media (max-width: 380px) {
-    button { padding: 0 13px; font-size: 13px; }
+    button { padding: 0 12px; font-size: 13px; }
   }
 </style>
-<canvas aria-label="Sahara sand dune at golden hour. Click the ridge to trigger a footstep avalanche, drag to orbit, scroll to zoom."></canvas>
+<canvas aria-label="Sahara sand dune and Chladni seismic desert at golden hour. Click to trigger a footstep avalanche, use Quake and Harmonic to sculpt resonant dunes, drag to orbit, scroll to zoom."></canvas>
 <output>Loading dune…</output>
 <nav hidden>
   <button id="step" type="button">Step</button>
-  <button id="pause" type="button" aria-pressed="false">Pause</button>
+  <button id="quake" type="button" aria-pressed="false">Quake</button>
+  <button id="harmonic" type="button">Harmonic</button>
   <button id="reset" type="button">Reset</button>
 </nav>
 <script type="module" src="../../web/nav.js"></script>

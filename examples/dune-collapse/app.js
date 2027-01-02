@@ -3,28 +3,40 @@ import { openCanvas } from '../../web/gpu.js';
 const canvas = document.querySelector('canvas');
 const outputEl = document.querySelector('output');
 const stepBtn = document.querySelector('#step');
-const pauseBtn = document.querySelector('#pause');
+const quakeBtn = document.querySelector('#quake');
+const harmonicBtn = document.querySelector('#harmonic');
 const resetBtn = document.querySelector('#reset');
 
 const params = new URLSearchParams(location.search);
 const fixed = params.has('fixed');
 
-// Dune world extents (meters): X in [-28, +28], Z in [-28, +28]
+// Desert world extents (meters): active Chladni basin [-28, +28]^2, apron flares to [-140, +140]^2
 const HALF_X = 28.0;
 const HALF_Z = 28.0;
 const FIELD_RES = 160;
+const CHLADNI_RES = 256;
 const MESH_RES = 256;
+const GRAIN_COUNT = 49152;
 const SPRAY_COUNT = 2400;
 const MSAA_SAMPLES = 4;
 
+// Iconic 2D Chladni plate standing-wave eigenmodes
+const HARMONICS = [
+  { m: 2, n: 3, sign: 1 },
+  { m: 3, n: 5, sign: -1 },
+  { m: 4, n: 7, sign: 1 },
+  { m: 5, n: 8, sign: -1 },
+];
+
 // Perpetual living cycle (seconds):
-//   0.0 - 1.5s : pristine razor ridge + windward sand drift
-//   1.5 - 9.3s : footstep indent -> Drucker-Prager slip-face avalanche cascade
-//   9.3 - 12.0s: wind-healed ripples
-const CYCLE_LEN = 12.0;
-const AUTO_STEP_START = 1.5;
-const AVALANCHE_DUR = 7.8;
-const HEAL_DUR = 2.7;
+//   0.0 -  6.5s : Act 1 — Close-up golden dune collapse + 20k individual sand grains
+//   6.5 - 10.0s : Act 2 — Smooth fly-up / zoom-out + seismic earthquake shockwave
+//  10.0 - 16.5s : Act 3a — Aerial Chladni Plate resonant dunes (mode 2,3)
+//  16.5 - 23.0s : Act 3b — Live harmonic shift (mode 3,5) reforming dunes
+//  23.0 - 26.0s : Smooth descent back to close-up hero ridge
+const CYCLE_LEN = 26.0;
+const AVALANCHE_DUR = 5.4;
+const HEAL_DUR = 1.6;
 
 let stopped = false;
 
@@ -35,7 +47,25 @@ function fail(error) {
   console.error(error);
 }
 
-// Analytic ridge helper (matches scene.wgsl exactly for click raycasting)
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function smoothstep(e0, e1, x) {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function smootherstep(e0, e1, x) {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+function mix(a, b, t) {
+  return a + (b - a) * t;
+}
+
+// Analytic ridge helper (matches scene.wgsl for click raycasting)
 function ridgeX(z) {
   return -0.22 * z + 1.45 * Math.sin(0.19 * z + 0.15) + 0.35 * Math.sin(0.41 * z - 0.5);
 }
@@ -59,13 +89,12 @@ function baseDuneHeight(x, z) {
   const lee = 0.662 * sp - (0.0155 * sp * sp) / (1 + 0.065 * sp);
   const wind = 0.265 * sn + (0.011 * sn * sn) / (1 + 0.045 * sn);
   const ad = Math.abs(d);
-  const t = Math.max(0, Math.min(1, (ad - 2) / 8));
-  const sm = t * t * (3 - 2 * t);
+  const sm = smoothstep(2, 10, ad);
   const wave = 0.14 * Math.sin(x * 0.27 + z * 0.19) * sm;
   return Math.max(h0 - lee - wind + wave, -2.5);
 }
 
-// Column-major 4x4 perspective * lookAt matrix
+// Column-major 4x4 perspective * lookAt matrix for WebGPU clip space (z in [0, w])
 function mat4ViewProj(eye, target, up, fovY, aspect, near, far) {
   const fx = target[0] - eye[0], fy = target[1] - eye[1], fz = target[2] - eye[2];
   const fl = Math.hypot(fx, fy, fz) || 1;
@@ -85,7 +114,6 @@ function mat4ViewProj(eye, target, up, fovY, aspect, near, far) {
   const f = 1 / Math.tan(fovY * 0.5);
   const fn = far / (far - near);
 
-  // Camera-space translation (vz = dot(fwd, p - eye) > 0 in front of camera)
   const tx = -(right[0] * eye[0] + right[1] * eye[1] + right[2] * eye[2]);
   const ty = -(camUp[0] * eye[0] + camUp[1] * eye[1] + camUp[2] * eye[2]);
   const tz = -(fwd[0] * eye[0] + fwd[1] * eye[1] + fwd[2] * eye[2]);
@@ -93,7 +121,6 @@ function mat4ViewProj(eye, target, up, fovY, aspect, near, far) {
   const a = f / aspect;
   const d = -near * fn;
 
-  // Column-major mat4x4f for WebGPU clip space (z in [0, w], w = +vz)
   const m = new Float32Array([
     right[0] * a, camUp[0] * f, fwd[0] * fn, fwd[0],
     right[1] * a, camUp[1] * f, fwd[1] * fn, fwd[1],
@@ -150,7 +177,6 @@ async function loadNeuralWeights() {
     throw Error(`Unexpected dune.int8.bin size: ${raw.byteLength} B`);
   }
 
-  // Unpack exact 2,400 INT8 weights into 600 vec4f floats using per-tensor scales
   const unpacked = new Float32Array(2400);
   let offset = 0;
   for (let k = 0; k < meta.counts.length; k++) {
@@ -175,7 +201,7 @@ async function start() {
     loadNeuralWeights(),
   ]);
 
-  const module = device.createShaderModule({ code: assets.code, label: 'dune-collapse' });
+  const module = device.createShaderModule({ code: assets.code, label: 'dune-chladni' });
   const info = await module.getCompilationInfo();
   const errs = info.messages.filter(m => m.type === 'error');
   if (errs.length) {
@@ -189,10 +215,16 @@ async function start() {
   });
   device.queue.writeBuffer(weightBuf, 0, assets.unpacked);
 
-  // Uniform Params buffer: 5*vec4 (80) + mat4 (64) + 3*vec4 (48) + vec4 (16) = 208 bytes
+  // Uniform Params buffer: 60 floats = 240 bytes
   const uniformBuf = device.createBuffer({
-    size: 208,
+    size: 240,
     usage: U.UNIFORM | U.COPY_DST,
+  });
+
+  // 49,152 individual GPU sand grains (32 bytes each = 1.57 MB)
+  const grainBuf = device.createBuffer({
+    size: GRAIN_COUNT * 32,
+    usage: U.STORAGE,
   });
 
   const { verts, indices } = buildGridMesh(MESH_RES);
@@ -207,6 +239,15 @@ async function start() {
     usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
   });
   const fieldView = fieldTex.createView();
+
+  // Ping-pong 256x256 Chladni sand heightfield textures
+  const chladniTex = [0, 1].map(() => device.createTexture({
+    size: [CHLADNI_RES, CHLADNI_RES],
+    format: 'rgba16float',
+    usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+  }));
+  const chladniView = chladniTex.map(t => t.createView());
+
   const fieldSampler = device.createSampler({
     magFilter: 'linear',
     minFilter: 'linear',
@@ -214,10 +255,31 @@ async function start() {
     addressModeV: 'clamp-to-edge',
   });
 
-  const [computePipe, skyPipe, dunePipe, sprayPipe] = await Promise.all([
+  const alphaBlend = {
+    color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+  };
+
+  const [
+    fieldPipe,
+    chladniPipe,
+    grainsCompPipe,
+    skyPipe,
+    dunePipe,
+    grainsRenderPipe,
+    sprayPipe,
+  ] = await Promise.all([
     device.createComputePipelineAsync({
       layout: 'auto',
       compute: { module, entryPoint: 'update_field' },
+    }),
+    device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: { module, entryPoint: 'step_chladni' },
+    }),
+    device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: { module, entryPoint: 'step_grains' },
     }),
     device.createRenderPipelineAsync({
       layout: 'auto',
@@ -243,17 +305,23 @@ async function start() {
     }),
     device.createRenderPipelineAsync({
       layout: 'auto',
+      vertex: { module, entryPoint: 'grains_vs' },
+      fragment: {
+        module,
+        entryPoint: 'grains_fs',
+        targets: [{ format, blend: alphaBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+      multisample: { count: MSAA_SAMPLES },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      layout: 'auto',
       vertex: { module, entryPoint: 'spray_vs' },
       fragment: {
         module,
         entryPoint: 'spray_fs',
-        targets: [{
-          format,
-          blend: {
-            color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-          },
-        }],
+        targets: [{ format, blend: alphaBlend }],
       },
       primitive: { topology: 'triangle-list' },
       multisample: { count: MSAA_SAMPLES },
@@ -261,8 +329,8 @@ async function start() {
     }),
   ]);
 
-  const computeBG = device.createBindGroup({
-    layout: computePipe.getBindGroupLayout(0),
+  const fieldBG = device.createBindGroup({
+    layout: fieldPipe.getBindGroupLayout(0),
     entries: [
       { binding: 0, resource: { buffer: weightBuf } },
       { binding: 1, resource: { buffer: uniformBuf } },
@@ -275,69 +343,135 @@ async function start() {
     entries: [{ binding: 1, resource: { buffer: uniformBuf } }],
   });
 
-  const duneBG = device.createBindGroup({
+  // Pre-build ping-pong bind groups for readIdx = 0 and readIdx = 1 (zero per-frame allocations)
+  const chladniBG = [0, 1].map(r => device.createBindGroup({
+    layout: chladniPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 1, resource: { buffer: uniformBuf } },
+      { binding: 5, resource: chladniView[r] },
+      { binding: 6, resource: chladniView[1 - r] },
+    ],
+  }));
+
+  const grainsCompBG = [0, 1].map(r => device.createBindGroup({
+    layout: grainsCompPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 1, resource: { buffer: uniformBuf } },
+      { binding: 3, resource: fieldView },
+      { binding: 4, resource: fieldSampler },
+      { binding: 5, resource: chladniView[r] },
+      { binding: 7, resource: { buffer: grainBuf } },
+    ],
+  }));
+
+  const duneBG = [0, 1].map(r => device.createBindGroup({
     layout: dunePipe.getBindGroupLayout(0),
     entries: [
       { binding: 1, resource: { buffer: uniformBuf } },
       { binding: 3, resource: fieldView },
       { binding: 4, resource: fieldSampler },
+      { binding: 5, resource: chladniView[r] },
     ],
-  });
+  }));
 
-  const sprayBG = device.createBindGroup({
+  const grainsRenderBG = [0, 1].map(r => device.createBindGroup({
+    layout: grainsRenderPipe.getBindGroupLayout(0),
+    entries: [
+      { binding: 1, resource: { buffer: uniformBuf } },
+      { binding: 3, resource: fieldView },
+      { binding: 4, resource: fieldSampler },
+      { binding: 5, resource: chladniView[r] },
+      { binding: 8, resource: { buffer: grainBuf } },
+    ],
+  }));
+
+  const sprayBG = [0, 1].map(r => device.createBindGroup({
     layout: sprayPipe.getBindGroupLayout(0),
     entries: [
       { binding: 1, resource: { buffer: uniformBuf } },
       { binding: 3, resource: fieldView },
       { binding: 4, resource: fieldSampler },
+      { binding: 5, resource: chladniView[r] },
     ],
-  });
+  }));
 
-  // Camera & interactive avalanche state:
-  // Iconic Sossusvlei 50/50 split-light hero framing:
-  // sunlit windward POM ripples on left, sweeping S-curve razor crest through center,
-  // deep indigo-violet shadowed slip face + unobstructed footstep avalanche on right,
-  // deep cobalt-to-apricot golden-hour Sahara sky above.
-  const defaultCam = { yaw: 0.06, pitch: 0.21, dist: 14.2 };
-  let cam = { ...defaultCam };
-  let targetCam = { ...defaultCam };
-  let paused = false;
+  // Camera presets
+  const closeCam = { yaw: 0.06, pitch: 0.21, dist: 14.0, focus: [0.6, 5.2, 0.2] };
+  const aerialCam = { yaw: 0.36, pitch: 1.12, dist: 62.0, focus: [0.0, 0.0, 0.0] };
+
+  let cam = { yaw: closeCam.yaw, pitch: closeCam.pitch, dist: closeCam.dist, focus: [...closeCam.focus] };
+  let userOffset = { yaw: 0, pitch: 0, distScale: 1.0 };
+
+  // Interactive & Choreography State
   let simTime = 0;
+  let lastSimTime = -1;
   let lastWall = performance.now();
   let lastVP = null;
+  let readIdx = 0;
+  let simInitialized = false;
 
-  // User-triggered footsteps: { z, t0, strength }
+  // manualMode: 'auto' | 'closeup' | 'quake'
+  let manualMode = 'auto';
+  let manualQuakeStart = -100;
+  let harmonicIdx = 0;
+  let modeShockTime = -100;
+  let prevAutoHarmonic = 0;
+
   const manualSteps = [];
   let stepCycleIndex = 0;
   const presetZ = [3.6, 0.8, 5.8, -1.8];
 
-  function triggerStep(zCenter, strength = 0.94) {
-    const zClamped = Math.max(-10.5, Math.min(10.5, zCenter));
+  function updateQuakeButton(active) {
+    quakeBtn?.setAttribute('aria-pressed', String(active));
+  }
+
+  function triggerStep(zCenter, strength = 0.95) {
+    const zClamped = clamp(zCenter, -10.5, 10.5);
     manualSteps.unshift({ z: zClamped, t0: simTime, strength });
     if (manualSteps.length > 3) manualSteps.pop();
   }
 
   stepBtn?.addEventListener('click', () => {
+    manualMode = 'closeup';
+    updateQuakeButton(false);
     const z = presetZ[stepCycleIndex++ % presetZ.length];
-    triggerStep(z, 0.95);
-    if (paused) {
-      paused = false;
-      pauseBtn.textContent = 'Pause';
-      pauseBtn.setAttribute('aria-pressed', 'false');
+    triggerStep(z, 0.96);
+  });
+
+  quakeBtn?.addEventListener('click', () => {
+    if (manualMode === 'quake') {
+      manualMode = 'closeup';
+      updateQuakeButton(false);
+    } else {
+      manualMode = 'quake';
+      manualQuakeStart = simTime;
+      modeShockTime = simTime;
+      updateQuakeButton(true);
     }
   });
 
-  pauseBtn?.addEventListener('click', () => {
-    paused = !paused;
-    pauseBtn.textContent = paused ? 'Play' : 'Pause';
-    pauseBtn.setAttribute('aria-pressed', String(paused));
+  harmonicBtn?.addEventListener('click', () => {
+    harmonicIdx = (harmonicIdx + 1) % HARMONICS.length;
+    modeShockTime = simTime;
+    if (manualMode !== 'quake') {
+      manualMode = 'quake';
+      manualQuakeStart = simTime;
+      updateQuakeButton(true);
+    }
   });
 
   resetBtn?.addEventListener('click', () => {
-    targetCam = { ...defaultCam };
+    manualMode = 'auto';
+    harmonicIdx = 0;
+    userOffset = { yaw: 0, pitch: 0, distScale: 1.0 };
+    manualSteps.length = 0;
+    simTime = 0;
+    lastSimTime = -1;
+    simInitialized = false;
+    updateQuakeButton(false);
   });
 
-  // Pointer orbit + click-to-step on the dune ridge
+  // Pointer orbit + click-to-step on close-up dune ridge
   let dragging = false;
   let moved = false;
   let downX = 0, downY = 0;
@@ -358,15 +492,14 @@ async function start() {
     lastX = e.clientX;
     lastY = e.clientY;
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) moved = true;
-    targetCam.yaw = Math.max(-0.45, Math.min(1.25, targetCam.yaw - dx * 0.0045));
-    targetCam.pitch = Math.max(0.10, Math.min(0.68, targetCam.pitch + dy * 0.0038));
+    userOffset.yaw -= dx * 0.0048;
+    userOffset.pitch = clamp(userOffset.pitch + dy * 0.0040, -0.55, 0.85);
   });
 
   canvas.addEventListener('pointerup', e => {
     if (!dragging) return;
     dragging = false;
-    if (!moved && lastVP) {
-      // Raycast click onto dune heightfield to place a footstep on the ridge!
+    if (!moved && lastVP && manualMode !== 'quake') {
       const rect = canvas.getBoundingClientRect();
       const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       const ndcY = 1 - ((e.clientY - rect.top) / rect.height) * 2;
@@ -378,10 +511,10 @@ async function start() {
       const dir = [rx / rl, ry / rl, rz / rl];
 
       let hitZ = null;
-      for (let t = 1.0; t < 42.0; t += 0.25) {
-        const px = eye[0] + dir[0] * t;
-        const py = eye[1] + dir[1] * t;
-        const pz = eye[2] + dir[2] * t;
+      for (let dist = 1.0; dist < 44.0; dist += 0.25) {
+        const px = eye[0] + dir[0] * dist;
+        const py = eye[1] + dir[1] * dist;
+        const pz = eye[2] + dir[2] * dist;
         if (Math.abs(px) <= HALF_X && Math.abs(pz) <= HALF_Z) {
           if (py <= baseDuneHeight(px, pz) + 0.15) {
             hitZ = pz;
@@ -389,13 +522,13 @@ async function start() {
           }
         }
       }
-      triggerStep(hitZ !== null ? hitZ : -0.6, 0.96);
+      triggerStep(hitZ !== null ? hitZ : 2.0, 0.96);
     }
   });
 
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    targetCam.dist = Math.max(8.5, Math.min(23.0, targetCam.dist * Math.exp(e.deltaY * 0.0012)));
+    userOffset.distScale = clamp(userOffset.distScale * Math.exp(e.deltaY * 0.0012), 0.55, 1.85);
   }, { passive: false });
 
   // Render target resources
@@ -432,6 +565,102 @@ async function start() {
     return { w, h, dpr: scale };
   }
 
+  // Evaluate choreography state at time t (handles both ?fixed 0..5.0s cinema and 26s living loop)
+  function evalChoreography(t) {
+    let fly = 0;
+    let quakeAmp = 0;
+    let shockRadius = -10;
+    let shockAmp = 0;
+    let modeShock = 0;
+    let tremor = 0;
+    let hIdx = harmonicIdx;
+    let orbitYaw = 0;
+
+    if (fixed) {
+      // Deterministic 5.0s cinema arc:
+      // 0.00 - 1.45s: Close-up individual sand grains & avalanche collapse
+      // 1.45 - 3.05s: Smooth fly-up + seismic earthquake shockwave
+      // 3.05 - 5.00s: High aerial god's-eye view of crisp golden Chladni resonant dunes
+      fly = smootherstep(1.45, 3.05, t);
+      quakeAmp = smoothstep(1.40, 2.35, t);
+      if (t >= 1.40 && t <= 3.10) {
+        const qt = (t - 1.40) / 1.70;
+        shockRadius = qt * 34.0;
+        shockAmp = Math.sin(qt * Math.PI);
+        tremor = Math.sin(qt * Math.PI) * 0.22;
+      }
+      if (manualMode === 'closeup') {
+        fly = 0;
+        quakeAmp = 0;
+        shockAmp = 0;
+        tremor = 0;
+      } else if (manualMode === 'quake') {
+        fly = 1;
+        quakeAmp = 1;
+      }
+      orbitYaw = smootherstep(3.0, 5.0, t) * 0.24;
+      hIdx = harmonicIdx;
+    } else if (manualMode === 'closeup') {
+      fly = 0;
+      quakeAmp = 0;
+      hIdx = harmonicIdx;
+    } else if (manualMode === 'quake') {
+      const qAge = Math.max(0, t - manualQuakeStart);
+      fly = smootherstep(0.0, 1.9, qAge);
+      quakeAmp = smoothstep(0.0, 0.9, qAge);
+      if (qAge < 2.2) {
+        const qt = qAge / 2.2;
+        shockRadius = qt * 36.0;
+        shockAmp = Math.sin(qt * Math.PI);
+        tremor = Math.sin(qt * Math.PI) * 0.22;
+      }
+      const mAge = Math.max(0, t - modeShockTime);
+      if (mAge < 1.3) {
+        modeShock = (1.0 - mAge / 1.3);
+        tremor = Math.max(tremor, modeShock * 0.16);
+      }
+      orbitYaw = t * 0.08;
+      hIdx = harmonicIdx;
+    } else {
+      // Perpetual living loop (26s)
+      const cyc = ((t % CYCLE_LEN) + CYCLE_LEN) % CYCLE_LEN;
+      const flyUp = smootherstep(6.5, 10.0, cyc);
+      const flyDown = 1.0 - smootherstep(23.2, 25.8, cyc);
+      fly = flyUp * flyDown;
+
+      const qUp = smoothstep(6.4, 8.2, cyc);
+      const qDown = 1.0 - smoothstep(23.0, 24.4, cyc);
+      quakeAmp = qUp * qDown;
+
+      if (cyc >= 6.4 && cyc <= 9.6) {
+        const qt = (cyc - 6.4) / 3.2;
+        shockRadius = qt * 36.0;
+        shockAmp = Math.sin(qt * Math.PI);
+        tremor = Math.sin(qt * Math.PI) * 0.22;
+      }
+
+      // Live harmonic shift at cyc = 16.5s!
+      const autoH = cyc >= 16.5 && cyc < 23.8 ? 1 : 0;
+      if (autoH !== prevAutoHarmonic) {
+        prevAutoHarmonic = autoH;
+        modeShockTime = t;
+      }
+      if (cyc >= 16.5 && cyc <= 18.2) {
+        const mt = (cyc - 16.5) / 1.7;
+        modeShock = 1.0 - mt;
+        shockRadius = mt * 34.0;
+        shockAmp = Math.max(shockAmp, Math.sin(mt * Math.PI) * 0.85);
+        tremor = Math.max(tremor, (1.0 - mt) * 0.18);
+      }
+
+      orbitYaw = smoothstep(10.0, 23.0, cyc) * 0.55;
+      hIdx = (harmonicIdx + autoH) % HARMONICS.length;
+      updateQuakeButton(quakeAmp > 0.35);
+    }
+
+    return { fly, quakeAmp, shockRadius, shockAmp, modeShock, tremor, hIdx, orbitYaw };
+  }
+
   function computeActiveSteps(t) {
     const out = [
       [0, 0, 0, 0],
@@ -440,71 +669,43 @@ async function start() {
     ];
     let slot = 0;
 
-    // 1. Perpetual living cycle auto-footstep (always active unless user has 3 manual steps)
-    const cyc = ((t % CYCLE_LEN) + CYCLE_LEN) % CYCLE_LEN;
-    const age = cyc - AUTO_STEP_START;
-    if (age > 0) {
-      const tau = Math.min(age / AVALANCHE_DUR, 1.0);
-      const heal = age > AVALANCHE_DUR
-        ? Math.max(0, 1.0 - (age - AVALANCHE_DUR) / HEAL_DUR)
-        : 1.0;
-        const zAuto = 3.6;
-      out[slot++] = [zAuto, tau, 0.95, heal];
+    if (fixed) {
+      // Active dramatic avalanche right from the start of Act 1 in ?fixed mode!
+      const tau = clamp(0.18 + t * 0.42, 0.0, 1.0);
+      const heal = t > 2.2 ? Math.max(0, 1.0 - (t - 2.2) / 0.8) : 1.0;
+      out[slot++] = [3.6, tau, 0.96, heal];
+    } else {
+      const cyc = ((t % CYCLE_LEN) + CYCLE_LEN) % CYCLE_LEN;
+      const age = cyc - 0.8;
+      if (age > 0 && age < AVALANCHE_DUR + HEAL_DUR) {
+        const tau = Math.min(age / AVALANCHE_DUR, 1.0);
+        const heal = age > AVALANCHE_DUR ? Math.max(0, 1.0 - (age - AVALANCHE_DUR) / HEAL_DUR) : 1.0;
+        out[slot++] = [3.6, tau, 0.95, heal];
+      }
     }
 
-    // 2. Interactive manual footsteps
     for (let i = 0; i < manualSteps.length && slot < 3; i++) {
       const ms = manualSteps[i];
       const mAge = t - ms.t0;
       if (mAge >= 0 && mAge < AVALANCHE_DUR + HEAL_DUR) {
         const tau = Math.min(mAge / AVALANCHE_DUR, 1.0);
-        const heal = mAge > AVALANCHE_DUR
-          ? Math.max(0, 1.0 - (mAge - AVALANCHE_DUR) / HEAL_DUR)
-          : 1.0;
+        const heal = mAge > AVALANCHE_DUR ? Math.max(0, 1.0 - (mAge - AVALANCHE_DUR) / HEAL_DUR) : 1.0;
         out[slot++] = [ms.z, tau, ms.strength, heal];
       }
     }
     return out;
   }
 
-  const uData = new Float32Array(52); // 208 bytes
+  const uData = new Float32Array(60); // 240 bytes
 
-  function renderFrame(t) {
-    if (stopped) return;
-    const { w, h, dpr } = ensureSize();
-    const aspect = w / h;
-
-    // Smooth camera damping + subtle golden-hour breathing (disabled in ?fixed)
-    cam.yaw += (targetCam.yaw - cam.yaw) * 0.12;
-    cam.pitch += (targetCam.pitch - cam.pitch) * 0.12;
-    cam.dist += (targetCam.dist - cam.dist) * 0.12;
-
-    const driftYaw = fixed ? 0 : 0.045 * Math.sin(t * 0.22);
-    const driftPitch = fixed ? 0 : 0.015 * Math.sin(t * 0.17 + 0.8);
-
-    const yaw = cam.yaw + driftYaw;
-    const pitch = cam.pitch + driftPitch;
-    const focus = [0.6, 5.2, 0.2];
-    const eye = [
-      focus[0] + cam.dist * Math.sin(yaw) * Math.cos(pitch),
-      focus[1] + cam.dist * Math.sin(pitch),
-      focus[2] + cam.dist * Math.cos(yaw) * Math.cos(pitch),
-    ];
-
-    const fovY = 0.72; // ~41 deg cinematic telephoto-normal lens
-    const tanHalfY = Math.tan(fovY * 0.5);
-    const vp = mat4ViewProj(eye, focus, [0, 1, 0], fovY, aspect, 0.2, 160.0);
-    lastVP = { eye, right: vp.right, up: vp.up, fwd: vp.fwd, tanHalfY, aspect };
-
-    // Low golden-hour Sahara sun raking across the windward flank (-X) onto the knife-edge crest!
-    // Elevation ~ 11.8 deg -> razor-sharp shadow plunges down the +X slip face!
-    const sunRaw = [-0.94, 0.21, -0.26];
+  function writeUniforms(t, dtSim, w, h, dpr, choreo, vp, eye, tanHalfY, aspect, steps, resetFlag) {
+    // Low golden-hour Sahara sun raking across the dune & Chladni nodal ridges
+    const sunRaw = [-0.92, 0.23, -0.28];
     const sunLen = Math.hypot(sunRaw[0], sunRaw[1], sunRaw[2]);
     const sun = [sunRaw[0] / sunLen, sunRaw[1] / sunLen, sunRaw[2] / sunLen];
 
-    const steps = computeActiveSteps(t);
+    const hm = HARMONICS[choreo.hIdx];
 
-    // Pack Params uniform buffer
     uData.set([eye[0], eye[1], eye[2], t], 0);
     uData.set([vp.right[0], vp.right[1], vp.right[2], tanHalfY * aspect], 4);
     uData.set([vp.up[0], vp.up[1], vp.up[2], tanHalfY], 8);
@@ -514,20 +715,136 @@ async function start() {
     uData.set(steps[0], 36);
     uData.set(steps[1], 40);
     uData.set(steps[2], 44);
-    uData.set([HALF_X, HALF_Z, dpr, 1 / h], 48);
+    uData.set([HALF_X, HALF_Z, dpr, dtSim], 48);
+    uData.set([hm.m, hm.n, hm.sign, choreo.quakeAmp], 52);
+    uData.set([choreo.shockRadius, choreo.shockAmp, choreo.modeShock, resetFlag ? 1.0 : 0.0], 56);
 
     device.queue.writeBuffer(uniformBuf, 0, uData);
+  }
+
+  function encodeSimStep(enc, includeFieldUpdate, chladniSubsteps) {
+    if (includeFieldUpdate) {
+      const fpass = enc.beginComputePass();
+      fpass.setPipeline(fieldPipe);
+      fpass.setBindGroup(0, fieldBG);
+      fpass.dispatchWorkgroups(Math.ceil(FIELD_RES / 8), Math.ceil(FIELD_RES / 8), 1);
+      fpass.end();
+    }
+
+    for (let s = 0; s < chladniSubsteps; s++) {
+      const cpass = enc.beginComputePass();
+      cpass.setPipeline(chladniPipe);
+      cpass.setBindGroup(0, chladniBG[readIdx]);
+      cpass.dispatchWorkgroups(Math.ceil(CHLADNI_RES / 8), Math.ceil(CHLADNI_RES / 8), 1);
+      cpass.end();
+      readIdx = 1 - readIdx;
+    }
+
+    const gpass = enc.beginComputePass();
+    gpass.setPipeline(grainsCompPipe);
+    gpass.setBindGroup(0, grainsCompBG[readIdx]);
+    gpass.dispatchWorkgroups(Math.ceil(GRAIN_COUNT / 64), 1, 1);
+    gpass.end();
+  }
+
+  function computeCamera(t, choreo, snap) {
+    const goalYaw = mix(closeCam.yaw, aerialCam.yaw + choreo.orbitYaw, choreo.fly) + userOffset.yaw;
+    const goalPitch = clamp(
+      mix(closeCam.pitch, aerialCam.pitch, choreo.fly) + userOffset.pitch,
+      0.10,
+      1.42,
+    );
+    const goalDist = clamp(
+      mix(closeCam.dist, aerialCam.dist, choreo.fly) * userOffset.distScale,
+      8.5,
+      78.0,
+    );
+    const goalFocus = [
+      mix(closeCam.focus[0], aerialCam.focus[0], choreo.fly),
+      mix(closeCam.focus[1], aerialCam.focus[1], choreo.fly),
+      mix(closeCam.focus[2], aerialCam.focus[2], choreo.fly),
+    ];
+
+    const alpha = snap ? 1.0 : 0.14;
+    cam.yaw += (goalYaw - cam.yaw) * alpha;
+    cam.pitch += (goalPitch - cam.pitch) * alpha;
+    cam.dist += (goalDist - cam.dist) * alpha;
+    cam.focus[0] += (goalFocus[0] - cam.focus[0]) * alpha;
+    cam.focus[1] += (goalFocus[1] - cam.focus[1]) * alpha;
+    cam.focus[2] += (goalFocus[2] - cam.focus[2]) * alpha;
+
+    const driftYaw = fixed ? 0 : 0.032 * Math.sin(t * 0.22);
+    const driftPitch = fixed ? 0 : 0.012 * Math.sin(t * 0.17 + 0.8);
+
+    // Subtle seismic camera tremor during earthquake onset
+    const shakeX = choreo.tremor * (Math.sin(t * 47.0) * 0.65 + Math.cos(t * 83.0) * 0.35);
+    const shakeY = choreo.tremor * (Math.cos(t * 53.0) * 0.55 + Math.sin(t * 91.0) * 0.45);
+
+    const yaw = cam.yaw + driftYaw;
+    const pitch = cam.pitch + driftPitch;
+    const focus = [cam.focus[0] + shakeX * 0.4, cam.focus[1] + shakeY * 0.3, cam.focus[2]];
+    const eye = [
+      focus[0] + cam.dist * Math.sin(yaw) * Math.cos(pitch) + shakeX,
+      focus[1] + cam.dist * Math.sin(pitch) + shakeY,
+      focus[2] + cam.dist * Math.cos(yaw) * Math.cos(pitch),
+    ];
+    return { eye, focus };
+  }
+
+  function renderFrame(t, explicitDt = null, snapCam = false) {
+    if (stopped) return;
+    const { w, h, dpr } = ensureSize();
+    const aspect = w / h;
+    const fovY = 0.72;
+    const tanHalfY = Math.tan(fovY * 0.5);
+
+    // Initialize or rewind simulation if needed
+    if (!simInitialized || (fixed && t < lastSimTime - 0.001)) {
+      simInitialized = true;
+      lastSimTime = 0;
+      const initChoreo = evalChoreography(0);
+      const initCam = computeCamera(0, initChoreo, true);
+      const initVP = mat4ViewProj(initCam.eye, initCam.focus, [0, 1, 0], fovY, aspect, 0.2, 260.0);
+      writeUniforms(0, 1 / 60, w, h, dpr, initChoreo, initVP, initCam.eye, tanHalfY, aspect, computeActiveSteps(0), true);
+      const initEnc = device.createCommandEncoder();
+      encodeSimStep(initEnc, true, 1);
+      device.queue.submit([initEnc.finish()]);
+    }
+
+    // If jumping forward in ?fixed mode (e.g. direct seek to t=4.4s), run bounded substeps so PDE + grains converge cleanly
+    const deltaT = explicitDt !== null ? explicitDt : Math.max(0, t - lastSimTime);
+    if (fixed && deltaT > 0.045) {
+      const nSteps = Math.min(110, Math.max(1, Math.round(deltaT * 60)));
+      const stepDt = deltaT / nSteps;
+      for (let s = 1; s < nSteps; s++) {
+        const ts = lastSimTime + stepDt * s;
+        const ch = evalChoreography(ts);
+        const cPos = computeCamera(ts, ch, true);
+        const vpS = mat4ViewProj(cPos.eye, cPos.focus, [0, 1, 0], fovY, aspect, 0.2, 260.0);
+        writeUniforms(ts, Math.min(stepDt, 1 / 45), w, h, dpr, ch, vpS, cPos.eye, tanHalfY, aspect, computeActiveSteps(ts), false);
+        const subEnc = device.createCommandEncoder();
+        encodeSimStep(subEnc, false, 2);
+        device.queue.submit([subEnc.finish()]);
+      }
+    }
+
+    const dtSim = clamp(deltaT > 0 ? deltaT : 1 / 60, 0.002, 0.033);
+    lastSimTime = t;
+
+    const choreo = evalChoreography(t);
+    const { eye, focus } = computeCamera(t, choreo, snapCam || fixed);
+    const vp = mat4ViewProj(eye, focus, [0, 1, 0], fovY, aspect, 0.2, 260.0);
+    lastVP = { eye, right: vp.right, up: vp.up, fwd: vp.fwd, tanHalfY, aspect };
+
+    const steps = computeActiveSteps(t);
+    writeUniforms(t, dtSim, w, h, dpr, choreo, vp, eye, tanHalfY, aspect, steps, false);
 
     const enc = device.createCommandEncoder();
 
-    // 1. Evaluate 2,400 B INT8 Neural Avalanche Field into 160x160 RGBA16F grid
-    const cpass = enc.beginComputePass();
-    cpass.setPipeline(computePipe);
-    cpass.setBindGroup(0, computeBG);
-    cpass.dispatchWorkgroups(Math.ceil(FIELD_RES / 8), Math.ceil(FIELD_RES / 8), 1);
-    cpass.end();
+    // 1. Neural Avalanche Field + 2x Chladni FVM Substeps + 49,152 Sand Grains Physics
+    encodeSimStep(enc, true, 2);
 
-    // 2. Render Golden-Hour Sky + Displaced Hero Dune + Backlit Saltation Spray
+    // 2. Render Golden-Hour Sky + Displaced Chladni Desert + 49k Sand Grains + Saltation Spray
     const view = context.getCurrentTexture().createView();
     const rpass = enc.beginRenderPass({
       colorAttachments: [{
@@ -550,26 +867,41 @@ async function start() {
     rpass.draw(3);
 
     rpass.setPipeline(dunePipe);
-    rpass.setBindGroup(0, duneBG);
+    rpass.setBindGroup(0, duneBG[readIdx]);
     rpass.setVertexBuffer(0, vertBuf);
     rpass.setIndexBuffer(idxBuf, 'uint32');
     rpass.drawIndexed(indices.length);
 
+    rpass.setPipeline(grainsRenderPipe);
+    rpass.setBindGroup(0, grainsRenderBG[readIdx]);
+    rpass.draw(6, GRAIN_COUNT);
+
     rpass.setPipeline(sprayPipe);
-    rpass.setBindGroup(0, sprayBG);
+    rpass.setBindGroup(0, sprayBG[readIdx]);
     rpass.draw(6, SPRAY_COUNT);
 
     rpass.end();
     device.queue.submit([enc.finish()]);
   }
 
-  // Deterministic cinema / verification hook
+  // Deterministic cinema & verification hooks
   window.duneFrame = (t) => {
     simTime = t;
-    renderFrame(t);
+    renderFrame(t, null, true);
   };
   window.duneSync = () => device.queue.onSubmittedWorkDone();
-  window.duneTriggerStep = (z = -0.6) => triggerStep(z, 0.96);
+  window.duneTriggerStep = (z = 3.6) => triggerStep(z, 0.96);
+  window.duneSetQuake = (active, hIdx = harmonicIdx) => {
+    harmonicIdx = ((hIdx % HARMONICS.length) + HARMONICS.length) % HARMONICS.length;
+    manualMode = active ? 'quake' : 'closeup';
+    manualQuakeStart = simTime - (active ? 3.0 : 0);
+    modeShockTime = simTime;
+    updateQuakeButton(active);
+  };
+  window.duneSetHarmonic = (hIdx) => {
+    harmonicIdx = ((hIdx % HARMONICS.length) + HARMONICS.length) % HARMONICS.length;
+    modeShockTime = simTime;
+  };
   window.duneMeta = assets.meta;
   window.duneReady = true;
 
@@ -577,7 +909,7 @@ async function start() {
   document.querySelector('nav')?.removeAttribute('hidden');
 
   if (fixed) {
-    renderFrame(0.8);
+    renderFrame(0.8, 1 / 60, true);
     return;
   }
 
@@ -586,8 +918,8 @@ async function start() {
     const dt = Math.min(0.05, Math.max(0, (now - lastWall) * 0.001));
     lastWall = now;
     if (!document.hidden) {
-      if (!paused) simTime += dt;
-      renderFrame(simTime);
+      simTime += dt;
+      renderFrame(simTime, dt, false);
     }
     requestAnimationFrame(loop);
   }
