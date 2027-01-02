@@ -85,12 +85,27 @@ fn rock(p0: vec2f) -> f32 {
   let tone = .5 + grad2(p, 4, 90u) * .5 + grad2(p, 16, 91u) * .3 + grad2(p, 90, 92u) * .25;
   textureStore(sheetOut, id.xy, vec4f(saturate(h), saturate(g * .03 + .5), saturate(tone)));
 }
+// Froth drains into round gaps of mixed size. 0 at the middle of a gap, 1 on the films left between them.
+fn gaps(p: vec2f, n: i32, seed: u32) -> f32 {
+  let q = p * f32(n); let i = vec2i(floor(q)); let f = fract(q); var d = 1.;
+  for (var k = 0; k < 25; k++) {
+    let o = vec2i(k % 5, k / 5) - 2; let h = h33(modi(vec3i(i + o, 0), n), seed);
+    let r = vec2f(o) + h.xy - f; d = min(d, dot(r, r) / pow(.28 + 1.05 * h.z * h.z, 2.));
+  }
+  return sqrt(d);
+}
+fn octaves(p: vec2f, n0: i32, count: u32, seed: u32, fall: f32) -> f32 {
+  var v = 0.; var w = 1.; var n = n0;
+  for (var k = 0u; k < count; k++) { v += grad2(p, n, seed + k) * w; w *= fall; n *= 2; }
+  return v;
+}
 @compute @workgroup_size(8, 8) fn foamBake(@builtin(global_invocation_id) id: vec3u) {
   let p0 = (vec2f(id.xy) + .5) / 1024.;
   let p = p0 + vec2f(grad2(p0, 5, 30u), grad2(p0, 5, 31u)) * .09 + vec2f(grad2(p0, 19, 32u), grad2(p0, 19, 33u)) * .018;
-  let gaps = .5 + grad2(p0, 7, 34u) * .9;
-  let a = cells(p, 9, 40u); let b = cells(p + .4, 21, 41u); let c = cells(p + .2, 52, 42u);
-  let web = max(max(1. - smoothstep(0., .16 + .26 * gaps, a.x), .82 * (1. - smoothstep(0., .18 + .2 * gaps, b.x))), .6 * (1. - smoothstep(0., .3, c.x)));
+  let b = cells(p + .4, 21, 41u); let c = cells(p + .2, 52, 42u);
+  let torn = p0 + vec2f(octaves(p0, 7, 6u, 100u, .58), octaves(p0, 7, 6u, 110u, .58)) * .042;
+  let film = min(min(gaps(torn, 9, 120u), .16 + .84 * gaps(torn + .37, 23, 121u)), .34 + .66 * gaps(torn + .11, 61, 122u));
+  let web = .5 + octaves(p0, 5, 7u, 130u, .66) * .62 + (film - .62) * .62;
   let froth = .42 + .30 * (1. - c.y) + .25 * grad2(p0, 120, 43u) + .22 * (1. - b.y);
   let patchy = .5 + grad2(p0, 4, 44u) * .55 + grad2(p0, 11, 45u) * .35 + grad2(p0, 27, 46u) * .22 + grad2(p0, 70, 47u) * .14;
   var streak = .5; var w = .5; var n = 8;

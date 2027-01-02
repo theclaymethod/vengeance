@@ -6,6 +6,9 @@ const CLOUD_DIVISOR = 4;
 const HDR = 'rgba16float';
 const PANO = [384, 96];
 const MAX_PIXELS = 1920 * 1080;
+const BASIN = 320, SHEET = 768, DROPS = 24000;
+export const BASIN_STEP = 1 / 120;
+const DRIFT_STEPS = 216, BATCH = 240, SLOT = 256;
 
 async function load(path, kind) {
   const response = await fetch(new URL(path, import.meta.url), { cache: 'no-store' });
@@ -16,11 +19,11 @@ async function load(path, kind) {
 export async function loadAssets() {
   const [surfPack, cloudPack, wasm, ...text] = await Promise.all([
     load('./surf.int8.bin', 'arrayBuffer'), load('./cloud-weights.int8.bin', 'arrayBuffer'), load('./warrior/warrior.wasm', 'arrayBuffer'),
-    ...['common', 'bake', 'surf', 'scatter', 'ocean', 'cloud-light', 'clouds', 'water', 'cliff', 'warrior', 'spray', 'post'].map((n) => load(`./${n}.wgsl`, 'text')),
+    ...['common', 'bake', 'surf', 'scatter', 'ocean', 'cloud-light', 'clouds', 'water', 'cliff', 'warrior', 'spray', 'post', 'sim', 'surface', 'mist'].map((n) => load(`./${n}.wgsl`, 'text')),
   ]);
   for (const pack of [surfPack, cloudPack]) if (pack.byteLength !== 4920) throw Error('Invalid Relic INT8 pack');
-  const [common, bake, surf, scatter, ocean, light, clouds, water, cliff, warrior, spray, post] = text;
-  return { surfPack, cloudPack, wasm, code: { common, bake, surf, scatter, ocean, light, clouds, water, cliff, warrior, spray, post } };
+  const [common, bake, surf, scatter, ocean, light, clouds, water, cliff, warrior, spray, post, sim, surface, mist] = text;
+  return { surfPack, cloudPack, wasm, code: { common, bake, surf, scatter, ocean, light, clouds, water, cliff, warrior, spray, post, sim, surface, mist } };
 }
 
 export async function createRenderer(device, context, format, assets, hero, yaw) {
@@ -32,10 +35,11 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     return module;
   };
   const c = assets.code;
-  const [bakeM, surfM, scatterM, oceanM, cloudM, waterM, cliffM, heroM, sprayM, postM] = await Promise.all([
+  const [bakeM, surfM, scatterM, oceanM, cloudM, waterM, cliffM, heroM, sprayM, postM, simM, surfaceM, mistM] = await Promise.all([
     compile('bake', c.bake), compile('surf', c.surf), compile('scatter', c.scatter), compile('ocean', c.ocean),
     compile('clouds', c.common + c.light + c.clouds), compile('water', c.common + c.water), compile('cliff', c.common + c.cliff),
     compile('warrior', c.common + c.warrior), compile('spray', c.common + c.spray), compile('post', c.common + c.post),
+    compile('sim', c.sim), compile('surface', c.common + c.surface), compile('mist', c.common + c.mist),
   ]);
 
   const buffer = (data, usage) => {
@@ -48,7 +52,7 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
   const group = (layout, resources) => device.createBindGroup({ layout, entries: Object.entries(resources).map(([binding, resource]) => ({ binding: +binding, resource })) });
   const level = (tex, i, dimension = '2d') => tex.createView({ dimension, baseMipLevel: i, mipLevelCount: 1 });
 
-  const frame = device.createBuffer({ size: 14 * 16, usage: B.UNIFORM | B.COPY_DST });
+  const frame = device.createBuffer({ size: 15 * 16, usage: B.UNIFORM | B.COPY_DST });
   const capsules = device.createBuffer({ size: MAX_CAPSULES * 48, usage: B.UNIFORM | B.COPY_DST });
 
   // ---- One-time bakes
@@ -117,8 +121,18 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     ...(fragment && { fragment: { module, entryPoint: fragment, targets: [{ format: target, blend }] } }),
     primitive: { topology }, ...(depth && { depthStencil: depth }),
   });
-  const postLayout = layoutOf(tex(), tex('2d', 'depth'), tex(), tex());
-  const sprayLayout = layoutOf(tex('2d', 'depth'));
+  const postLayout = layoutOf(tex(), tex('2d', 'depth'), tex(), tex(), tex());
+  const sprayLayout = layoutOf(tex('2d', 'depth'), { visibility: S.VERTEX, buffer: { type: 'read-only-storage' } });
+  const basinLayout = layoutOf(tex(), tex(), tex(), tex());
+  const mistLayout = layoutOf(tex('2d', 'depth'));
+  const sheetLayout = layoutOf(tex(), tex(), tex(), { visibility: S.COMPUTE, storageTexture: { format: HDR } }, tex(), tex());
+  const store = { visibility: S.COMPUTE, storageTexture: { format: HDR } };
+  const stepLayout = layoutOf({ buffer: { hasDynamicOffset: true } }, tex(), tex(), tex(), tex(), store, store, store, { sampler: {} });
+  const surveyLayout = device.createBindGroupLayout({ entries: [{ binding: 9, ...store }] });
+  const dropLayout = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: S.COMPUTE, buffer: { hasDynamicOffset: true } }, ...[2, 3].map((binding) => ({ binding, visibility: S.COMPUTE, texture: {} })),
+    { binding: 8, visibility: S.COMPUTE, sampler: {} }, { binding: 10, visibility: S.COMPUTE, buffer: { type: 'storage' } }] });
+  const alone = (layout) => device.createPipelineLayout({ bindGroupLayouts: [layout] });
   const post = pipelineLayout(postLayout);
   const stone = [{ arrayStride: 40, attributes: [[0, 'float32x3', 0], [1, 'float32x3', 12], [2, 'float32x2', 24], [3, 'float32x2', 32]].map(([shaderLocation, fmt, offset]) => ({ shaderLocation, format: fmt, offset })) }];
   const over = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
@@ -132,12 +146,16 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     panorama: compute(cloudM, 'panorama', pipelineLayout(panoOutLayout)), groundShade: compute(cloudM, 'groundShade', pipelineLayout(panoOutLayout)), panoHalve: compute(cloudM, 'panoHalve', pipelineLayout(panoMipLayout)),
     bank: draw(cloudM, 'screen', 'bankMarch'),
     photons: draw(waterM, 'photonVertex', 'photonFragment', { blend: sum }),
-    sea: draw(waterM, 'seaVertex', 'seaFragment', { depth: reversed }), barrel: draw(waterM, 'barrelVertex', 'barrelFragment', { depth: reversed }),
-    wall: draw(waterM, 'wallVertex', 'wallFragment', { depth: reversed }), bed: draw(waterM, 'bedVertex', 'bedFragment', { depth: reversed }),
+    sea: draw(waterM, 'seaVertex', 'seaFragment', { layout: pipelineLayout(basinLayout), depth: reversed }), barrel: draw(waterM, 'barrelVertex', 'barrelFragment', { layout: pipelineLayout(basinLayout), depth: reversed }),
+    bed: draw(waterM, 'bedVertex', 'bedFragment', { depth: reversed }),
     rock: draw(cliffM, 'rockVertex', 'rockFragment', { depth: reversed, buffers: stone }),
     rockShadow: draw(cliffM, 'rockShadow', null, { layout: device.createPipelineLayout({ bindGroupLayouts: [fixedLayout] }), depth: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 }, buffers: [{ arrayStride: 40, attributes: [{ shaderLocation: 0, format: 'float32x3', offset: 0 }] }] }),
     hero: draw(heroM, 'heroVertex', 'heroFragment', { depth: reversed, topology: 'triangle-strip' }), cloak: draw(heroM, 'cloakVertex', 'cloakFragment', { depth: reversed }),
     spray: draw(sprayM, 'sprayVertex', 'sprayFragment', { layout: pipelineLayout(sprayLayout), blend: over, topology: 'triangle-strip' }),
+    drops: draw(sprayM, 'dropVertex', 'sprayFragment', { layout: pipelineLayout(sprayLayout), blend: over, topology: 'triangle-strip' }),
+    mist: draw(mistM, 'screen', 'spindrift', { layout: pipelineLayout(basinLayout, mistLayout) }),
+    survey: compute(simM, 'survey', alone(surveyLayout)), flood: compute(simM, 'flood', alone(stepLayout)), advance: compute(simM, 'advance', alone(stepLayout)), scatter: compute(simM, 'scatter', alone(dropLayout)),
+    sculpt: compute(surfaceM, 'sculpt', pipelineLayout(sheetLayout)), relief: compute(surfaceM, 'relief', pipelineLayout(sheetLayout)),
     compose: draw(postM, 'screen', 'compose', { layout: post }), shrink: draw(postM, 'screen', 'shrink', { layout: post }), spread: draw(postM, 'screen', 'spread', { layout: post, blend: fade }),
     develop: draw(postM, 'screen', 'develop', { layout: post, target: 'rgba8unorm' }), finish: draw(postM, 'screen', 'finish', { layout: post, target: format }),
   }).map(async ([name, pipeline]) => [name, await pipeline])));
@@ -158,6 +176,59 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
   const causticMips = Array.from({ length: 7 }, (_, i) => [group(panoMipLayout, { 0: level(caustic, i + 1), 2: level(caustic, i) }), Math.ceil((512 >> (i + 1)) / 8)]);
   const causticTarget = level(caustic, 0);
 
+  // ---- Live basin: two copies of the solver state, stepped in turn
+  const pair = () => [0, 1].map(() => texture([BASIN, BASIN], HDR, T.STORAGE_BINDING));
+  const ground = texture([BASIN, BASIN], HDR, T.STORAGE_BINDING);
+  const [waters, airs, drifts] = [pair(), pair(), pair()];
+  const shape = texture([SHEET, SHEET], HDR, T.STORAGE_BINDING, { mipLevelCount: 7 }), skin = texture([SHEET, SHEET], HDR, T.STORAGE_BINDING, { mipLevelCount: 7 });
+  const stepData = new Float32Array((BATCH * SLOT) / 4);
+  const stepBuffer = device.createBuffer({ size: stepData.byteLength, usage: B.UNIFORM | B.COPY_DST });
+  const dropBuffer = device.createBuffer({ size: DROPS * 32, usage: B.STORAGE | B.COPY_DST });
+  const stepUniform = { buffer: stepBuffer, size: 48 };
+  const basin = [0, 1].map((now) => ({
+    step: group(stepLayout, { 0: stepUniform, 1: ground.createView(), 2: waters[now].createView(), 3: airs[now].createView(), 4: drifts[now].createView(), 5: waters[1 - now].createView(), 6: airs[1 - now].createView(), 7: drifts[1 - now].createView(), 8: samplers.edge }),
+    drop: group(dropLayout, { 0: stepUniform, 2: waters[now].createView(), 3: airs[now].createView(), 8: samplers.edge, 10: { buffer: dropBuffer } }),
+    sculpt: group(sheetLayout, { 0: waters[now].createView(), 1: ground.createView(), 2: blank.createView(), 3: level(shape, 0), 4: airs[now].createView(), 5: drifts[now].createView() }),
+    relief: group(sheetLayout, { 0: waters[now].createView(), 1: ground.createView(), 2: level(shape, 0), 3: level(skin, 0), 4: airs[now].createView(), 5: drifts[now].createView() }),
+    shown: group(basinLayout, { 0: shape.createView(), 1: skin.createView(), 2: airs[now].createView(), 3: drifts[now].createView() }),
+  }));
+  const sheetMips = [shape, skin].flatMap((x) => Array.from({ length: 6 }, (_, i) => [group(panoMipLayout, { 0: level(x, i + 1), 2: level(x, i) }), Math.ceil((SHEET >> (i + 1)) / 8)]));
+  {
+    const enc = device.createCommandEncoder(), p = enc.beginComputePass();
+    p.setPipeline(P.survey); p.setBindGroup(0, group(surveyLayout, { 9: ground.createView() })); p.dispatchWorkgroups(BASIN / 8, BASIN / 8); p.end();
+    device.queue.submit([enc.finish()]);
+  }
+  let now = 0, ticks = 0;
+  function restartBasin() {
+    ticks = 0;
+    const enc = device.createCommandEncoder();
+    enc.clearBuffer(dropBuffer);
+    const p = enc.beginComputePass();
+    p.setPipeline(P.flood); p.setBindGroup(0, basin[now].step, [0]); p.dispatchWorkgroups(BASIN / 8, BASIN / 8); p.end();
+    device.queue.submit([enc.finish()]);
+    now = 1 - now;
+  }
+  // `ages` lists, for each fixed step, the seconds since the blow landed.
+  function advanceBasin(ages, roaring) {
+    for (let from = 0; from < ages.length; from += BATCH) {
+      const batch = ages.slice(from, from + BATCH);
+      batch.forEach((age, i) => {
+        ticks++;
+        stepData.set([ticks * BASIN_STEP, age, +roaring, BASIN_STEP, hero[0], hero[2], yaw, ticks % 4096, +(ticks % DRIFT_STEPS === 0), +(ticks % DRIFT_STEPS === DRIFT_STEPS / 2), DROPS, 0], (i * SLOT) / 4);
+      });
+      device.queue.writeBuffer(stepBuffer, 0, stepData, 0, (batch.length * SLOT) / 4);
+      const enc = device.createCommandEncoder(), p = enc.beginComputePass({ label: 'basin' });
+      batch.forEach((_, i) => {
+        p.setPipeline(P.advance); p.setBindGroup(0, basin[now].step, [i * SLOT]); p.dispatchWorkgroups(BASIN / 8, BASIN / 8);
+        now = 1 - now;
+        p.setPipeline(P.scatter); p.setBindGroup(0, basin[now].drop, [i * SLOT]); p.dispatchWorkgroups(Math.ceil(DROPS / 64));
+      });
+      p.end();
+      device.queue.submit([enc.finish()]);
+    }
+  }
+  const driftBlend = () => Math.abs(2 * ((ticks % DRIFT_STEPS) / DRIFT_STEPS) - 1);
+
   // Shared-vertex grids; the shaders turn vertex_index back into (column, row).
   const grid = (across, along) => {
     const index = new Uint32Array(across * along * 6);
@@ -167,7 +238,7 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     }
     return buffer(index, B.INDEX);
   };
-  const grids = { sea: grid(560, 620), bed: grid(560, 420), barrel: grid(220, 300), wall: grid(110, 520), cloak: grid(72, 56), photons: grid(300, 300) };
+  const grids = { sea: grid(560, 620), bed: grid(560, 420), barrel: grid(220, 300), cloak: grid(72, 56), photons: grid(300, 300) };
 
   const columns = buffer(buildHeadland(hero, yaw), B.VERTEX);
   const columnCount = columns.size / 40;
@@ -180,15 +251,16 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     for (const old of t?.owned || []) old.destroy();
     const owned = [];
     const make = (tw, th, fmt = HDR) => { const x = texture([Math.max(1, tw), Math.max(1, th)], fmt, T.RENDER_ATTACHMENT); owned.push(x); return x.createView(); };
-    t = { owned, scene: make(w, h), depth: make(w, h, 'depth32float'), graded: make(w, h), print: make(w, h, 'rgba8unorm'), cloud: make(Math.ceil(w / CLOUD_DIVISOR), Math.ceil(h / CLOUD_DIVISOR)) };
+    t = { owned, scene: make(w, h), depth: make(w, h, 'depth32float'), graded: make(w, h), print: make(w, h, 'rgba8unorm'), cloud: make(Math.ceil(w / CLOUD_DIVISOR), Math.ceil(h / CLOUD_DIVISOR)), mist: make(Math.ceil(w / 2), Math.ceil(h / 2)) };
     t.bloom = Array.from({ length: 6 }, (_, i) => make(w >> (i + 1), h >> (i + 1)));
     const spare = blank.createView();
-    const bind = (a, depth = blankDepth.createView(), clouds = spare, bloom = spare) => group(postLayout, { 0: a, 1: depth, 2: clouds, 3: bloom });
-    t.composeIn = bind(t.scene, t.depth, t.cloud);
+    const bind = (a, depth = blankDepth.createView(), clouds = spare, bloom = spare, mist = spare) => group(postLayout, { 0: a, 1: depth, 2: clouds, 3: bloom, 4: mist });
+    t.composeIn = bind(t.scene, t.depth, t.cloud, spare, t.mist);
     t.shrinkIn = [t.graded, ...t.bloom].map((v) => bind(v));
     t.developIn = bind(t.graded, t.depth, spare, t.bloom[0]);
     t.finishIn = bind(t.print);
-    t.sprayIn = group(sprayLayout, { 0: t.depth });
+    t.sprayIn = group(sprayLayout, { 0: t.depth, 1: { buffer: dropBuffer } });
+    t.mistIn = group(mistLayout, { 0: t.depth });
   }
 
   function pass(enc, view, fn, { load = 'clear', depth, label } = {}) {
@@ -214,6 +286,11 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     run(P.panorama, [fixed, idle, skyOut], PANO[0] / 8, PANO[1] / 8);
     run(P.groundShade, [fixed, idle, skyOut], 24, 24);
     for (const [g, x, y] of panoMips) run(P.panoHalve, [fixed, idle, g], x, y);
+    if (view.basin) {
+      run(P.sculpt, [fixed, idle, basin[now].sculpt], SHEET / 8, SHEET / 8);
+      run(P.relief, [fixed, idle, basin[now].relief], SHEET / 8, SHEET / 8);
+      for (const [g, n] of sheetMips) run(P.panoHalve, [fixed, idle, g], n, n);
+    }
     sim.end();
 
     if (!shadowReady) {
@@ -236,16 +313,17 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
         if (view.hero) { p.setPipeline(P.hero); p.draw(4); mesh('cloak'); }
         p.setPipeline(P.rock); p.setVertexBuffer(0, columns); p.draw(columnCount);
       }
-      if (view.parted) mesh('wall', 2);
+      p.setBindGroup(2, basin[now].shown);
       if (view.barrel) mesh('barrel');
       mesh('sea');
-      if (view.parted || view.submerged) mesh('bed');
+      if (view.submerged) mesh('bed');
     }, { label: 'scene', depth: { view: t.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 } });
 
     if (!view.submerged) pass(enc, t.cloud, (p) => quad(p, P.bank, fixed, idle), { label: 'clouds' });
+    if (view.basin) pass(enc, t.mist, (p) => quad(p, P.mist, fixed, wet, basin[now].shown, t.mistIn), { label: 'mist' });
     pass(enc, t.graded, (p) => {
       quad(p, P.compose, fixed, wet, t.composeIn);
-      if (!view.submerged) { p.setPipeline(P.spray); p.setBindGroup(2, t.sprayIn); p.draw(4, view.spray); }
+      if (!view.submerged) { p.setPipeline(P.spray); p.setBindGroup(2, t.sprayIn); p.draw(4, view.spray); if (view.basin) { p.setPipeline(P.drops); p.draw(4, DROPS); } }
     }, { label: 'compose' });
     for (let i = 0; i < 6; i++) pass(enc, t.bloom[i], (p) => quad(p, P.shrink, fixed, idle, t.shrinkIn[i]));
     for (let i = 4; i >= 0; i--) pass(enc, t.bloom[i], (p) => { p.setBlendConstant([0.58, 0.58, 0.58, 1]); quad(p, P.spread, fixed, idle, t.shrinkIn[i + 2]); }, { load: 'load' });
@@ -253,7 +331,7 @@ export async function createRenderer(device, context, format, assets, hero, yaw)
     pass(enc, context.getCurrentTexture().createView(), (p) => quad(p, P.finish, fixed, idle, t.finishIn));
     device.queue.submit([enc.finish()]);
   }
-  return { render, resize, cloudDivisor: CLOUD_DIVISOR };
+  return { render, resize, restartBasin, advanceBasin, driftBlend, cloudDivisor: CLOUD_DIVISOR };
 }
 
 // Retina windows would quadruple the march for no visible gain, so the buffer tops out at 1080p's pixel count.

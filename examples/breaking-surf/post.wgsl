@@ -3,6 +3,7 @@
 @group(2) @binding(1) var sceneDepth: texture_depth_2d;
 @group(2) @binding(2) var cloudTex: texture_2d<f32>;
 @group(2) @binding(3) var bloomTex: texture_2d<f32>;
+@group(2) @binding(4) var mistTex: texture_2d<f32>;
 
 // Four bilinear taps form a tent that cancels the 2x2 march jitter.
 fn cloudLayer(uv: vec2f) -> vec4f {
@@ -64,31 +65,18 @@ fn air(scene: vec3f, r: vec3f, dist: f32, sky: bool, px: vec2f) -> vec3f {
   }
   return c + SUN_LIGHT * vec3f(1.05, .94, .76) * beam * (phase(mu, .78) * .85 + phase(mu, .2) * .25) * mix(2.3e-5, 3.6e-5, F.shock.z);
 }
-// Aerated mist pools between the parted walls and rolls over the bared seabed.
-fn trenchMist(c0: vec3f, r: vec3f, dist: f32, px: vec2f) -> vec3f {
-  if (F.shock.z <= 0. || r.y > .05) { return c0; }
-  let top = 15.; let enter = max((top - F.eye.y) / min(r.y, -1e-3), 0.);
-  let end = min(dist, 1500.); if (enter >= end) { return c0; }
-  var c = c0; var trans = 1.; var acc = vec3f(0.); let j = ign(px + 31.);
-  let ratio = pow(end / max(enter, 6.), 1. / 14.);
-  var t = max(enter, 6.);
-  let mu = dot(r, F.sun.xyz); let glow = phase(mu, .55) * .30 + .015;
-  let up = ambient(vec3f(0., 1., 0.)) * .42;
-  for (var i = 0; i < 14; i++) {
-    let dt = t * (ratio - 1.); let p = F.eye.xyz + r * (t + dt * j);
-    let w = parted(p.xz);
-    if (w.w > 0. && w.x < 14. && w.y > 10.) {
-      let bed = -20.; let h = p.y - bed;
-      let drift = vec3f(p.x, p.y * 1.5 - F.view.z * 2.2, p.z + F.view.z * 5.);
-      let n = smoothNoise(drift * .035) * .65 + smoothNoise(drift * .11 + 4.) * .35;
-      let wall = exp(-abs(w.x + 4.) / 11.);
-      let d = w.w * smoothstep(.34, .78, n + wall * .26) * (exp(-h / 11.) * .9 + wall * exp(-abs(h - 10.) / 22.) * .9) * smoothstep(14., 2., w.x) * smoothstep(top, top - 20., p.y);
-      let a = 1. - exp(-d * dt * .0020 * smoothstep(10., 40., w.y));
-      acc += trans * a * (up + vec3f(.84, 1., 1.22) * SUN_LIGHT * sunThrough(p) * glow); trans *= 1. - a;
-    }
-    t *= ratio; if (trans < .05) { break; }
+fn metresAway(raw: f32) -> f32 { return NEAR / max(raw, 1e-6); }
+// Half-size spray, rejoined to the full-size frame without bleeding across silhouettes.
+fn mistLayer(uv: vec2f, raw: f32) -> vec4f {
+  let size = vec2f(textureDimensions(mistTex)); let q = uv * size - .5; let base = round(q);
+  let here = min(metresAway(raw), 700.); var c = vec4f(0.); var sum = 1e-5;
+  for (var k = 0; k < 9; k++) {
+    let o = vec2f(f32(k % 3), f32(k / 3)) - 1.; let away = base + o - q; let at = vec2i(clamp(base + o, vec2f(0.), size - 1.));
+    let there = min(metresAway(textureLoad(sceneDepth, min(at * 2, vec2i(F.view.xy) - 1), 0)), 700.);
+    let w = exp(-dot(away, away) * .34) / (.03 + abs(there - here) / here);
+    c += textureLoad(mistTex, at, 0) * w; sum += w;
   }
-  return c * trans + acc;
+  return c / sum;
 }
 fn barrelMist(c: vec3f, r: vec3f, dist: f32, px: vec2f) -> vec3f {
   if (F.flags.x < .5 || F.grid.w > 2.05) { return c; }
@@ -132,7 +120,7 @@ fn barrelMist(c: vec3f, r: vec3f, dist: f32, px: vec2f) -> vec3f {
       c = mix(c, hazeColor(r), exp(-26. * max(r.y, 0.)) * .72);
     } else { c = textureSampleLevel(sceneTex, edge, uv, 0.).rgb; }
     c = air(c, r, dist, sky, i.p.xy);
-    c = trenchMist(c, r, dist, i.p.xy);
+    if (F.basin.x > 0.) { let m = mistLayer(uv, raw); c = c * (1. - m.a) + m.rgb; }
     c = barrelMist(c, r, dist, i.p.xy);
     let fist = F.hero.xyz + vec3f(punchDir().x * .85, 1.28, punchDir().y * .85) - F.eye.xyz;
     let near = dot(fist, r); let off = length(fist - r * near);
@@ -180,7 +168,6 @@ fn agxOut(c: vec3f) -> vec3f {
 @fragment fn develop(i: Screen) -> @location(0) vec4f {
   let uv = i.uv; let centre = uv - .5;
   var c = textureSampleLevel(sceneTex, edge, uv, 0.).rgb;
-  c.r = textureSampleLevel(sceneTex, edge, uv - centre * .0011, 0.).r; c.b = textureSampleLevel(sceneTex, edge, uv + centre * .0011, 0.).b;
   if (F.lastEye.w > 0.) {
     let r = viewRay(uv); let raw = textureLoad(sceneDepth, vec2i(i.p.xy), 0);
     let p = F.eye.xyz + r * select(NEAR / max(raw, 1e-7) / max(dot(r, F.fwd.xyz), .05), 9000., raw <= 0.);

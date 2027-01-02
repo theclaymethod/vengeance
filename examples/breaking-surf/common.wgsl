@@ -15,6 +15,7 @@ struct Frame {
   lastRight: vec4f,  // w = exposure
   lastUp: vec4f,
   lastFwd: vec4f,
+  basin: vec4f,     // presence of the live basin, weight of drift phase B, basin clock in seconds
 }
 @group(0) @binding(0) var<uniform> F: Frame;
 @group(0) @binding(1) var<uniform> caps: array<vec4f, 132>;
@@ -34,6 +35,10 @@ struct Frame {
 @group(1) @binding(3) var pano: texture_2d<f32>;
 @group(1) @binding(4) var cliffShadow: texture_depth_2d;
 @group(1) @binding(5) var causticTex: texture_2d<f32>;
+@group(2) @binding(0) var basinShape: texture_2d<f32>; // displacement of the live surface, water depth
+@group(2) @binding(1) var basinSkin: texture_2d<f32>;  // its normal, foam
+@group(2) @binding(2) var basinAir: texture_2d<f32>;   // turbulence, spray, spray lift, breaking
+@group(2) @binding(3) var basinDrift: texture_2d<f32>; // how far the flow has carried the surface, two phases
 
 const PI = 3.14159265;
 const NEAR = 0.1;
@@ -125,28 +130,17 @@ fn headland(p: vec2f) -> f32 {
   return length(vec2f(back - t, across)) - mix(6.2, 34., smoothstep(4., 110., t));
 }
 
-// x: metres outside the parted water (negative over bare seabed), y: along, z: signed across, w: strength.
-fn parted(p: vec2f) -> vec4f {
-  let v = p - F.hero.xz; let s = dot(v, punchDir()); let a = dot(v, punchSide());
-  if (F.shock.z <= 0.) { return vec4f(1e4, s, a, 0.); }
-  if (F.shock.y > .5) {
-    let r = length(v);
-    return vec4f(r - F.shock.x, r, a, F.shock.z);
-  }
-  return vec4f(abs(a) - trenchWidth(s), s, a, trenchPower(s));
+const BASIN = 640.;
+const BASIN_TEXEL = BASIN / 768.;
+fn basinUV(p: vec2f) -> vec2f {
+  let v = p - F.hero.xz;
+  return vec2f(dot(v, punchSide()) + BASIN * .5, dot(v, punchDir()) + 110.) / BASIN;
 }
-fn trenchPower(s: f32) -> f32 {
-  return F.shock.z * smoothstep(-26., 2., s) * (1. - smoothstep(F.shock.x * .72, F.shock.x, s));
+fn basinMask(uv: vec2f) -> f32 {
+  let e = min(uv, 1. - uv) * BASIN;
+  return F.basin.x * smoothstep(6., 62., min(e.x, e.y));
 }
-fn trenchWidth(s: f32) -> f32 {
-  let wander = sin(s * .021 + 1.) * 3.2 + sin(s * .067) * 1.3;
-  return mix(-14., 15. + 21. * smoothstep(0., 80., s) + max(s, 0.) * .012 + wander * smoothstep(10., 90., s), smoothstep(0., .6, trenchPower(s)));
-}
-fn crestHeight(s: f32, a: f32, power: f32) -> f32 {
-  let k = select(s, a, F.shock.y > .5);
-  let ragged = .66 + .5 * smoothNoise(vec3f(k * .045, 3.5, F.view.z * .5)) + .24 * smoothNoise(vec3f(k * .17, 9.5, F.view.z * .9));
-  return power * (9. + 39. * smoothstep(6., 190., abs(s))) * ragged;
-}
+fn basinToWorld(v: vec2f) -> vec2f { return punchSide() * v.x + punchDir() * v.y; }
 fn seabed(p: vec2f) -> f32 {
   let s = dot(p - F.hero.xz, punchDir());
   let base = -7.4 - 14.5 * smoothstep(-18., 70., s);
@@ -159,7 +153,7 @@ fn seabed(p: vec2f) -> f32 {
 // The barrel zone is sheltered so the camera never clips through its own swell.
 fn swell(p: vec2f) -> f32 {
   let d = length((p - vec2f(0., 22.)) * vec2f(1., .72));
-  return mix(1., mix(.22, 1., smoothstep(16., 110., d)), F.flags.x);
+  return mix(1., mix(.13, 1., smoothstep(16., 110., d)), F.flags.x);
 }
 fn seaOffset(p: vec2f, span: f32) -> vec3f {
   let lod = log2(max(span, .001) * 256. / PATCHES);
@@ -168,12 +162,17 @@ fn seaOffset(p: vec2f, span: f32) -> vec3f {
   if (span < 1.) { d += textureSampleLevel(seaDisp, wrap, p / PATCHES.z, 2, max(lod.z, 0.)).xyz; }
   return d * swell(p);
 }
-fn seaPoint(p: vec2f, span: f32) -> vec3f {
-  var q = vec3f(p.x, 0., p.y) + seaOffset(p, span);
-  let r = parted(p);
-  if (r.w > 0.) {
-    let reach = 16. + 26. * smoothstep(20., 200., abs(r.y));
-    q.y += crestHeight(r.y, r.z, r.w) * exp(-max(r.x, 0.) / reach);
-  }
-  return q;
+struct Sea { p: vec3f, inside: f32, depth: f32 }
+fn seaPoint(p: vec2f, span: f32) -> Sea {
+  let uv = basinUV(p); let inside = basinMask(uv) * swell(p);
+  let wave = seaOffset(p, span);
+  if (inside <= 0.) { return Sea(vec3f(p.x, 0., p.y) + wave, 0., 99.); }
+  let lod = max(log2(span / BASIN_TEXEL), 0.);
+  let live = textureSampleLevel(basinShape, edge, uv, lod);
+  let chop = mix(1., smoothstep(0., 11., live.w), inside);
+  return Sea(vec3f(p.x, 0., p.y) + wave * chop + live.xyz * inside, inside, live.w);
+}
+fn basinHeight(p: vec2f, lod: f32) -> f32 {
+  let uv = basinUV(p);
+  return textureSampleLevel(basinShape, edge, uv, lod).y * basinMask(uv);
 }
