@@ -1,8 +1,8 @@
 Package {
     name: "warrior",
-    version: "0.1.0",
+    version: "0.2.0",
     ffi: Ffi {
-        symbols: ["step_warrior"],
+        symbols: ["warrior_reset", "warrior_queue", "warrior_step", "warrior_eval_fixed"],
         common: Link { ld_flags: ["--export-memory"] }
     }
 }

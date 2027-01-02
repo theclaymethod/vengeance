@@ -1,7 +1,7 @@
 import { stormSeed } from './spectrum.js';
 import { buildHeadland } from './cliff.js';
 
-export const MAX_CAPSULES = 44;
+export const MAX_CAPSULES = 44; // 44 * 3 = 132 vec4f rig/cloak uniform slots
 const CLOUD_DIVISOR = 4;
 const HDR = 'rgba16float';
 const PANO = [384, 96];
@@ -30,7 +30,6 @@ function phoneShaders(code) {
     surface: edit('surface', ['320.', `${PHONE.basin}.`], ['768.', `${PHONE.sheet}.`], ['vec2i(767)', `vec2i(${PHONE.sheet - 1})`]),
     clouds: edit('clouds', ['jitter, 112, 1.)', 'jitter, 40, 2.8)'], ['.5, 44, 2.5)', '.5, 28, 4.)']),
     cliff: edit('cliff', ['mix(20., 8., smoothstep', 'mix(8., 4., smoothstep'], ['k < 8; k++', 'k < 3; k++'], ['/ 8.) * 1.9', '/ 3.) * 1.9'], ['return s / 8.;', 'return s / 3.;']),
-    warrior: edit('warrior', ['k < 44; k++', 'k < 24; k++'], ['k < 8 && block', 'k < 3 && block']),
     mist: edit('mist', ['const STEPS = 36;', 'const STEPS = 18;']),
     post: edit('post', ['let n = 14; let j = ign(px); var beam', 'let n = 8; let j = ign(px); var beam']),
     water: edit('water',
@@ -51,13 +50,14 @@ async function load(path, kind) {
 }
 
 export async function loadAssets() {
-  const [surfPack, cloudPack, wasm, ...text] = await Promise.all([
-    load('./surf.int8.bin', 'arrayBuffer'), load('./cloud-weights.int8.bin', 'arrayBuffer'), load('./warrior/warrior.wasm', 'arrayBuffer'),
+  const [surfPack, cloudPack, wasm, warriorMesh, ...text] = await Promise.all([
+    load('./surf.int8.bin', 'arrayBuffer'), load('./cloud-weights.int8.bin', 'arrayBuffer'),
+    load('./warrior/warrior.wasm', 'arrayBuffer'), load('./warrior-mesh.bin', 'arrayBuffer'),
     ...['common', 'bake', 'surf', 'scatter', 'ocean', 'cloud-light', 'clouds', 'water', 'cliff', 'warrior', 'spray', 'post', 'sim', 'surface', 'mist'].map((n) => load(`./${n}.wgsl`, 'text')),
   ]);
   for (const pack of [surfPack, cloudPack]) if (pack.byteLength !== 4920) throw Error('Invalid Relic INT8 pack');
   const [common, bake, surf, scatter, ocean, light, clouds, water, cliff, warrior, spray, post, sim, surface, mist] = text;
-  return { surfPack, cloudPack, wasm, code: { common, bake, surf, scatter, ocean, light, clouds, water, cliff, warrior, spray, post, sim, surface, mist } };
+  return { surfPack, cloudPack, wasm, warriorMesh, code: { common, bake, surf, scatter, ocean, light, clouds, water, cliff, warrior, spray, post, sim, surface, mist } };
 }
 
 export async function createRenderer(device, context, format, assets, hero, yaw, phone) {
@@ -88,8 +88,25 @@ export async function createRenderer(device, context, format, assets, hero, yaw,
   const group = (layout, resources) => device.createBindGroup({ layout, entries: Object.entries(resources).map(([binding, resource]) => ({ binding: +binding, resource })) });
   const level = (tex, i, dimension = '2d') => tex.createView({ dimension, baseMipLevel: i, mipLevelCount: 1 });
 
-  const frame = device.createBuffer({ size: 15 * 16, usage: B.UNIFORM | B.COPY_DST });
+  const frame = device.createBuffer({ size: 17 * 16, usage: B.UNIFORM | B.COPY_DST });
   const capsules = device.createBuffer({ size: MAX_CAPSULES * 48, usage: B.UNIFORM | B.COPY_DST });
+
+  // Parse sculpted Blender 5.3.0 martial-arts skinned mesh (WRM1 binary)
+  const mh = new DataView(assets.warriorMesh, 0, 16);
+  const vertCount = mh.getUint32(4, true), indexCount = mh.getUint32(8, true);
+  const vertBytes = vertCount * 36;
+  const heroVerts = buffer(new Uint8Array(assets.warriorMesh, 16, vertBytes), B.VERTEX);
+  const heroIndices = buffer(new Uint8Array(assets.warriorMesh, 16 + vertBytes, indexCount * 2), B.INDEX);
+  const heroLayout = [{
+    arrayStride: 36,
+    attributes: [
+      { shaderLocation: 0, format: 'float32x3', offset: 0 },
+      { shaderLocation: 1, format: 'float32x3', offset: 12 },
+      { shaderLocation: 2, format: 'uint8x4', offset: 24 },
+      { shaderLocation: 3, format: 'unorm8x4', offset: 28 },
+      { shaderLocation: 4, format: 'unorm8x4', offset: 32 },
+    ],
+  }];
 
   // ---- One-time bakes
   const vapour = texture([128, 128, 128], 'rgba8unorm', T.STORAGE_BINDING, { dimension: '3d' });
@@ -186,7 +203,7 @@ export async function createRenderer(device, context, format, assets, hero, yaw,
     bed: draw(waterM, 'bedVertex', 'bedFragment', { depth: reversed }),
     rock: draw(cliffM, 'rockVertex', 'rockFragment', { depth: reversed, buffers: stone }),
     rockShadow: draw(cliffM, 'rockShadow', null, { layout: device.createPipelineLayout({ bindGroupLayouts: [fixedLayout] }), depth: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 }, buffers: [{ arrayStride: 40, attributes: [{ shaderLocation: 0, format: 'float32x3', offset: 0 }] }] }),
-    hero: draw(heroM, 'heroVertex', 'heroFragment', { depth: reversed, topology: 'triangle-strip' }), cloak: draw(heroM, 'cloakVertex', 'cloakFragment', { depth: reversed }),
+    hero: draw(heroM, 'heroVertex', 'heroFragment', { depth: reversed, buffers: heroLayout }), cloak: draw(heroM, 'cloakVertex', 'cloakFragment', { depth: reversed }),
     spray: draw(sprayM, 'sprayVertex', 'sprayFragment', { layout: pipelineLayout(sprayLayout), blend: over, topology: 'triangle-strip' }),
     drops: draw(sprayM, 'dropVertex', 'sprayFragment', { layout: pipelineLayout(sprayLayout), blend: over, topology: 'triangle-strip' }),
     mist: draw(mistM, 'screen', 'spindrift', { layout: pipelineLayout(basinLayout, mistLayout) }),
@@ -220,7 +237,7 @@ export async function createRenderer(device, context, format, assets, hero, yaw,
   const stepData = new Float32Array((BATCH * SLOT) / 4);
   const stepBuffer = device.createBuffer({ size: stepData.byteLength, usage: B.UNIFORM | B.COPY_DST });
   const dropBuffer = device.createBuffer({ size: DROPS * 32, usage: B.STORAGE | B.COPY_DST });
-  const stepUniform = { buffer: stepBuffer, size: 48 };
+  const stepUniform = { buffer: stepBuffer, size: 144 };
   const basin = [0, 1].map((now) => ({
     step: group(stepLayout, { 0: stepUniform, 1: ground.createView(), 2: waters[now].createView(), 3: airs[now].createView(), 4: drifts[now].createView(), 5: waters[1 - now].createView(), 6: airs[1 - now].createView(), 7: drifts[1 - now].createView(), 8: samplers.edge }),
     drop: group(dropLayout, { 0: stepUniform, 2: waters[now].createView(), 3: airs[now].createView(), 8: samplers.edge, 10: { buffer: dropBuffer } }),
@@ -244,13 +261,32 @@ export async function createRenderer(device, context, format, assets, hero, yaw,
     device.queue.submit([enc.finish()]);
     now = 1 - now;
   }
-  // `ages` lists, for each fixed step, the seconds since the blow landed.
-  function advanceBasin(ages, roaring) {
-    for (let from = 0; from < ages.length; from += BATCH) {
-      const batch = ages.slice(from, from + BATCH);
-      batch.forEach((age, i) => {
+  // `steps` lists, for each fixed step, up to 3 overlapping strike impulses with their current ages.
+  function advanceBasin(steps) {
+    for (let from = 0; from < steps.length; from += BATCH) {
+      const batch = steps.slice(from, from + BATCH);
+      batch.forEach((st, i) => {
         ticks++;
-        stepData.set([ticks * BASIN_STEP, age, +roaring, BASIN_STEP, hero[0], hero[2], yaw, ticks % 4096, +(ticks % DRIFT_STEPS === 0), +(ticks % DRIFT_STEPS === DRIFT_STEPS / 2), DROPS, 0], (i * SLOT) / 4);
+        const imps = st.impulses || [];
+        const base = (i * SLOT) / 4;
+        const primaryAge = imps.length ? imps[0].age : -1;
+        const primaryRoar = imps.some((im) => im.modeFlag > 0.5) ? 1 : 0;
+        stepData.set([
+          ticks * BASIN_STEP, primaryAge, primaryRoar, BASIN_STEP,
+          hero[0], hero[2], yaw, ticks % 4096,
+          +(ticks % DRIFT_STEPS === 0), +(ticks % DRIFT_STEPS === DRIFT_STEPS / 2), DROPS, 0,
+        ], base);
+        for (let k = 0; k < 3; k++) {
+          const im = imps[k];
+          if (im) {
+            stepData.set([
+              im.dirX, im.dirZ, im.coneHalf, im.strength,
+              im.age, im.duration, im.frontSpeed, im.modeFlag,
+            ], base + 12 + k * 8);
+          } else {
+            stepData.fill(0, base + 12 + k * 8, base + 20 + k * 8);
+          }
+        }
       });
       device.queue.writeBuffer(stepBuffer, 0, stepData, 0, (batch.length * SLOT) / 4);
       const enc = device.createCommandEncoder(), p = enc.beginComputePass({ label: 'basin' });
@@ -353,7 +389,13 @@ export async function createRenderer(device, context, format, assets, hero, yaw,
       p.setBindGroup(0, fixed); p.setBindGroup(1, wet);
       const mesh = (name, instances = 1) => { p.setPipeline(P[name]); p.setIndexBuffer(grids[name], 'uint32'); p.drawIndexed(grids[name].size / 4, instances); };
       if (!view.submerged) {
-        if (view.hero) { p.setPipeline(P.hero); p.draw(4); mesh('cloak'); }
+        if (view.hero) {
+          p.setPipeline(P.hero);
+          p.setVertexBuffer(0, heroVerts);
+          p.setIndexBuffer(heroIndices, 'uint16');
+          p.drawIndexed(indexCount);
+          mesh('cloak');
+        }
         p.setPipeline(P.rock); p.setVertexBuffer(0, columns); p.draw(columnCount);
       }
       p.setBindGroup(2, basin[now].shown);

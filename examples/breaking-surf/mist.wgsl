@@ -8,8 +8,9 @@ fn airborne(p: vec3f, lod: f32, fine: bool) -> f32 {
   let air = textureSampleLevel(basinAir, edge, uv, 0.);
   if (air.y < .004) { return 0.; }
   let base = textureSampleLevel(basinShape, edge, uv, lod).y;
-  let up = p.y - base; let lift = 2.5 + air.z * .62;
-  let body = air.y * m * exp(-max(up, 0.) / lift) * smoothstep(-6., 0., up);
+  let up = p.y - base;
+  let lift = 2.5 + air.z * .62 + F.shock.z * .65 * max(F.hand.w, .25);
+  let body = air.y * (1. + .28 * F.shock.z * max(F.hand.w, .25)) * m * exp(-max(up, 0.) / lift) * smoothstep(-6., 0., up);
   let t = F.view.z;
   let w = p + vec3f(-2., -2.6, 7.) * t;
   var n = textureSampleLevel(vapour, tile, w / 92., 0.).r * .62 + textureSampleLevel(vapour, tile, w.zxy / 37., 0.).g * .38;

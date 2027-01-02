@@ -13,17 +13,21 @@ struct Breach { q: vec3f, keep: f32, rim: f32 }
 // The shock front opens a canyon (punch) or an eye (roar) and rolls the displaced cloud up along its edges.
 fn breach(p: vec3f, fine: f32) -> Breach {
   var b = Breach(p, 1., 0.);
-  if (F.shock.z <= 0.) { return b; }
-  let d = punchDir(); let side = punchSide();
+  let cloudPower = F.impulse.w;
+  if (F.shock.z * cloudPower <= .005) { return b; }
+  let baseD = punchDir(); let baseS = punchSide();
+  let d = normalize(baseS * F.impulse.x + baseD * max(F.impulse.y, .1));
+  let side = vec2f(d.y, -d.x);
   let v = p.xz - F.hero.xz; let s = dot(v, d); let a = dot(v, side);
   let roar = F.shock.y > .5;
   let reach = F.shock.x * 9.;
-  var axis = side * sign(a); var gap = 0.; var span = 0.; var act = F.shock.z;
+  var axis = side * sign(a); var gap = 0.; var span = 0.; var act = F.shock.z * cloudPower;
   if (roar) {
     let r = length(v); axis = v / max(r, 1.);
     span = min(F.shock.x * 42., 10500.); gap = r - span;
   } else {
-    span = (230. + .235 * max(s + 500., 0.)) * smoothstep(-900., 900., s);
+    let coneMul = clamp(F.impulse.z / .46, .35, 1.25);
+    span = (230. * coneMul + .235 * coneMul * max(s + 500., 0.)) * smoothstep(-900., 900., s);
     gap = abs(a) - span;
     act *= 1. - smoothstep(reach * .8, reach, s);
   }

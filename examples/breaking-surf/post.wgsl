@@ -99,11 +99,20 @@ fn barrelMist(c: vec3f, r: vec3f, dist: f32, px: vec2f) -> vec3f {
     uv += (vec2f(w.b, w.a) - .5) * .10 * breach;
   }
   let front = F.shock.w * 2.4;
-  if (F.shock.z > 0. && F.shock.w < 1.1) {
-    let c = project(F.hero.xyz + vec3f(punchDir().x, 1.3, punchDir().y));
+  if ((F.shock.z > 0. && F.shock.w < 1.1) || F.sun.w > .08) {
+    let c = project(F.hand.xyz);
     if (c.w > .2) {
       let at = vec2f(c.x, -c.y) / c.w * .5 + .5; let v = (uv - at) * vec2f(F.right.w, 1.); let d = length(v);
-      uv -= v / max(d, .01) * exp(-pow((d - front * .55) / .05, 2.)) * .020 * (1. - F.shock.w / 1.1);
+      // Outward shockwave refraction ring scaled by move strength
+      if (F.shock.z > 0. && F.shock.w < 1.1) {
+        let amp = .022 * max(F.hand.w, .35) * (1. - F.shock.w / 1.1);
+        uv -= v / max(d, .01) * exp(-pow((d - front * .55) / .05, 2.)) * amp;
+      }
+      // Inward air-compression distortion while coiling for Charged Heavy Punch
+      if (F.sun.w > .08) {
+        let pulse = .5 + .5 * sin(F.view.z * 22. - d * 42.);
+        uv += v / max(d, .01) * exp(-d * d * 55.) * .014 * F.sun.w * (.65 + .35 * pulse);
+      }
     }
   }
   uv = clamp(uv, vec2f(.001), vec2f(.999));
@@ -122,11 +131,11 @@ fn barrelMist(c: vec3f, r: vec3f, dist: f32, px: vec2f) -> vec3f {
     c = air(c, r, dist, sky, i.p.xy);
     if (F.basin.x > 0.) { let m = mistLayer(uv, raw); c = c * (1. - m.a) + m.rgb; }
     c = barrelMist(c, r, dist, i.p.xy);
-    let fist = F.hero.xyz + vec3f(punchDir().x * .85, 1.28, punchDir().y * .85) - F.eye.xyz;
+    let fist = F.hand.xyz - F.eye.xyz;
     let near = dot(fist, r); let off = length(fist - r * near);
     if (near > 0. && near < dist + 1.2) {
-      let burst = F.shock.z * exp(-F.shock.w * 3.4);
-      c += vec3f(.75, .92, 1.1) * (F.sun.w * .045 * exp(-off * off * 16.) + burst * .38 * exp(-off * 3.2));
+      let burst = F.shock.z * exp(-F.shock.w * 3.4) * max(F.hand.w, .4);
+      c += vec3f(.72, .92, 1.18) * (F.sun.w * .085 * exp(-off * off * 14.) + burst * .42 * exp(-off * 3.0));
     }
   }
   if (breach > .003) {
