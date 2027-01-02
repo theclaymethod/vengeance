@@ -6,6 +6,7 @@ struct Camera{
  state:vec4f, // beacon states, gate Z, charged
  fx:vec4f, // radius, distance, live fraction, destination
  lamp:vec4f, // lantern intensity, inward speed, live image scale, full-screen pass
+ optics:vec4f, // pocket marble glass lens blend (0..1)
 }
 @group(0) @binding(0) var<uniform> c:Camera;
 @group(0) @binding(1) var lighting:texture_3d<f32>;
@@ -384,9 +385,10 @@ fn entrance(uv:vec2f)->vec3f{
  let normal=tangent/max(.0001,length(tangent));
  // The two halves bend symmetrically at contact. Compress the elliptic
  // integral to the live camera's field of view, including grazing rays.
- let bend=tanh(.31*ellisExcess(q));
+ let marble=c.optics.x*(1.-neck);
+ let bend=tanh((.31+.22*marble)*ellisExcess(q));
  let side=mu/sqrt(.065+mu*mu);
- let angle=mix(asin(saturate(radius/c.fx.y))*(1.35*bend+.115*q*pulse),
+ let angle=mix(asin(saturate(radius/c.fx.y))*((1.35+.32*marble)*bend+.115*q*pulse+.18*marble*q*q*q),
                side*(.16*impact+.16*bend),neck);
  let bent=d*cos(angle)+normal*sin(angle);
  let ndc=c.zoom*vec2f(dot(bent,c.right)/c.aspect,dot(bent,c.up))/max(.1,dot(bent,c.forward));
@@ -399,10 +401,28 @@ fn entrance(uv:vec2f)->vec3f{
  var rgb=vec3f(0);
  if transmit>0. {
    rgb=entrance(uv);
-   if q>.80 {
-     let split=(base-uv)*(.003*smoothstep(.80,.98,q)*(1.-neck));
+   let dispStart=mix(.80,.42,marble);
+   if q>dispStart {
+     let dispAmt=mix(.003,.011,marble)*smoothstep(dispStart,.98,q)*(1.-neck);
+     let split=(base-uv)*dispAmt;
      rgb.r=entrance(uv+split).r;
      rgb.b=entrance(uv-split).b;
+   }
+   if marble>.001 {
+     // Crown-glass marble shell: subtle inner-edge cool tint + dual studio/sky Fresnel speculars.
+     let hitDist=max(.025,along-sqrt(max(0.,radius*radius-radial*radial)));
+     let surfN=normalize(d*hitDist-offset);
+     let ndv=saturate(dot(-d,surfN));
+     let fresnel=.04+.96*pow(1.-ndv,4.);
+     let refl=reflect(d,surfN);
+     let keyDir=normalize(vec3f(-.46,.78,-.42));
+     let fillDir=normalize(vec3f(.62,.36,-.69));
+     let specKey=pow(saturate(dot(refl,keyDir)),64.)*1.35+pow(saturate(dot(refl,keyDir)),12.)*.18;
+     let specFill=pow(saturate(dot(refl,fillDir)),28.)*.45;
+     let glassRim=smoothstep(.64,.99,q);
+     let skyTint=mix(vec3f(.42,.66,.95),vec3f(1.,.82,.64),saturate(refl.y*.5+.5));
+     rgb=mix(rgb,rgb*vec3f(.87,.95,1.05),marble*.26*pow(q,2.5));
+     rgb+=marble*(skyTint*fresnel*.48+vec3f(.96,.98,1.)*specKey+vec3f(.62,.86,1.)*specFill+vec3f(.72,.92,1.)*glassRim*fresnel*.28);
    }
  }
  if inside && transmit<1. {
@@ -410,8 +430,9 @@ fn entrance(uv:vec2f)->vec3f{
    rgb=mix(src(localUV*vec2f(.5,-.5)+.5).rgb,rgb,transmit);
  } else {rgb*=transmit;}
  let tint=mix(glows[u32(c.fx.w)],glows[u32(c.world)],.5*neck);
+ let rimColor=mix(mix(tint,vec3f(1),.42),vec3f(.78,.94,1.),marble*.55);
  let rim=(.19*exp(-abs(edge)*42.)+.8*exp(-abs(edge)*240.))*(.72+.28*c.state.w)*(1.-.78*neck);
- return Overlay(depth,vec4f(rgb+rim*mix(tint,vec3f(1),.42),select(transmit,1.,inside)));
+ return Overlay(depth,vec4f(rgb+rim*rimColor,select(transmit,1.,inside)));
 }
 struct Sprite{@builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) @interpolate(flat) id:u32}
 @vertex fn sprite(@builtin(vertex_index) v:u32,@builtin(instance_index) id:u32)->Sprite{

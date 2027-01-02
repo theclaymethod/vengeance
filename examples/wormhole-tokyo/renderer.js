@@ -201,7 +201,7 @@ export async function engine(canvas, mode, onLost) {
     }
   }
   function view(slot, face, cube) {
-    const camera = buffer(112, U.UNIFORM | U.COPY_DST)
+    const camera = buffer(128, U.UNIFORM | U.COPY_DST)
     const sets = [
       group(sky, [camera]),
       group(scene, { 0: camera, 1: slot.volume, 2: sampler, 5: stone, 6: repeat, 7: glyphs }),
@@ -284,7 +284,7 @@ export async function engine(canvas, mode, onLost) {
   let destinationDraws = 0,
     meshDraws = 0,
     draws = 0
-  const cameraData = new Float32Array(28)
+  const cameraData = new Float32Array(32)
   function warm(id) {
     const event = slots[id % 2].set(id)
     if (!event) return
@@ -343,6 +343,10 @@ export async function engine(canvas, mode, onLost) {
       cameraData[26] = scale
       // Use the same decision as the loadOp, even at a float32 boundary.
       cameraData[27] = Number(throat)
+      cameraData[28] = s.marble ?? 0
+      cameraData[29] = 0
+      cameraData[30] = 0
+      cameraData[31] = 0
       queue.writeBuffer(view.camera, 0, cameraData)
       const pass = enc.beginRenderPass({
         colorAttachments: [

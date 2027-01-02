@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <title>Singularity</title>
+    <title>Pocket &amp; Wormhole Tokyo · Relic</title>
     <link rel="icon" href="data:," />
     <style>
       * {
@@ -81,6 +81,7 @@
       }
       button:active,
       #lamp[aria-pressed='true'],
+      #lens[aria-pressed='true'],
       button:focus-visible {
         background: #fff;
         color: #111;
@@ -121,6 +122,11 @@
       #lamp[aria-pressed='true'] {
         background: #ffdc97;
         color: #311807;
+      }
+      #lens[aria-pressed='true'] {
+        background: #d7f3ff;
+        color: #0b1c26;
+        border-color: transparent;
       }
       #forward {
         display: none;
@@ -172,7 +178,7 @@
           border-color: #fff5;
         }
         output {
-          bottom: max(86px, calc(env(safe-area-inset-bottom) + 76px));
+          bottom: max(140px, calc(env(safe-area-inset-bottom) + 128px));
           font-size: 14px;
         }
       }
@@ -262,6 +268,11 @@
                 d="M9 6V4a3 3 0 0 1 6 0v2M5 9l3-3h8l3 3H5Zm2 0-1 10h12L17 9M5 22h14M12 12v4"
               /></svg
             >Lantern
+          </button></ui-button
+        >
+        <ui-button
+          ><button id="lens" title="Toggle Pocket Marble glass lens (M)" aria-pressed="true">
+            Pocket Marble
           </button></ui-button
         >
         <ui-button id="fly"><button>Auto-Fly</button></ui-button>

@@ -102,6 +102,8 @@ function play(gpu) {
     done = false,
     lantern = false,
     brightness = 0,
+    marble = true,
+    marbleBlend = 1,
     held = null,
     stepUntil = 0
   let audio = null
@@ -186,10 +188,16 @@ function play(gpu) {
   fly.onclick = () => (trip ? stop() : startTrip('auto'))
   dive.onclick = () => startTrip('dive')
   const lamp = $('#lamp'),
+    lens = $('#lens'),
     forward = $('#forward')
   lamp.onclick = () => {
     lantern = !lantern
     lamp.setAttribute('aria-pressed', String(lantern))
+  }
+  lens.onclick = () => {
+    marble = !marble
+    lens.setAttribute('aria-pressed', String(marble))
+    lens.textContent = marble ? 'Pocket Marble' : 'Dive Portal'
   }
   // A quick tap advances one metre. Capture keeps a hold independent
   // of a second finger steering the canvas, even outside the button.
@@ -220,6 +228,7 @@ function play(gpu) {
     if (e.repeat) return
     enable()
     if (e.code === 'KeyL') lamp.click()
+    if (e.code === 'KeyM') lens.click()
     if (e.code === 'KeyH') hud.hidden = !hud.hidden
     if (e.code === 'Escape') stop()
     if (/^(Key[WASDQE]|Arrow(Left|Right|Up|Down))$/.test(e.code)) {
@@ -299,11 +308,13 @@ function play(gpu) {
     s.destinationLit = history[s.fx[3]]
     s.zoom *= Math.min(1, 0.48 + (0.52 * innerWidth) / innerHeight)
     s.lantern = brightness
+    s.marble = marbleBlend
     s.approachSpeed = approachSpeed
     return s
   }
   function update(dt) {
     brightness += (Number(lantern) - brightness) * (1 - Math.exp(-dt * 9))
+    marbleBlend += (Number(marble) - marbleBlend) * (1 - Math.exp(-dt * 8))
     const previousEye = eye
     const lit = history[world]
     if (arrival?.velocity) {
@@ -465,7 +476,7 @@ function play(gpu) {
     get state() {
       const dir = eye[2] < 0 ? -1 : 1
       const l = dir * (Math.hypot(...sub(eye, gate(dir))) - radius)
-      return { world, eye, yaw, pitch, history, trip, done, time, brightness, l }
+      return { world, eye, yaw, pitch, history, trip, done, time, brightness, marble, l }
     },
   }
   raf = requestAnimationFrame(draw)

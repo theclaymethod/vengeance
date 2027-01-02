@@ -11,21 +11,26 @@ const HERO_TARGET = [0.06, 0.42, 1.24]
 const HERO_FOV_DEG = 59.0
 
 const PRESETS = {
-  oak:     { floor: [0.56, 0.30, 0.11], wall: [0.80, 0.78, 0.74], rough: 0.55, az: -6, el: 36 },
-  crimson: { floor: [0.74, 0.045, 0.075], wall: [0.80, 0.78, 0.74], rough: 0.88, az: -6, el: 36 },
-  emerald: { floor: [0.045, 0.62, 0.24], wall: [0.80, 0.78, 0.74], rough: 0.18, az: -6, el: 36 },
-  gold:    { floor: [0.92, 0.68, 0.12], wall: [0.80, 0.78, 0.74], rough: 0.22, az: -6, el: 36 },
-  cobalt:  { floor: [0.76, 0.74, 0.70], wall: [0.09, 0.24, 0.78], rough: 0.82, az: -6, el: 36 },
+  oak:      { floor: [0.56, 0.30, 0.11], wall: [0.80, 0.78, 0.74], rough: 0.55, az: -6, el: 36, golden: 0 },
+  crimson:  { floor: [0.74, 0.045, 0.075], wall: [0.80, 0.78, 0.74], rough: 0.88, az: -6, el: 36, golden: 0 },
+  emerald:  { floor: [0.045, 0.62, 0.24], wall: [0.80, 0.78, 0.74], rough: 0.18, az: -6, el: 36, golden: 0 },
+  gold:     { floor: [0.92, 0.68, 0.12], wall: [0.80, 0.78, 0.74], rough: 0.22, az: -6, el: 36, golden: 0 },
+  cobalt:   { floor: [0.76, 0.74, 0.70], wall: [0.09, 0.24, 0.78], rough: 0.82, az: -6, el: 36, golden: 0 },
+  sunspire: { floor: [0.06, 0.58, 0.62], wall: [0.86, 0.42, 0.18], rough: 0.14, az: -22, el: 21, golden: 1 },
 }
 
-const SKY_CLEAR = (() => {
-  const lin = [0.48 * 0.36, 0.60 * 0.36, 0.82 * 0.36]
-  const tm = lin.map((v) => {
-    const c = Math.max(0, v) * 0.92
-    return Math.min(1, Math.max(0, (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14)))
-  })
-  return tm.map((x) => (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055))
-})()
+const HAS_GT = new Set(['oak', 'crimson', 'emerald', 'gold', 'cobalt'])
+
+const tonemapClear = (lin) =>
+  lin
+    .map((v) => {
+      const c = Math.max(0, v) * 0.92
+      return Math.min(1, Math.max(0, (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14)))
+    })
+    .map((x) => (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055))
+
+const SKY_CLEAR = tonemapClear([0.48 * 0.36, 0.60 * 0.36, 0.82 * 0.36])
+const SKY_CLEAR_GOLDEN = tonemapClear([0.92 * 0.36, 0.62 * 0.36, 0.42 * 0.36])
 
 // Exact spherical orbit state derived from HERO_EYE -> HERO_TARGET
 function heroOrbit() {
@@ -50,6 +55,7 @@ const state = {
   rough: PRESETS.oak.rough,
   az: PRESETS.oak.az,
   el: PRESETS.oak.el,
+  golden: PRESETS.oak.golden,
   cam: heroOrbit(),
 }
 
@@ -231,8 +237,9 @@ function syncUI() {
   for (const id of ['floorColor', 'wallColor', 'roughness', 'sunAz', 'sunEl', 'resetCam']) {
     $(`#${id}`).disabled = isGT
   }
-  $('#modes [data-mode="gt"]').disabled = !state.preset
+  $('#modes [data-mode="gt"]').disabled = !HAS_GT.has(state.preset)
   statusEl.textContent = isGT ? 'Recorded view. Choose a live lighting mode to orbit.'
+    : state.preset === 'sunspire' ? 'Golden-hour Sunspire study. Drag to orbit or adjust the sun.'
     : !state.preset ? 'Choose a room finish to compare with a reference.'
     : 'Drag to orbit. Change the finish to see where its color lands.'
   if (isGT) {
@@ -271,6 +278,8 @@ function applyPreset(name) {
   state.rough = p.rough
   state.az = p.az
   state.el = p.el
+  state.golden = p.golden || 0
+  if (state.mode === 'gt' && !HAS_GT.has(name)) state.mode = '2'
   syncUI()
 }
 
@@ -353,6 +362,7 @@ window.__lab = {
     if (patch.rough !== undefined) state.rough = Number(patch.rough)
     if (patch.az !== undefined) state.az = Number(patch.az)
     if (patch.el !== undefined) state.el = Number(patch.el)
+    if (patch.golden !== undefined) state.golden = Number(patch.golden)
     if (patch.eye && patch.target) {
       customCameraActive = true
       state.cam = { ...state.cam, eye: patch.eye, target: patch.target, fovDeg: patch.fovDeg || HERO_FOV_DEG }
@@ -525,8 +535,15 @@ async function init() {
     uData.set([sdir[0], sdir[1], sdir[2], 0], 20)
     uData.set([state.floor[0], state.floor[1], state.floor[2], state.rough], 24)
     uData.set([state.wall[0], state.wall[1], state.wall[2], 0.78], 28)
-    uData.set([Number(state.mode), 1, 0, 0], 32)
+    uData.set([Number(state.mode), 1, state.golden || 0, 0], 32)
     device.queue.writeBuffer(uniformBuf, 0, uData)
+
+    const g = state.golden || 0
+    const clear = [
+      SKY_CLEAR[0] * (1 - g) + SKY_CLEAR_GOLDEN[0] * g,
+      SKY_CLEAR[1] * (1 - g) + SKY_CLEAR_GOLDEN[1] * g,
+      SKY_CLEAR[2] * (1 - g) + SKY_CLEAR_GOLDEN[2] * g,
+    ]
 
     const enc = device.createCommandEncoder()
     const pass = enc.beginRenderPass({
@@ -534,7 +551,7 @@ async function init() {
         view: ctx.getCurrentTexture().createView(),
         loadOp: 'clear',
         storeOp: 'store',
-        clearValue: { r: SKY_CLEAR[0], g: SKY_CLEAR[1], b: SKY_CLEAR[2], a: 1 },
+        clearValue: { r: clear[0], g: clear[1], b: clear[2], a: 1 },
       }],
       depthStencilAttachment: {
         view: depthView,

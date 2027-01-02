@@ -8,7 +8,7 @@ struct Uniforms {
     floor_mat : vec4f, // rgb linear albedo, roughness
     wall_mat  : vec4f, // rgb linear albedo, roughness
     // mode: 0=direct_only, 1=concat, 2=film, 3=indirect_only_film, 4=indirect_only_concat
-    // flags.y = show_tone (1.0)
+    // flags.y = show_tone (1.0), flags.z = golden_hour (0..1)
     flags     : vec4f,
 }
 
@@ -272,13 +272,13 @@ fn rect_sky_factor(p : vec3f, n : vec3f, center : vec3f, face_n : vec3f, area : 
     return (area * c1 * c2) / (PI * d2 + area * 0.85);
 }
 
-fn direct_sky_irr(p : vec3f, n : vec3f) -> vec3f {
+fn direct_sky_irr(p : vec3f, n : vec3f, sky_col : vec3f) -> vec3f {
     // Open right window (facing -X into room) + open front wall (facing +Y into room)
     // Pure closed-form geometry form factor calibrated to Cycles sky-only DiffDir.
     let f_win = rect_sky_factor(p, n, vec3f(2.2, 0.0, 1.3), vec3f(-1.0, 0.0, 0.0), 4.62);
     let f_front = rect_sky_factor(p, n, vec3f(0.0, -2.6, 1.4), vec3f(0.0, 1.0, 0.0), 12.32);
     let f = clamp(0.2566 * f_win + 0.9776 * f_front + 0.0366, 0.0, 1.0);
-    return SKY_COLOR * (SKY_STR * f);
+    return sky_col * (SKY_STR * f);
 }
 
 fn ggx_spec(n : vec3f, v : vec3f, l : vec3f, rough : f32) -> f32 {
@@ -336,9 +336,15 @@ fn fs_main(s : VSOut) -> @location(0) vec4f {
     let rough = surface_roughness(s.tag);
 
     let mode = i32(round(u.flags.x));
+    let golden = clamp(u.flags.z, 0.0, 1.0);
+    let sun_col = mix(SUN_COLOR, vec3f(1.0, 0.72, 0.36), golden);
+    let sky_col = mix(SKY_COLOR, vec3f(0.28, 0.64, 0.76), golden);
     var e_ind = vec3f(0.0);
     if (mode >= 1 && mode <= 4) {
         e_ind = indirect(encode_spatial(s.p, n, s.tag, sdir), mode == 1 || mode == 4);
+        if (golden > 0.0) {
+            e_ind *= mix(vec3f(1.0), vec3f(1.08, 0.92, 0.78), golden);
+        }
     }
 
     if (mode == 3 || mode == 4) {
@@ -350,8 +356,8 @@ fn fs_main(s : VSOut) -> @location(0) vec4f {
     let shadow = direct_sun_shadow(s.p, n, sdir);
     let ndl = max(0.0, dot(n, sdir));
     let ndv = max(0.0, dot(n, v));
-    let sun_diff_irr = SUN_COLOR * (SUN_ENERGY / PI) * ndl * shadow;
-    let sky_irr = direct_sky_irr(s.p, n);
+    let sun_diff_irr = sun_col * (SUN_ENERGY / PI) * ndl * shadow;
+    let sky_irr = direct_sky_irr(s.p, n, sky_col);
 
     // Principled BSDF dielectric Fresnel energy conservation (Specular IOR 0.5 -> F0 = 0.04)
     let fresnel_d = 0.04 + 0.96 * pow(1.0 - ndv, 5.0) * (1.0 - rough * 0.65);
@@ -359,12 +365,12 @@ fn fs_main(s : VSOut) -> @location(0) vec4f {
 
     // Direct sun GGX specular highlight (responds live to floor_roughness!)
     let spec = ggx_spec(n, v, sdir, rough);
-    lin += SUN_COLOR * SUN_ENERGY * spec * shadow;
+    lin += sun_col * SUN_ENERGY * spec * shadow;
 
     // Gentle glossy Fresnel reflection on dielectric surfaces (0 rays)
     let smooth_w = clamp(1.0 - rough, 0.0, 1.0);
     let f_env = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
-    let env_col = mix(SKY_COLOR * SKY_STR * 0.38, e_ind * 0.65 + SKY_COLOR * SKY_STR * 0.25, f32(mode > 0));
+    let env_col = mix(sky_col * SKY_STR * 0.38, e_ind * 0.65 + sky_col * SKY_STR * 0.25, f32(mode > 0));
     lin += env_col * f_env * mix(0.18, 0.95, smooth_w * smooth_w);
 
     let out_col = linear_to_srgb(tonemap_aces(lin));

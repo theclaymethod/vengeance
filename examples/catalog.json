@@ -18,16 +18,6 @@
       ]
     },
     {
-      "id": "sunspire",
-      "title": "Sunspire Citadel",
-      "tier": "showcase",
-      "summary": "Fly beneath seven viaducts at golden hour and move the sun.",
-      "alt": "Red stone viaducts recede over turquoise water in low sun.",
-      "thumb": "./examples/thumbs/sunspire.webp",
-      "embed": "https://claytonkim.com/experiments/sunspire-webgpu/",
-      "page": "https://claytonkim.com/experiments/sunspire"
-    },
-    {
       "id": "origami",
       "title": "Paper Alchemy",
       "tier": "showcase",
@@ -79,10 +69,10 @@
     },
     {
       "id": "statue",
-      "title": "Statue",
-      "tier": "primitive",
-      "summary": "Paint the floor crimson or emerald and watch the color climb onto the sculpture.",
-      "alt": "A white sculpture in a white room, tinted pink by a crimson floor.",
+      "title": "Statue & Sunspire",
+      "tier": "showcase",
+      "summary": "Paint the room crimson, emerald, or golden-hour Sunspire amber-to-turquoise and watch real-time neural bounce light climb onto the sculpture.",
+      "alt": "A white sculpture in a sunlit room tinted by real-time neural bounce light.",
       "thumb": "./examples/thumbs/statue.webp",
       "embed": "./examples/statue/",
       "source": "https://github.com/theclaymethod/relic/tree/main/examples/statue"
@@ -91,7 +81,7 @@
       "id": "slop-city",
       "title": "Slop City",
       "tier": "showcase",
-      "summary": "Drive or web-swing down a 182-metre avenue through rain, fog, neon and noir.",
+      "summary": "Explore a San Francisco hills open-world city—eject from an F/A-18 into a wingsuit, web-swing between towers, and trigger live building collapse.",
       "alt": "An orange car drives past neon shopfronts reflected in the rain-soaked avenue.",
       "thumb": "./examples/thumbs/slop-city.webp",
       "embed": "./examples/slop-city/",
@@ -181,16 +171,6 @@
       ]
     },
     {
-      "id": "pocket-tokyo",
-      "title": "Pocket Tokyo",
-      "tier": "showcase",
-      "summary": "Dive through a glass marble into Shinjuku after rain.",
-      "alt": "A glass marble on a sunlit desk holds a neon Tokyo street.",
-      "thumb": "./examples/thumbs/pocket-tokyo.webp",
-      "embed": "https://claytonkim.com/experiments/pocket-tokyo-webgpu/",
-      "page": "https://claytonkim.com/experiments/pocket-tokyo"
-    },
-    {
       "id": "pool",
       "title": "Pool",
       "tier": "showcase",
@@ -231,9 +211,9 @@
     },
     {
       "id": "wormhole-tokyo",
-      "title": "Wormhole Tokyo",
+      "title": "Pocket & Wormhole Tokyo",
       "tier": "showcase",
-      "summary": "Light two beacons in Kyoto, then fly through the sphere into Tokyo.",
+      "summary": "Peer into a glass marble of Shinjuku after rain, light two beacons in Kyoto, and dive through the portal into Tokyo.",
       "alt": "A wet Tokyo alley lined with red lanterns leads to a bright corner shop beneath a layered skyline.",
       "thumb": "./examples/thumbs/wormhole-tokyo.webp",
       "embed": "./examples/wormhole-tokyo/",
