@@ -32,12 +32,13 @@ const HARMONICS = [
 ];
 
 // Perpetual living cycle (seconds):
-//   0.0 -  6.5s : Act 1 — Close-up golden dune collapse + 20k individual sand grains
-//   6.5 - 10.0s : Act 2 — Smooth fly-up / zoom-out + seismic earthquake shockwave
-//  10.0 - 16.5s : Act 3a — Aerial Chladni Plate resonant dunes (mode 2,3)
-//  16.5 - 23.0s : Act 3b — Live harmonic shift (mode 3,5) reforming dunes
-//  23.0 - 26.0s : Smooth descent back to close-up hero ridge
-const CYCLE_LEN = 26.0;
+//   0.0 -  6.0s : Act 1 — Close-up golden dune collapse + 20k individual sand grains
+//   6.0 - 10.8s : Act 2 — Smooth fly-up / zoom-out + rolling seismic shockwave
+//  10.8 - 16.0s : Act 3a — Grand aerial Chladni Plate resonant megadunes (mode 2,3)
+//  16.0 - 20.2s : Act 3b — Monumental 4.2s tectonic harmonic morph (mode 3,5)
+//  20.2 - 26.2s : Act 3c — Slow geological Sahara drift (mode 3,5)
+//  26.2 - 29.8s : Smooth descent back to close-up hero ridge
+const CYCLE_LEN = 30.0;
 const AVALANCHE_DUR = 5.4;
 const HEAL_DUR = 1.6;
 
@@ -218,9 +219,9 @@ async function start() {
   });
   device.queue.writeBuffer(weightBuf, 0, assets.unpacked);
 
-  // Uniform Params buffer: 68 floats = 272 bytes
+  // Uniform Params buffer: 72 floats = 288 bytes (includes geo_fx time-dilation vec4f)
   const uniformBuf = device.createBuffer({
-    size: 272,
+    size: 288,
     usage: U.UNIFORM | U.COPY_DST,
   });
 
@@ -409,11 +410,43 @@ async function start() {
 
   // Interactive & Choreography State
   let simTime = 0;
+  let geoPhase = 0;
   let lastSimTime = -1;
   let lastWall = performance.now();
   let lastVP = null;
   let readIdx = 0;
   let simInitialized = false;
+
+  // Scale-coupled geological time dilation ("Bigger => slower, grander movement"):
+  //   14 m close-up  -> geoRate = 1.000 (crisp, lively grain cascade & saltation)
+  //  3450 m (~1075 m alt) -> geoRate ≈ 0.085 (~11.8x slower monumental Sahara inertia)
+  function computeGeoRate(camDist) {
+    const scaleRatio = Math.max(camDist / closeCam.dist, 1.0);
+    return clamp(Math.pow(scaleRatio, -0.448), 0.055, 1.0);
+  }
+
+  function goalCamDistForFly(fly) {
+    const logDist = mix(Math.log(closeCam.dist), Math.log(aerialCam.dist), fly);
+    return clamp(Math.exp(logDist) * userOffset.distScale, 8.5, 7800.0);
+  }
+
+  // Deterministic integrated geological phase for ?fixed / window.duneFrame(t) seeks
+  function computeFixedGeoPhase(t) {
+    if (t <= 0) return 0;
+    const steps = 48;
+    const h = t / steps;
+    let sum = 0;
+    for (let i = 0; i <= steps; i++) {
+      const s = i * h;
+      let flyS = quinticSmoothstep(1.35, 3.35, s);
+      if (manualMode === 'closeup') flyS = 0;
+      else if (manualMode === 'quake') flyS = 1;
+      const r = computeGeoRate(goalCamDistForFly(flyS));
+      const w = (i === 0 || i === steps) ? 0.5 : 1.0;
+      sum += w * r;
+    }
+    return sum * h;
+  }
 
   // manualMode: 'auto' | 'closeup' | 'quake'
   let manualMode = 'auto';
@@ -474,6 +507,7 @@ async function start() {
     userOffset = { yaw: 0, pitch: 0, distScale: 1.0 };
     manualSteps.length = 0;
     simTime = 0;
+    geoPhase = 0;
     lastSimTime = -1;
     simInitialized = false;
     updateQuakeButton(false);
@@ -585,21 +619,22 @@ async function start() {
     let hIdx = harmonicIdx;
     let prevHIdx = prevHarmonicIdx;
     let modeBlend = 1.0;
+    let morphDur = 1.35;
     let orbitYaw = 0;
 
     if (fixed) {
       // Deterministic 5.0s cinema arc:
       // 0.00 - 1.35s: Close-up individual sand grains & 2,400 B INT8 neural avalanche collapse
-      // 1.35 - 3.35s: Smooth logarithmic fly-up (14m -> 3,350m) + kilometer seismic shockwave
+      // 1.35 - 3.35s: Smooth logarithmic fly-up (14m -> 3,450m) + kilometer seismic shockwave
       // 3.35 - 5.00s: Grand multi-kilometer Sahara vista of resonant Chladni megadunes
       fly = quinticSmoothstep(1.35, 3.35, t);
       quakeAmp = smoothstep(1.30, 2.45, t);
-      if (t >= 1.30 && t <= 3.40) {
-        const qt = (t - 1.30) / 2.10;
+      if (t >= 1.30 && t <= 3.60) {
+        const qt = (t - 1.30) / 2.30;
         shockRadius = qt * 34.0;
-        regShockRadius = qt * 5200.0;
+        regShockRadius = quinticSmoothstep(0.0, 1.0, qt) * 5200.0;
         shockAmp = Math.sin(qt * Math.PI);
-        tremor = Math.sin(qt * Math.PI) * 0.22;
+        tremor = Math.sin(qt * Math.PI) * mix(0.22, 0.14, fly);
       }
       if (manualMode === 'closeup') {
         fly = 0;
@@ -610,7 +645,9 @@ async function start() {
         fly = 1;
         quakeAmp = 1;
       }
-      orbitYaw = quinticSmoothstep(3.2, 5.0, t) * 0.22;
+      morphDur = mix(1.35, 4.2, smoothstep(0.15, 0.85, fly));
+      // Stately monumental aerial drift in fixed cinema arc (heavy kilometer-scale inertia)
+      orbitYaw = quinticSmoothstep(3.2, 5.0, t) * 0.010;
       hIdx = harmonicIdx;
       prevHIdx = harmonicIdx;
     } else if (manualMode === 'closeup') {
@@ -620,69 +657,75 @@ async function start() {
       prevHIdx = harmonicIdx;
     } else if (manualMode === 'quake') {
       const qAge = Math.max(0, t - manualQuakeStart);
-      fly = quinticSmoothstep(0.0, 2.2, qAge);
-      quakeAmp = smoothstep(0.0, 1.0, qAge);
-      if (qAge < 2.6) {
-        const qt = qAge / 2.6;
+      fly = quinticSmoothstep(0.0, 2.6, qAge);
+      quakeAmp = smoothstep(0.0, 1.2, qAge);
+      const shockDur = mix(2.6, 5.2, smoothstep(0.15, 0.85, fly));
+      if (qAge < shockDur) {
+        const qt = qAge / shockDur;
         shockRadius = qt * 36.0;
-        regShockRadius = qt * 5600.0;
+        regShockRadius = quinticSmoothstep(0.0, 1.0, qt) * 5600.0;
         shockAmp = Math.sin(qt * Math.PI);
-        tremor = Math.sin(qt * Math.PI) * 0.22;
+        tremor = Math.sin(qt * Math.PI) * mix(0.22, 0.13, fly);
       }
+      // Grand, weighty 4.2s tectonic harmonic morph at aerial scale with quintic easing
+      morphDur = mix(1.35, 4.2, smoothstep(0.15, 0.85, fly));
       const mAge = Math.max(0, t - modeShockTime);
-      modeBlend = quinticSmoothstep(0.0, 1.35, mAge);
-      if (mAge < 1.8) {
-        const mt = mAge / 1.8;
-        modeShock = 1.0 - mt;
-        regShockRadius = Math.max(regShockRadius, mt * 5800.0);
-        shockAmp = Math.max(shockAmp, Math.sin(mt * Math.PI) * 0.85);
-        tremor = Math.max(tremor, modeShock * 0.16);
+      modeBlend = quinticSmoothstep(0.0, morphDur, mAge);
+      const waveDur = morphDur * 1.12;
+      if (mAge < waveDur) {
+        const mt = mAge / waveDur;
+        modeShock = 1.0 - quinticSmoothstep(0.0, 1.0, mt);
+        regShockRadius = Math.max(regShockRadius, quinticSmoothstep(0.0, 1.0, mt) * 5800.0);
+        shockAmp = Math.max(shockAmp, Math.sin(mt * Math.PI) * 0.82);
+        tremor = Math.max(tremor, modeShock * mix(0.16, 0.11, fly));
       }
-      orbitYaw = t * 0.055;
+      // Slow, stately kilometer-scale aerial orbit (~14x slower than close-up pace)
+      orbitYaw = geoPhase * 0.045;
       hIdx = harmonicIdx;
       prevHIdx = prevHarmonicIdx;
     } else {
-      // Perpetual living loop (26s)
+      // Perpetual living loop (30s)
       const cyc = ((t % CYCLE_LEN) + CYCLE_LEN) % CYCLE_LEN;
-      const flyUp = quinticSmoothstep(6.0, 10.5, cyc);
-      const flyDown = 1.0 - quinticSmoothstep(22.8, 25.8, cyc);
+      const flyUp = quinticSmoothstep(6.0, 10.8, cyc);
+      const flyDown = 1.0 - quinticSmoothstep(26.2, 29.8, cyc);
       fly = flyUp * flyDown;
 
-      const qUp = smoothstep(5.9, 8.0, cyc);
-      const qDown = 1.0 - smoothstep(22.6, 24.4, cyc);
+      const qUp = smoothstep(5.9, 8.4, cyc);
+      const qDown = 1.0 - smoothstep(26.0, 28.0, cyc);
       quakeAmp = qUp * qDown;
 
-      if (cyc >= 5.9 && cyc <= 9.8) {
-        const qt = (cyc - 5.9) / 3.9;
+      if (cyc >= 5.9 && cyc <= 11.2) {
+        const qt = (cyc - 5.9) / 5.3;
         shockRadius = qt * 36.0;
-        regShockRadius = qt * 5800.0;
+        regShockRadius = quinticSmoothstep(0.0, 1.0, qt) * 5800.0;
         shockAmp = Math.sin(qt * Math.PI);
-        tremor = Math.sin(qt * Math.PI) * 0.22;
+        tremor = Math.sin(qt * Math.PI) * mix(0.22, 0.13, fly);
       }
 
-      // Live harmonic shift at cyc = 16.5s transforming the entire 12+ km Sahara floor!
-      const autoH = cyc >= 16.5 && cyc < 23.8 ? 1 : 0;
+      // Grand 4.2s tectonic harmonic shift at cyc = 16.0..20.2s transforming the 12+ km Sahara floor
+      morphDur = mix(1.35, 4.2, smoothstep(0.15, 0.85, fly));
+      const autoH = cyc >= 16.0 && cyc < 27.2 ? 1 : 0;
       if (autoH !== prevAutoHarmonic) {
         prevAutoHarmonic = autoH;
         modeShockTime = t;
       }
-      if (cyc >= 16.5 && cyc <= 18.6) {
-        const mt = (cyc - 16.5) / 2.1;
-        modeBlend = quinticSmoothstep(0.0, 0.72, mt);
-        modeShock = 1.0 - mt;
+      if (cyc >= 16.0 && cyc <= 20.5) {
+        const mt = (cyc - 16.0) / 4.5;
+        modeBlend = quinticSmoothstep(0.0, 4.2 / 4.5, mt);
+        modeShock = 1.0 - quinticSmoothstep(0.0, 1.0, mt);
         shockRadius = mt * 34.0;
-        regShockRadius = mt * 6000.0;
-        shockAmp = Math.max(shockAmp, Math.sin(mt * Math.PI) * 0.85);
-        tremor = Math.max(tremor, (1.0 - mt) * 0.18);
+        regShockRadius = quinticSmoothstep(0.0, 1.0, mt) * 6000.0;
+        shockAmp = Math.max(shockAmp, Math.sin(mt * Math.PI) * 0.82);
+        tremor = Math.max(tremor, modeShock * 0.12);
       }
 
-      orbitYaw = smoothstep(10.0, 23.0, cyc) * 0.48;
+      orbitYaw = smoothstep(10.8, 26.2, cyc) * 0.09;
       hIdx = (harmonicIdx + autoH) % HARMONICS.length;
       prevHIdx = (harmonicIdx + (autoH ? 0 : 1)) % HARMONICS.length;
       updateQuakeButton(quakeAmp > 0.35);
     }
 
-    return { fly, quakeAmp, shockRadius, regShockRadius, shockAmp, modeShock, tremor, hIdx, prevHIdx, modeBlend, orbitYaw };
+    return { fly, quakeAmp, shockRadius, regShockRadius, shockAmp, modeShock, tremor, hIdx, prevHIdx, modeBlend, morphDur, orbitYaw };
   }
 
   function computeActiveSteps(t) {
@@ -720,9 +763,9 @@ async function start() {
     return out;
   }
 
-  const uData = new Float32Array(68); // 272 bytes
+  const uData = new Float32Array(72); // 288 bytes
 
-  function writeUniforms(t, dtSim, w, h, dpr, choreo, vp, eye, tanHalfY, aspect, steps, resetFlag) {
+  function writeUniforms(t, dtSim, w, h, dpr, choreo, vp, eye, tanHalfY, aspect, steps, resetFlag, geoRateVal, geoPhaseVal) {
     // Low golden-hour Sahara sun raking across the dune & kilometer Chladni nodal ridges
     const sunRaw = [-0.92, 0.22, -0.30];
     const sunLen = Math.hypot(sunRaw[0], sunRaw[1], sunRaw[2]);
@@ -735,7 +778,7 @@ async function start() {
     uData.set([vp.right[0], vp.right[1], vp.right[2], tanHalfY * aspect], 4);
     uData.set([vp.up[0], vp.up[1], vp.up[2], tanHalfY], 8);
     uData.set([vp.fwd[0], vp.fwd[1], vp.fwd[2], aspect], 12);
-    uData.set([sun[0], sun[1], sun[2], t * 1.15], 16);
+    uData.set([sun[0], sun[1], sun[2], geoPhaseVal * 1.15], 16);
     uData.set(vp.m, 20);
     uData.set(steps[0], 36);
     uData.set(steps[1], 40);
@@ -745,6 +788,7 @@ async function start() {
     uData.set([choreo.shockRadius, choreo.shockAmp, choreo.modeShock, resetFlag ? 1.0 : 0.0], 56);
     uData.set([choreo.fly, Math.max(0, eye[1]), REGIONAL_SCALE, choreo.modeBlend], 60);
     uData.set([hmPrev.m, hmPrev.n, hmPrev.sign, choreo.regShockRadius], 64);
+    uData.set([geoRateVal, geoPhaseVal, geoPhaseVal * 0.42, 0.0], 68);
 
     device.queue.writeBuffer(uniformBuf, 0, uData);
   }
@@ -774,20 +818,15 @@ async function start() {
     gpass.end();
   }
 
-  function computeCamera(t, choreo, snap) {
+  function computeCamera(t, choreo, snap, geoPhaseVal) {
     const goalYaw = mix(closeCam.yaw, aerialCam.yaw + choreo.orbitYaw, choreo.fly) + userOffset.yaw;
     const goalPitch = clamp(
       mix(closeCam.pitch, aerialCam.pitch, choreo.fly) + userOffset.pitch,
       0.08,
       1.35,
     );
-    // Logarithmic distance interpolation for silky constant-apparent-speed zoom from 14m to 3,350m!
-    const logDist = mix(Math.log(closeCam.dist), Math.log(aerialCam.dist), choreo.fly);
-    const goalDist = clamp(
-      Math.exp(logDist) * userOffset.distScale,
-      8.5,
-      7800.0,
-    );
+    // Logarithmic distance interpolation for silky constant-apparent-speed zoom from 14m to 3,450m!
+    const goalDist = goalCamDistForFly(choreo.fly);
     const goalFocus = [
       mix(closeCam.focus[0], aerialCam.focus[0], choreo.fly),
       mix(closeCam.focus[1], aerialCam.focus[1], choreo.fly),
@@ -802,13 +841,15 @@ async function start() {
     cam.focus[1] += (goalFocus[1] - cam.focus[1]) * alpha;
     cam.focus[2] += (goalFocus[2] - cam.focus[2]) * alpha;
 
-    const driftYaw = fixed ? 0 : 0.026 * Math.sin(t * 0.22);
-    const driftPitch = fixed ? 0 : 0.010 * Math.sin(t * 0.17 + 0.8);
+    // Scale-coupled ambient drift: gentle breathing close-up, serene monumental steadiness at km altitude
+    const driftAmp = mix(1.0, 0.35, choreo.fly);
+    const driftYaw = fixed ? 0 : 0.024 * driftAmp * Math.sin(geoPhaseVal * 0.22);
+    const driftPitch = fixed ? 0 : 0.009 * driftAmp * Math.sin(geoPhaseVal * 0.17 + 0.8);
 
-    // Subtle seismic camera tremor scaled smoothly with altitude
-    const shakeScale = mix(1.0, 4.5, choreo.fly);
-    const shakeX = choreo.tremor * shakeScale * (Math.sin(t * 47.0) * 0.65 + Math.cos(t * 83.0) * 0.35);
-    const shakeY = choreo.tremor * shakeScale * (Math.cos(t * 53.0) * 0.55 + Math.sin(t * 91.0) * 0.45);
+    // Scale-coupled seismic camera tremor: crisp vibration close-up, heavy low-frequency tectonic rumble at km altitude
+    const shakeScale = mix(0.65, 3.6, choreo.fly);
+    const shakeX = choreo.tremor * shakeScale * (Math.sin(geoPhaseVal * 42.0) * 0.65 + Math.cos(geoPhaseVal * 74.0) * 0.35);
+    const shakeY = choreo.tremor * shakeScale * (Math.cos(geoPhaseVal * 48.0) * 0.55 + Math.sin(geoPhaseVal * 82.0) * 0.45);
 
     const yaw = cam.yaw + driftYaw;
     const pitch = cam.pitch + driftPitch;
@@ -818,7 +859,7 @@ async function start() {
       focus[1] + cam.dist * Math.sin(pitch) + shakeY,
       focus[2] + cam.dist * Math.cos(yaw) * Math.cos(pitch),
     ];
-    return { eye, focus };
+    return { eye, focus, dist: cam.dist };
   }
 
   function renderFrame(t, explicitDt = null, snapCam = false) {
@@ -830,13 +871,15 @@ async function start() {
     if (!simInitialized || (fixed && t < lastSimTime - 0.001)) {
       simInitialized = true;
       lastSimTime = 0;
+      geoPhase = 0;
       const initChoreo = evalChoreography(0);
       const initFovY = mix(0.72, 0.80, initChoreo.fly);
       const initTanHalfY = Math.tan(initFovY * 0.5);
-      const initCam = computeCamera(0, initChoreo, true);
+      const initCam = computeCamera(0, initChoreo, true, 0);
+      const initGeoRate = computeGeoRate(initCam.dist);
       const initNear = Math.max(0.2, initCam.eye[1] * 0.004);
       const initVP = mat4ViewProj(initCam.eye, initCam.focus, [0, 1, 0], initFovY, aspect, initNear, 24000.0);
-      writeUniforms(0, 1 / 60, w, h, dpr, initChoreo, initVP, initCam.eye, initTanHalfY, aspect, computeActiveSteps(0), true);
+      writeUniforms(0, 1 / 60, w, h, dpr, initChoreo, initVP, initCam.eye, initTanHalfY, aspect, computeActiveSteps(0), true, initGeoRate, 0);
       const initEnc = device.createCommandEncoder();
       encodeSimStep(initEnc, true, 1);
       device.queue.submit([initEnc.finish()]);
@@ -851,12 +894,14 @@ async function start() {
         const ts = lastSimTime + stepDt * s;
         const ch = evalChoreography(ts);
         if (ch.fly > 0.85) continue;
+        const gpS = computeFixedGeoPhase(ts);
         const fovS = mix(0.72, 0.80, ch.fly);
         const tanS = Math.tan(fovS * 0.5);
-        const cPos = computeCamera(ts, ch, true);
+        const cPos = computeCamera(ts, ch, true, gpS);
+        const grS = computeGeoRate(cPos.dist);
         const nearS = Math.max(0.2, cPos.eye[1] * 0.004);
         const vpS = mat4ViewProj(cPos.eye, cPos.focus, [0, 1, 0], fovS, aspect, nearS, 24000.0);
-        writeUniforms(ts, Math.min(stepDt, 1 / 45), w, h, dpr, ch, vpS, cPos.eye, tanS, aspect, computeActiveSteps(ts), false);
+        writeUniforms(ts, Math.min(stepDt, 1 / 45), w, h, dpr, ch, vpS, cPos.eye, tanS, aspect, computeActiveSteps(ts), false, grS, gpS);
         const subEnc = device.createCommandEncoder();
         encodeSimStep(subEnc, false, 2);
         device.queue.submit([subEnc.finish()]);
@@ -867,15 +912,34 @@ async function start() {
     lastSimTime = t;
 
     const choreo = evalChoreography(t);
+    const geoRateNow = computeGeoRate(fixed || snapCam ? goalCamDistForFly(choreo.fly) : cam.dist);
+    if (fixed) {
+      geoPhase = computeFixedGeoPhase(t);
+    } else if (deltaT > 0) {
+      geoPhase += Math.min(deltaT, 0.05) * geoRateNow;
+    }
+
     const fovY = mix(0.72, 0.80, choreo.fly);
     const tanHalfY = Math.tan(fovY * 0.5);
-    const { eye, focus } = computeCamera(t, choreo, snapCam || fixed);
+    const { eye, focus, dist } = computeCamera(t, choreo, snapCam || fixed, geoPhase);
+    const geoRate = computeGeoRate(dist);
     const nearPlane = Math.max(0.2, eye[1] * 0.004);
     const vp = mat4ViewProj(eye, focus, [0, 1, 0], fovY, aspect, nearPlane, 24000.0);
     lastVP = { eye, right: vp.right, up: vp.up, fwd: vp.fwd, tanHalfY, aspect };
 
+    window.duneMotionState = {
+      simTime: t,
+      fly: choreo.fly,
+      altM: Math.max(0, eye[1]),
+      camDist: dist,
+      geoRate,
+      geoPhase,
+      modeBlend: choreo.modeBlend,
+      morphDur: choreo.morphDur,
+    };
+
     const steps = computeActiveSteps(t);
-    writeUniforms(t, dtSim, w, h, dpr, choreo, vp, eye, tanHalfY, aspect, steps, false);
+    writeUniforms(t, dtSim, w, h, dpr, choreo, vp, eye, tanHalfY, aspect, steps, false, geoRate, geoPhase);
 
     const enc = device.createCommandEncoder();
 
@@ -937,8 +1001,8 @@ async function start() {
     prevHarmonicIdx = harmonicIdx;
     harmonicIdx = ((hIdx % HARMONICS.length) + HARMONICS.length) % HARMONICS.length;
     manualMode = active ? 'quake' : 'closeup';
-    manualQuakeStart = simTime - (active ? 3.5 : 0);
-    modeShockTime = simTime - 2.0;
+    manualQuakeStart = simTime - (active ? 6.0 : 0);
+    modeShockTime = simTime - 5.5;
     updateQuakeButton(active);
   };
   window.duneSetHarmonic = (hIdx) => {

@@ -15,6 +15,7 @@ struct Params {
   quake_fx:     vec4f, // x = shock_radius, y = shock_amp, z = mode_shock, w = sim_reset
   scale_fx:     vec4f, // x = fly (0..1), y = cam_alt (m), z = regional_scale (m), w = mode_blend (0..1)
   chladni_prev: vec4f, // x = prev_m, y = prev_n, z = prev_sign, w = regional_shock_radius (m)
+  geo_fx:       vec4f, // x = geo_rate (0.055..1.0), y = geo_phase (integrated s), z = swell_phase, w = reserved
 }
 
 struct Grain {
@@ -147,12 +148,14 @@ fn chladni_grad_potential(xz: vec2f) -> vec2f {
 
 fn regional_chladni_z(xz: vec2f) -> f32 {
   let uv = xz / max(P.scale_fx.z, 100.0);
-  // Gentle large-scale Sahara wind-drift warp so kilometer megadunes feel organically sculpted
+  let gp = P.geo_fx.y;
+  // Monumental, slow geological wind-drift & dune-crest migration (driven by scale-dilated geo_phase)
+  let drift = vec2f(gp * 0.042, gp * 0.024);
   let warp = vec2f(
-    sin(uv.y * 1.15 + 0.4) * 0.045 + cos(uv.x * 0.65 - uv.y * 0.75) * 0.022,
-    cos(uv.x * 1.05 - 0.3) * 0.045 + sin(uv.x * 0.75 + uv.y * 0.60) * 0.022,
+    sin(uv.y * 1.15 + 0.4 + gp * 0.14) * 0.045 + cos(uv.x * 0.65 - uv.y * 0.75 - gp * 0.10) * 0.022,
+    cos(uv.x * 1.05 - 0.3 - gp * 0.12) * 0.045 + sin(uv.x * 0.75 + uv.y * 0.60 + gp * 0.09) * 0.022,
   );
-  let p = uv + warp;
+  let p = uv + warp + drift;
   let z_cur = eval_chladni_mode(p, P.chladni.xyz);
   let mb = P.scale_fx.w;
   if (mb < 0.999) {
@@ -300,7 +303,8 @@ fn step_chladni(@builtin(global_invocation_id) gid: vec3u) {
 
   let hC = sample_chladni_h(ic, dims);
   let quake = P.chladni.w;
-  let dt = clamp(P.extents.w, 0.001, 0.025);
+  let scale_slow = mix(1.0, P.geo_fx.x, smoothstep(0.20, 0.80, P.scale_fx.x));
+  let dt = clamp(P.extents.w, 0.001, 0.025) * scale_slow;
 
   if (quake < 0.015) {
     let h_relax = mix(hC, h_base_sand, clamp(dt * 3.8, 0.0, 1.0));
@@ -321,8 +325,8 @@ fn step_chladni(@builtin(global_invocation_id) gid: vec3u) {
   let vS = chladni_potential(xz - vec2f(0.0, cell_world));
 
   // Realistic desert dune sculpting coefficients (strictly CFL-safe: diff_k + 0.07 <= 0.17 < 0.25)
-  let adv_k = 1.35 * quake * (1.0 + 0.40 * P.quake_fx.z);
-  let diff_k = 0.085 * (0.75 + 0.25 * quake + 0.20 * P.quake_fx.z);
+  let adv_k = 1.35 * quake * (1.0 + 0.40 * P.quake_fx.z) * scale_slow;
+  let diff_k = 0.085 * (0.75 + 0.25 * quake + 0.20 * P.quake_fx.z) * mix(1.0, scale_slow, 0.65);
 
   let fE = select(face_flux(hC, hE, vC, vE, adv_k, diff_k), 0.0, ic.x == dims.x - 1);
   let fW = select(face_flux(hC, hW, vC, vW, adv_k, diff_k), 0.0, ic.x == 0);
@@ -357,31 +361,36 @@ fn sahara_sea_height(xz: vec2f) -> f32 {
 
 // Returns vec2f(height_m, nodal_crest_factor)
 fn regional_chladni_megadunes(xz: vec2f) -> vec2f {
+  let gp = P.geo_fx.y;
   let z = regional_chladni_z(xz);
   // Smooth C-infinity crest shaping (zero sawtooth kinks!) with windward/leeward slip-face asymmetry
   let asym = 1.0 + 0.26 * (z / sqrt(z * z + 0.06));
   let az = sqrt(z * z + 0.016) * asym;
 
-  // Sculpted Chladni nodal megadune ridges (smooth razor crest along Z = 0)
+  // Sculpted Chladni nodal megadune ridges with slow, heavy standing-wave breathing
+  let breath = 1.0 + 0.065 * sin(gp * 0.55 + z * 1.4);
   let ridge_sharp = exp(-az * 2.10);
   let ridge_broad = 1.0 - clamp(sqrt(az * az + 0.03) * 0.72, 0.0, 1.0);
-  let primary_h = ridge_sharp * 82.0 + ridge_broad * 48.0;
+  let primary_h = (ridge_sharp * 82.0 + ridge_broad * 48.0) * breath;
 
-  // Secondary wind-carved Sahara crest ribs along megadune flanks (smooth C-infinity)
-  let p_sec = xz * 0.0034;
+  // Secondary wind-carved Sahara crest ribs along megadune flanks (gradual geological drift)
+  let p_sec = xz * 0.0034 + vec2f(gp * 0.018, gp * 0.010);
   let sec_wave = sin(p_sec.x * 2.6 + p_sec.y * 1.8 + z * 2.0 + sin(p_sec.y * 1.4) * 0.85);
   let sec_ridge = (1.0 - sqrt(sec_wave * sec_wave + 0.09)) * 12.0 * (0.30 + 0.70 * ridge_broad);
 
-  // Broad regional basin undulation
-  let macro_undul = sin(xz.x * 0.00050 + 0.6) * cos(xz.y * 0.00045 - 0.3) * 20.0;
+  // Broad regional basin undulation + slow, deep rolling crustal seismic swell (replaces fast shimmer)
+  let swell_wave = sin(xz.x * 0.00072 + xz.y * 0.00048 - gp * 0.42) * 10.5
+                 + cos(xz.x * 0.00042 - xz.y * 0.00065 - gp * 0.28) * 7.5;
+  let macro_undul = sin(xz.x * 0.00050 + 0.6) * cos(xz.y * 0.00045 - 0.3) * 20.0
+                  + swell_wave * (0.35 + 0.65 * P.chladni.w);
 
-  // Kilometer-scale expanding seismic shockwave ring
+  // Kilometer-scale expanding heavy seismic ground-roll shockwave
   let r = length(xz);
   let reg_shock_r = P.chladni_prev.w;
   var shock_h = 0.0;
   if (P.quake_fx.y > 0.01 && reg_shock_r > 1.0) {
     let dr = r - reg_shock_r;
-    shock_h = P.quake_fx.y * exp(-(dr * dr) / (280.0 * 280.0)) * sin(dr * 0.025) * 18.0;
+    shock_h = P.quake_fx.y * exp(-(dr * dr) / (460.0 * 460.0)) * sin(dr * 0.012) * 22.0;
   }
 
   let h = primary_h + sec_ridge + macro_undul + shock_h - 34.0;
@@ -458,7 +467,7 @@ fn total_height_at(xz: vec2f) -> f32 {
     let shock_ring = P.quake_fx.y * exp(-pow((r_c - P.quake_fx.x) / 3.0, 2.0))
                    * sin((r_c - P.quake_fx.x) * 2.2) * 0.20 * edge_fade;
     let z_val = chladni_z(xz);
-    let vib_ripple = sin(P.cam_pos.w * 32.0 + r_c * 3.0) * z_val * quake * 0.025 * chladni_plate_mask(xz) * edge_fade;
+    let vib_ripple = sin(P.geo_fx.y * 32.0 + r_c * 3.0) * z_val * quake * 0.025 * chladni_plate_mask(xz) * edge_fade;
     h += shock_ring + vib_ripple;
   }
   return h;
@@ -502,8 +511,9 @@ fn step_grains(@builtin(global_invocation_id) gid: vec3u) {
   var vel = g.vel_meta.xyz;
   let gsize = g.vel_meta.w;
 
-  let dt = clamp(P.extents.w, 0.001, 0.033);
-  let t = P.cam_pos.w;
+  let scale_slow = mix(1.0, P.geo_fx.x, smoothstep(0.20, 0.72, P.scale_fx.x));
+  let dt = clamp(P.extents.w, 0.001, 0.033) * scale_slow;
+  let t = P.geo_fx.y;
   let quake = P.chladni.w;
 
   let h_surf = total_height_fast(pos.xz);
@@ -856,29 +866,30 @@ fn dune_fs(in: DuneVertOut) -> @location(0) vec4f {
   var flow_streak = 0.0;
   var flow_grad = vec2f(0.0);
   if (flow_mask > 0.005) {
-    let advect_p = vec2f(lc.x * 6.5 - P.cam_pos.w * (1.8 + v_flow * 2.2), lc.y * 14.0);
+    let advect_p = vec2f(lc.x * 6.5 - P.geo_fx.y * (1.8 + v_flow * 2.2), lc.y * 14.0);
     flow_streak = (vnoise(advect_p) - 0.5) * 0.45 + (vnoise(advect_p * 2.7) - 0.5) * 0.25;
     flow_grad = vec2f(flow_streak * 0.25, (vnoise(advect_p + vec2f(0.0, 0.12)) - vnoise(advect_p)) * 1.4);
   }
 
-  // Subtle macro wind-carved sand ribs on kilometer megadunes (band-limited via fwidth)
+  // Subtle macro wind-carved sand ribs on kilometer megadunes (band-limited via fwidth, slow geological drift)
   let fw_xz = max(length(fwidth(wp.xz)), 0.01);
   let macro_rib_vis = reg_w * (1.0 - smoothstep(8.0, 26.0, fw_xz));
   var macro_rib_grad = vec2f(0.0);
   if (macro_rib_vis > 0.01) {
     let mp = wp.xz * 0.042;
     let warp_m = sin(mp.y * 0.4 + mp.x * 0.18) * 1.6;
-    let mphase = mp.x * 1.45 + mp.y * 0.85 + warp_m;
+    let mphase = mp.x * 1.45 + mp.y * 0.85 + warp_m + P.geo_fx.y * 0.18;
     let dm = cos(mphase) * 0.055 * macro_rib_vis;
     macro_rib_grad = vec2f(dm * 1.45, dm * 0.85);
   }
 
-  // Subtle high-frequency Chladni acoustic standing-wave shimmer on vibrating antinodes (meso)
+  // Close-range Chladni acoustic standing-wave shimmer (attenuated cleanly with altitude so km scale has zero tabletop vibration)
   var shimmer_grad = vec2f(0.0);
-  if (ch_energy > 0.02) {
+  let shimmer_fade = 1.0 - smoothstep(0.20, 0.65, fly);
+  if (ch_energy > 0.02 && shimmer_fade > 0.005) {
     let z_val = chladni_z(wp.xz);
-    let sh = sin(z_val * 20.0 - P.cam_pos.w * 26.0) * ch_energy * (1.0 - ch_nodal);
-    shimmer_grad = vec2f(sh, cos(z_val * 20.0 - P.cam_pos.w * 26.0) * ch_energy) * 0.11;
+    let sh = sin(z_val * 20.0 - P.geo_fx.y * 26.0) * ch_energy * (1.0 - ch_nodal) * shimmer_fade;
+    shimmer_grad = vec2f(sh, cos(z_val * 20.0 - P.geo_fx.y * 26.0) * ch_energy * shimmer_fade) * 0.11;
   }
 
   let grain_f = 0.025 * (1.0 - smoothstep(6.0, 20.0, dist));
@@ -1047,7 +1058,7 @@ fn grains_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
   let lit2 = smoothstep(-0.38, 0.12, (wp.y + 0.36) - h_sun2);
   let lit = lit1 * lit2;
 
-  let sparkle_h = hash21(vec2f(f32(iid) * 0.23, floor(P.cam_pos.w * 10.0 + seed * 10.0) * 0.17));
+  let sparkle_h = hash21(vec2f(f32(iid) * 0.23, floor(P.geo_fx.y * 10.0 + seed * 10.0) * 0.17));
   let glint = step(0.89, sparkle_h) * (0.55 + 1.55 * airborne) * lit;
 
   let ochre = mix(vec3f(0.86, 0.46, 0.19), vec3f(1.02, 0.68, 0.32), seed);
@@ -1105,7 +1116,7 @@ fn spray_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) 
   let h3 = hash21(vec2f(fi * 0.517, 9.37));
   let h4 = hash21(vec2f(fi * 0.731, 2.83));
 
-  let t = P.cam_pos.w;
+  let t = P.geo_fx.y;
   let quake = P.chladni.w;
   let aval_w = 1.0 - smoothstep(0.15, 0.55, quake);
   let is_crest_wisp = iid < 600u;
